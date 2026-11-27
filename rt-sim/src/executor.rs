@@ -12,7 +12,6 @@
 mod enter;
 mod shared;
 mod state;
-mod task_future;
 mod task_waker;
 
 use std::cell::RefCell;

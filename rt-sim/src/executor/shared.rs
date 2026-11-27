@@ -1,14 +1,14 @@
 //! The lock around one runtime's state, shared with its wakers and timers.
 
-use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 
+use openraft_rt::BoxFuture;
+
 use crate::executor::TaskId;
 use crate::executor::enter::Enter;
 use crate::executor::state::State;
-use crate::executor::task_future::TaskFuture;
 
 #[cfg(test)]
 mod shared_test;
@@ -54,7 +54,7 @@ impl Shared {
                 let mut st = self.lock();
                 // A panicked poll leaves `current` set; label the drops below as `exec`.
                 st.current = None;
-                st.run_queue.clear();
+                st.clear_runnable();
                 std::mem::take(&mut st.tasks).into_values().flatten().collect()
             };
             if tasks.is_empty() {
@@ -65,7 +65,7 @@ impl Shared {
     }
 
     /// Adds a task and makes it runnable.
-    pub(crate) fn spawn(&self, future: Pin<Box<dyn TaskFuture>>) -> TaskId {
+    pub(crate) fn spawn(&self, future: BoxFuture<'static, ()>) -> TaskId {
         let mut st = self.lock();
         let id = st.next_task_id;
         st.next_task_id += 1;
