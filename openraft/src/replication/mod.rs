@@ -58,6 +58,7 @@ use crate::raft::AppendError;
 use crate::raft::AppendResult;
 use crate::raft::ConflictHint;
 use crate::raft_state::IOId;
+use crate::replication::backoff_consumer::BackoffConsumer;
 use crate::replication::backoff_state::BackoffState;
 use crate::replication::event_watcher::EventWatcher;
 use crate::replication::inflight_append_queue::InflightAppendQueue;
@@ -224,9 +225,21 @@ where
             let config = self.replication_context.config.clone();
             self.reconcile_backoff(|| network.backoff().unwrap_or_else(|| config.build_backoff()));
 
-            let payload = self.select_next_payload().await?;
+            let mut payload = self.select_next_payload().await?;
+            let mut backoff_consumer = self.backoff_state.consumer(
+                self.backoff_reset_rx.clone(),
+                self.replication_context.cancel_rx.clone(),
+            );
 
-            self.next_action = self.run_stream_session(&mut network, &payload).await?;
+            // A failed open may never poll its request stream. Charge the first delay here,
+            // then give the session the same consumer for later requests.
+            if backoff_consumer.backoff_if_enabled().await? {
+                self.ensure_still_leading()?;
+                self.next_action = Some(payload);
+                payload = self.select_next_payload().await?;
+            }
+
+            self.next_action = self.run_stream_session(&mut network, &payload, backoff_consumer).await?;
         }
     }
 
@@ -366,6 +379,7 @@ where
         &mut self,
         network: &mut N::Network,
         payload: &Payload<C>,
+        backoff_consumer: BackoffConsumer<C>,
     ) -> Result<Option<Payload<C>>, ReplicationClosed> {
         let inflight_queue = InflightAppendQueue::new();
         let inflight_queue = StdMutex::new(inflight_queue);
@@ -379,14 +393,12 @@ where
         // that the transport still polls neither sees nor advances this session's payload.
         let stream_state = StreamState::<C, LS> {
             session_rx,
+            has_yielded_request: false,
             inflight_id: self.inflight_id,
             payload: Some(payload.clone()),
             replication_context: self.replication_context.clone(),
             event_watcher: self.event_watcher.clone(),
-            backoff_consumer: self.backoff_state.consumer(
-                self.backoff_reset_rx.clone(),
-                self.replication_context.cancel_rx.clone(),
-            ),
+            backoff_consumer,
             log_reader: self.log_reader.clone(),
             inflight_append_queue: inflight_queue.clone(),
             fatal_error: fatal_error.clone(),

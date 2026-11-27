@@ -183,6 +183,7 @@ fn probe_stops_after_storage_limited_prefix() {
                     backoff_consumer,
                     inflight_append_queue: Arc::new(StdMutex::new(InflightAppendQueue::new())),
                     fatal_error: Arc::new(UTConfig::<()>::mutex(None)),
+                    has_yielded_request: true,
                     after_leader_check: None,
                 };
                 (state, cancel_tx)
@@ -273,6 +274,7 @@ fn stale_stream_does_not_mix_votes_and_later_commits() {
                     backoff_consumer,
                     inflight_append_queue: Arc::new(StdMutex::new(InflightAppendQueue::new())),
                     fatal_error: Arc::new(UTConfig::<()>::mutex(None)),
+                    has_yielded_request: true,
                     after_leader_check: Some(Box::new(move || {
                         paused_tx.send(()).unwrap();
                         resume_rx.recv_timeout(PAUSE_TIMEOUT).expect("publisher must release the paused stream");
@@ -393,6 +395,7 @@ fn new_stream(
         backoff_consumer,
         inflight_append_queue: Arc::new(StdMutex::new(InflightAppendQueue::new())),
         fatal_error: Arc::new(UTConfig::<()>::mutex(None)),
+        has_yielded_request: true,
         after_leader_check: None,
     };
 

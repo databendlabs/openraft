@@ -54,6 +54,9 @@ where
     /// has ended.
     pub(crate) session_rx: WatchReceiverOf<C, ()>,
 
+    /// Whether this stream has yielded a request. The first delay is checked before opening.
+    pub(crate) has_yielded_request: bool,
+
     /// The inflight id of the plan this session runs, see [`Self::is_plan_current()`].
     pub(crate) inflight_id: Option<InflightId>,
 
@@ -126,6 +129,7 @@ where
             inflight_queue.push(range.prev, range.last);
         }
 
+        self.has_yielded_request = true;
         Some((req, self))
     }
 
@@ -201,7 +205,9 @@ where
         tracing::debug!("next_request: AppendEntries: {}", request);
 
         let wait = async {
-            self.backoff_consumer.backoff_if_enabled().await;
+            if self.has_yielded_request {
+                self.backoff_consumer.backoff_if_enabled().await?;
+            }
             self.replication_context.wait_for_send_period().await
         };
         let Some(ready) = C::cancellable_by(wait, session_rx.changed()).await else {
