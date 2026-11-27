@@ -149,6 +149,7 @@ fn probe_stops_after_storage_limited_prefix() {
                 let (_backoff_reset_tx, backoff_reset_rx) = UTConfig::<()>::watch_channel(());
                 let (_probe_tx, quorum_loss_probe_rx) = UTConfig::<()>::watch_channel(None);
                 let (tx_notify, _rx_notify) = UTConfig::<()>::mpsc(1);
+                let backoff_consumer = BackoffState::new().consumer(backoff_reset_rx, cancel_rx.clone());
 
                 let state = StreamState::<UTConfig, PrefixStore> {
                     session_rx: ended_session(),
@@ -179,7 +180,7 @@ fn probe_stops_after_storage_limited_prefix() {
                     })),
                     payload: Some(Payload::Probe { log_id_range: range }),
                     inflight_id: Some(inflight_id),
-                    backoff_consumer: BackoffState::new().consumer(backoff_reset_rx),
+                    backoff_consumer,
                     inflight_append_queue: Arc::new(StdMutex::new(InflightAppendQueue::new())),
                     fatal_error: Arc::new(UTConfig::<()>::mutex(None)),
                     after_leader_check: None,
@@ -241,6 +242,7 @@ fn stale_stream_does_not_mix_votes_and_later_commits() {
                 let (tx_notify, _rx_notify) = UTConfig::<()>::mpsc(1);
                 let (paused_tx, paused_rx) = mpsc::channel();
                 let (resume_tx, resume_rx) = mpsc::channel();
+                let backoff_consumer = BackoffState::new().consumer(backoff_reset_rx, cancel_rx.clone());
 
                 let state = StreamState::<UTConfig, PrefixStore> {
                     session_rx: ended_session(),
@@ -268,7 +270,7 @@ fn stale_stream_does_not_mix_votes_and_later_commits() {
                     })),
                     payload: Some(Payload::Probe { log_id_range: range }),
                     inflight_id: Some(inflight_id),
-                    backoff_consumer: BackoffState::new().consumer(backoff_reset_rx),
+                    backoff_consumer,
                     inflight_append_queue: Arc::new(StdMutex::new(InflightAppendQueue::new())),
                     fatal_error: Arc::new(UTConfig::<()>::mutex(None)),
                     after_leader_check: Some(Box::new(move || {
@@ -360,6 +362,7 @@ fn new_stream(
     let (backoff_reset_tx, backoff_reset_rx) = UTConfig::<()>::watch_channel(());
     let (probe_tx, quorum_loss_probe_rx) = UTConfig::<()>::watch_channel(None);
     let (tx_notify, rx_notify) = UTConfig::<()>::mpsc(1);
+    let backoff_consumer = BackoffState::new().consumer(backoff_reset_rx, cancel_rx.clone());
 
     let state = StreamState::<UTConfig, PrefixStore> {
         session_rx: ended_session(),
@@ -387,7 +390,7 @@ fn new_stream(
         })),
         payload: Some(payload),
         inflight_id,
-        backoff_consumer: BackoffState::new().consumer(backoff_reset_rx),
+        backoff_consumer,
         inflight_append_queue: Arc::new(StdMutex::new(InflightAppendQueue::new())),
         fatal_error: Arc::new(UTConfig::<()>::mutex(None)),
         after_leader_check: None,

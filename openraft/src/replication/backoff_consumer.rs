@@ -5,12 +5,10 @@
 //! the active iterator on reset. `BackoffState` tracks the error rank and enables
 //! new iterators after RPC errors.
 
-use std::fmt;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use rt::OptionalSend;
 use rt::WatchReceiver;
 
 use crate::RaftTypeConfig;
@@ -34,6 +32,9 @@ where C: RaftTypeConfig
 
     /// Backoff is reset and the sleep should be aborted.
     pub(crate) reset_rx: WatchReceiverOf<C, ()>,
+
+    /// RaftCore drops the sender to stop replication.
+    pub(crate) cancel_rx: WatchReceiverOf<C, ()>,
 }
 
 impl<C> BackoffConsumer<C>
@@ -49,18 +50,15 @@ where C: RaftTypeConfig
 
     /// Waits for the next backoff delay if backoff is enabled, or returns immediately.
     ///
-    /// The wait ends early when `cancel` resolves or a reset arrives. A reset also drops the
+    /// The wait ends early when replication is canceled or a reset arrives. A reset also drops the
     /// iterator, so later requests are not delayed until `BackoffState` enables a new one.
-    pub(crate) async fn backoff_if_enabled<Fu, T>(&mut self, cancel: Fu)
-    where
-        Fu: Future<Output = T> + OptionalSend,
-        T: fmt::Debug,
-    {
+    pub(crate) async fn backoff_if_enabled(&mut self) {
         let Some(sleep_duration) = self.next_delay() else {
             return;
         };
 
         let sleep = C::sleep(sleep_duration);
+        let cancel = self.cancel_rx.changed();
         let reset = self.reset_rx.changed();
 
         tracing::debug!("backoff timeout: {:?}", sleep_duration);
@@ -108,9 +106,10 @@ mod tests {
     /// `BackoffState`, and returns `None` once the state clears it.
     #[test]
     fn samples_delay_only_when_enabled() {
-        let (_tx, rx) = UTConfig::<()>::watch_channel(());
+        let (_reset_tx, reset_rx) = UTConfig::<()>::watch_channel(());
+        let (_cancel_tx, cancel_rx) = UTConfig::<()>::watch_channel(());
         let mut state = BackoffState::new();
-        let consumer = state.consumer::<UTConfig>(rx);
+        let consumer = state.consumer::<UTConfig>(reset_rx, cancel_rx);
 
         assert_eq!(consumer.next_delay(), None, "disabled: no delay");
 
@@ -132,19 +131,20 @@ mod tests {
     #[test]
     fn reset_interrupts_active_backoff() {
         UTConfig::<()>::run(async {
-            let (tx, rx) = UTConfig::<()>::watch_channel(());
+            let (reset_tx, reset_rx) = UTConfig::<()>::watch_channel(());
+            let (_cancel_tx, cancel_rx) = UTConfig::<()>::watch_channel(());
             let mut state = BackoffState::new();
-            let mut consumer = state.consumer::<UTConfig>(rx);
+            let mut consumer = state.consumer::<UTConfig>(reset_rx, cancel_rx);
 
             state.on_error(100);
             state.reconcile(constant_200ms_backoff);
 
-            let wait = consumer.backoff_if_enabled(std::future::pending::<()>());
+            let wait = consumer.backoff_if_enabled();
             let mut wait = Box::pin(wait);
             let pending = wait.as_mut().now_or_never();
             assert!(pending.is_none(), "backoff should wait before reset");
 
-            tx.send(()).unwrap();
+            reset_tx.send(()).unwrap();
             let result = UTConfig::<()>::timeout(Duration::from_millis(100), wait).await;
             assert!(result.is_ok(), "reset should interrupt the 200ms wait");
 

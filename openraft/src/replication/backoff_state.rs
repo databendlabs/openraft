@@ -42,12 +42,19 @@ impl BackoffState {
         }
     }
 
-    /// Returns a consumer handle for sampling delays and handling resets.
-    pub(crate) fn consumer<C>(&self, reset_rx: WatchReceiverOf<C, ()>) -> BackoffConsumer<C>
-    where C: RaftTypeConfig {
+    /// Returns a consumer handle for sampling delays and handling resets or cancellation.
+    pub(crate) fn consumer<C>(
+        &self,
+        reset_rx: WatchReceiverOf<C, ()>,
+        cancel_rx: WatchReceiverOf<C, ()>,
+    ) -> BackoffConsumer<C>
+    where
+        C: RaftTypeConfig,
+    {
         BackoffConsumer {
             inner: self.inner.clone(),
             reset_rx,
+            cancel_rx,
         }
     }
 

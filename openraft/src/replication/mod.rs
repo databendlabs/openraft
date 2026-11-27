@@ -383,7 +383,10 @@ where
             payload: Some(payload.clone()),
             replication_context: self.replication_context.clone(),
             event_watcher: self.event_watcher.clone(),
-            backoff_consumer: self.backoff_state.consumer(self.backoff_reset_rx.clone()),
+            backoff_consumer: self.backoff_state.consumer(
+                self.backoff_reset_rx.clone(),
+                self.replication_context.cancel_rx.clone(),
+            ),
             log_reader: self.log_reader.clone(),
             inflight_append_queue: inflight_queue.clone(),
             fatal_error: fatal_error.clone(),
