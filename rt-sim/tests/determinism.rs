@@ -116,6 +116,11 @@ fn thread_rng_follows_the_seed() {
     let draws = |seed: u64| -> Vec<u64> {
         SimRuntime::with_seed(seed).block_on(async { (0..4).map(|_| SimRuntime::thread_rng().random()).collect() })
     };
-    assert_eq!(draws(1), draws(1));
-    assert_ne!(draws(1), draws(2));
+    let first = draws(1);
+    assert_eq!(first, draws(1));
+    assert_ne!(first, draws(2));
+    assert!(
+        first.windows(2).any(|pair| pair[0] != pair[1]),
+        "successive thread_rng() calls all returned the same first draw"
+    );
 }
