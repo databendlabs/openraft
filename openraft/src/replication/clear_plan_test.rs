@@ -5,6 +5,7 @@
 //! reports it without waiting for the transport, which it lets finish the requests in flight.
 
 mod backoff_test;
+mod session_test;
 
 use std::fmt::Debug;
 use std::future::Future;

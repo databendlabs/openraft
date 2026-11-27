@@ -43,6 +43,7 @@ use crate::RaftTypeConfig;
 use crate::async_runtime::Mutex;
 use crate::async_runtime::Select2;
 use crate::async_runtime::watch::WatchReceiver;
+use crate::async_runtime::watch::WatchSender;
 use crate::base::BoxStream;
 use crate::core::notification::Notification;
 use crate::display_ext::display_instant::DisplayInstantExt;
@@ -239,7 +240,12 @@ where
                 payload = self.select_next_payload().await?;
             }
 
-            self.next_action = self.run_stream_session(&mut network, &payload, backoff_consumer).await?;
+            let (mut session_tx, session_rx) = C::watch_channel(false);
+            let result =
+                self.run_stream_session(&mut network, &payload, backoff_consumer, &mut session_tx, session_rx).await;
+            // Retire this upload before a replacement can start or a clear can release its logs.
+            session_tx.send(true).ok();
+            self.next_action = result?;
         }
     }
 
@@ -380,14 +386,13 @@ where
         network: &mut N::Network,
         payload: &Payload<C>,
         backoff_consumer: BackoffConsumer<C>,
+        session_tx: &mut WatchSenderOf<C, bool>,
+        session_rx: WatchReceiverOf<C, bool>,
     ) -> Result<Option<Payload<C>>, ReplicationClosed> {
         let inflight_queue = InflightAppendQueue::new();
         let inflight_queue = StdMutex::new(inflight_queue);
         let inflight_queue = Arc::new(inflight_queue);
         let fatal_error = Arc::new(C::mutex(None));
-
-        // Dropping the only sender stops this session's request stream on every exit path.
-        let (session_tx, session_rx) = C::watch_channel(());
 
         // The request stream of this session owns its state, so a stream of an earlier session
         // that the transport still polls neither sees nor advances this session's payload.
@@ -491,7 +496,7 @@ where
     /// more of it.
     ///
     /// `rest` polls what the transport has not finished: the future that opens the stream and then
-    /// the response stream, or the response stream alone. Dropping `session_tx` ends the request
+    /// the response stream, or the response stream alone. Publishing retirement ends the request
     /// stream, so the transport sends no new request, and `rest` polls the response stream to its
     /// end, even after an error, while the transport answers or fails the requests in flight.
     /// Dropping them instead would make a transport over HTTP/2 reset their streams, and a server
@@ -505,9 +510,9 @@ where
     /// may poll the request stream from within it.
     ///
     /// [`RaftCore::lingering_replications`]: crate::core::RaftCore::lingering_replications
-    async fn finish_closed_session<F>(&mut self, session_tx: WatchSenderOf<C, ()>, rest: F)
+    async fn finish_closed_session<F>(&mut self, session_tx: &mut WatchSenderOf<C, bool>, rest: F)
     where F: Future<Output = ()> {
-        drop(session_tx);
+        session_tx.send(true).ok();
 
         let stop_reading = async {
             self.wait_for_reads().await;

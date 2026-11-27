@@ -48,11 +48,8 @@ where
     C: RaftTypeConfig,
     LS: RaftLogStorage<C>,
 {
-    /// Closed when this session ends, even if the transport keeps polling the stream.
-    ///
-    /// The session sends nothing on it, so it, or a clone of it, resolves only once the session
-    /// has ended.
-    pub(crate) session_rx: WatchReceiverOf<C, ()>,
+    /// Becomes `true` when the session ends, even if the transport keeps polling the stream.
+    pub(crate) session_rx: WatchReceiverOf<C, bool>,
 
     /// Whether this stream has yielded a request. The first delay is checked before opening.
     pub(crate) has_yielded_request: bool,
@@ -138,6 +135,11 @@ where
     /// Returns `Ok(None)` when there are no more entries to send or this session has ended.
     /// After each call, the payload is advanced or cleared according to its completion rule.
     pub(crate) async fn next_request(&mut self) -> Result<Option<AppendEntriesRequest<C>>, ReplicationClosed> {
+        // A cooperative runtime can defer the async cancellation poll even after retirement.
+        if *self.session_rx.borrow_watched() {
+            return Ok(None);
+        }
+
         // The waits below end with the session. They take a clone of `session_rx`, because what
         // they wait for borrows all of `self`.
         let mut session_rx = self.session_rx.clone();
@@ -295,7 +297,7 @@ where
     /// Once a session has ended, the task takes that lock to wait until no stream reads, so no
     /// stream of that session reads after that.
     fn may_read(&mut self) -> bool {
-        let ended = self.session_rx.changed().now_or_never().is_some();
+        let ended = *self.session_rx.borrow_watched();
         if ended {
             tracing::info!(
                 "the session of inflight_id: {} has ended; quit",
