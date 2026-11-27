@@ -7,7 +7,7 @@ use crate::replication::inflight_append::InflightAppend;
 use crate::type_config::alias::InstantOf;
 use crate::type_config::alias::LogIdOf;
 
-/// A queue tracking in-flight AppendEntries requests for measuring replication latency.
+/// Attributes AppendEntries responses to conservative sending times for leader clock progress.
 ///
 /// Fully acknowledged requests are removed from the pending queue. The last
 /// popped log boundary retains its earliest sending time, so delayed responses
@@ -81,7 +81,9 @@ where C: RaftTypeConfig
     ///
     /// Keeps the earliest sending time at the last popped boundary. Requests
     /// sharing that boundary are drained without replacing its timestamp.
-    /// Partial acknowledgements use the front pending request's sending time.
+    /// Partial acknowledgements use the front pending request's sending time, including at its
+    /// starting boundary if no retained timestamp applies. The partially acknowledged request
+    /// stays queued.
     /// Returns `None` for progress behind the retained boundary or without a known fully or
     /// partially acknowledged request. Progress beyond all recorded requests defensively returns
     /// the retained time, although such a response violates the transport contract.
@@ -116,7 +118,11 @@ where C: RaftTypeConfig
         }
 
         if let Some(first) = self.queue.front() {
-            let partially_acked = matching > &first.prev_log_id;
+            // If `previous` is `Some`, `matching` is strictly greater than `previous.last_log_id`.
+            // Otherwise `first` is the stream's first request, and `matching == first.prev_log_id`
+            // still credits its sending time: the follower confirmed contact without accepting
+            // any new entries.
+            let partially_acked = matching >= &first.prev_log_id;
             if partially_acked {
                 return Some(first.sending_time);
             }

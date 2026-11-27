@@ -81,8 +81,7 @@ where
     /// takes it to wait until no stream reads.
     pub(crate) log_reader: Arc<MutexOf<C, LS::LogReader>>,
 
-    /// The requests this session has sent and not yet seen answered, which the task matches with
-    /// the responses for RTT measurement.
+    /// Tracks in-flight requests to infer conservative sending times for the leader clock.
     pub(crate) inflight_append_queue: Arc<StdMutex<InflightAppendQueue<C>>>,
 
     /// A fatal error found while generating the request stream, which the task reads once the
