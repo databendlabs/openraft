@@ -1700,6 +1700,11 @@ where
     /// partitioned peer — is **not** a grant, otherwise a fully isolated node would synthesize a
     /// quorum and inflate its term. A network that has not implemented `pre_vote` returns
     /// `Ok(granted)` from the default impl, keeping Pre-Vote a no-op during a rolling upgrade.
+    ///
+    /// A request without a response within `election_timeout_min` stays in flight until the
+    /// network returns, because dropping it would reset its HTTP/2 stream. A late response still
+    /// counts if its election is still running. Each election sends its own requests, even to a
+    /// target that has not answered earlier ones.
     #[tracing::instrument(level = "trace", skip_all)]
     async fn spawn_parallel_vote_requests(&mut self, vote_req: &VoteRequest<C>, kind: VoteRequestKind) {
         let vote = vote_req.vote.clone();
@@ -1726,13 +1731,16 @@ where
             };
 
             async move {
-                let tm_res = match kind {
-                    VoteRequestKind::Vote => C::timeout(ttl, client.vote(req, option)).await,
-                    VoteRequestKind::PreVote => C::timeout(ttl, client.pre_vote(req, option)).await,
+                let rpc = async {
+                    match kind {
+                        VoteRequestKind::Vote => client.vote(req, option).await,
+                        VoteRequestKind::PreVote => client.pre_vote(req, option).await,
+                    }
                 };
-                let res = match tm_res {
-                    Ok(res) => res,
+                let mut rpc = std::pin::pin!(rpc);
 
+                let res = match C::timeout(ttl, rpc.as_mut()).await {
+                    Ok(res) => res,
                     Err(_timeout) => {
                         let timeout_err = Timeout::<C> {
                             action: kind.rpc_type(),
@@ -1740,8 +1748,12 @@ where
                             target: target.clone(),
                             timeout: ttl,
                         };
-                        tracing::warn!("timeout while requesting {}: {}", kind.as_str(), timeout_err);
-                        return;
+                        tracing::warn!(
+                            "timeout while requesting {}: {}; the request stays in flight until it ends",
+                            kind.as_str(),
+                            timeout_err
+                        );
+                        rpc.await
                     }
                 };
 
@@ -1828,7 +1840,7 @@ where
     ///
     /// `make_rpc` is handed a fresh client for one target and the shared [`RPCOption`], and returns
     /// the future that talks to it. Nothing is joined, so each future has to report its own
-    /// outcome; `ttl` is the timeout the caller is expected to enforce inside that future.
+    /// outcome, and decide what to do once `ttl` has passed.
     async fn broadcast_to<I, F, Fut>(&mut self, targets: I, ttl: Duration, make_rpc: F)
     where
         I: IntoIterator<Item = C::NodeId>,
