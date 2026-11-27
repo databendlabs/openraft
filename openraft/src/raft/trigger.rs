@@ -13,24 +13,52 @@ use crate::type_config::alias::BatchOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::VoteOf;
 
-/// Trigger is an interface to trigger an action to RaftCore by external caller.
+/// Submit administrative requests to RaftCore.
 ///
 /// It is created with [`Raft::trigger()`].
 ///
-/// For example, to trigger an election at once, you can use the following code
-/// ```ignore
+/// # Submission and completion
+///
+/// Except for [`Self::allow_next_revert`], these methods return `Ok(())` once the request is
+/// accepted into the node's bounded API channel. If the channel is full, submission waits for
+/// capacity. A failed send returns a [`Fatal`] error.
+///
+/// Successful submission does not mean the action has started or finished. RaftCore may skip
+/// the action, and these calls do not report failures that occur after submission. To observe
+/// the state you need, use [`Raft::wait()`] or [`Raft::metrics()`]. Metrics show the node's state,
+/// not whether a particular request caused it.
+///
+/// [`Self::allow_next_revert`] also waits for RaftCore's permission-update result, not for any
+/// subsequent replication reset.
+///
+/// # Examples
+///
+/// Submit a manual election, heartbeat, snapshot build, or log purge request:
+///
+/// ```no_run
+/// # use openraft::Raft;
+/// # use openraft::RaftTypeConfig;
+/// # use openraft::errors::Fatal;
+/// # use openraft::storage::RaftStateMachine;
+/// #
+/// # async fn example<C, SM>(raft: &Raft<C, SM>) -> Result<(), Fatal<C>>
+/// # where
+/// #     C: RaftTypeConfig,
+/// #     SM: RaftStateMachine<C>,
+/// # {
 /// raft.trigger().elect(false).await?;
-/// ```
-///
-/// Or to fire a heartbeat, building a snapshot, or purging logs:
-///
-/// ```ignore
 /// raft.trigger().heartbeat().await?;
 /// raft.trigger().snapshot().await?;
-/// raft.trigger().purge_log().await?;
+///
+/// // Request a purge up to and including log index 100.
+/// raft.trigger().purge_log(100).await?;
+/// # Ok(())
+/// # }
 /// ```
 ///
 /// [`Raft::trigger()`]: crate::Raft::trigger
+/// [`Raft::wait()`]: crate::Raft::wait
+/// [`Raft::metrics()`]: crate::Raft::metrics
 pub struct Trigger<'r, C>
 where C: RaftTypeConfig
 {
@@ -44,34 +72,50 @@ where C: RaftTypeConfig
         Self { raft_inner }
     }
 
-    /// Trigger election at once and return at once.
+    /// Queue a request for a manual election.
     ///
-    /// If this node is already a leader, this is a no-op.
+    /// When RaftCore handles the request, it does nothing if this node is already a leader or
+    /// neither its effective nor its committed membership allows it to campaign.
     ///
-    /// Otherwise, with `pre_vote = false`, a real election starts immediately: the term is
-    /// incremented and the node votes for itself. This bypasses both `enable_elect` and
-    /// Pre-Vote, so the term climbs even when the node cannot win — which may step down a
-    /// healthy leader of a lower term.
+    /// With `pre_vote = false`, an eligible node skips Pre-Vote, increments its term, and votes
+    /// for itself. The term increases even if the node cannot win, which may make a healthy
+    /// leader in a lower term step down.
     ///
-    /// With `pre_vote = true`, a Pre-Vote round runs first and the real election proceeds only if a
-    /// quorum would grant a vote. While this node's own leader lease is still valid, the round is
-    /// refused locally and nothing is sent; a leader that a quorum keeps acking also rejects the
-    /// Pre-Vote — either way the term is left untouched. Use this to avoid disrupting a healthy
-    /// leader with a manual trigger. It does not require [`Config::enable_pre_vote`]; the caller
-    /// opts in per call.
+    /// With `pre_vote = true`, a node whose local leader lease is still valid sends no Pre-Vote
+    /// requests and leaves its vote unchanged. Otherwise, it probes without incrementing its
+    /// own term and starts a real election only if a quorum would grant the vote. A peer's
+    /// rejection can still report a higher vote, which the node can adopt and persist to catch
+    /// up to a higher term without starting a real election.
     ///
-    /// Returns error when RaftCore has [`Fatal`] error, e.g., shut down or having storage error.
-    /// It is not affected by `Raft::enable_elect(false)`.
+    /// Pre-Vote is selected per call and does not require [`Config::enable_pre_vote`].
+    ///
+    /// Disabling automatic elections with
+    /// [`raft.runtime_config().elect(false)`](crate::raft::RuntimeConfigHandle::elect) does not
+    /// affect this request.
+    ///
+    /// To wait for a particular node to become leader, use
+    /// [`Wait::current_leader`](crate::metrics::Wait::current_leader).
     ///
     /// [`Config::enable_pre_vote`]: crate::Config::enable_pre_vote
     pub async fn elect(&self, pre_vote: bool) -> Result<(), Fatal<C>> {
         self.raft_inner.send_external_command(ExternalCommand::Elect { pre_vote }).await
     }
 
-    /// Trigger a heartbeat at once and return at once.
+    /// Queue a request for a heartbeat.
     ///
-    /// Returns error when RaftCore has [`Fatal`] error, e.g., shut down or having storage error.
-    /// It is not affected by `Raft::enable_heartbeat(false)`.
+    /// RaftCore skips the heartbeat if the node is not the leader, is transferring leadership,
+    /// or is in a [quorum-loss quiet period](field@crate::Config::quorum_loss_probe_interval).
+    /// The [minimum heartbeat interval] still applies to each target.
+    ///
+    /// Disabling idle heartbeats with
+    /// [`raft.runtime_config().heartbeat(false)`](crate::raft::RuntimeConfigHandle::heartbeat)
+    /// does not affect this request.
+    ///
+    /// To observe quorum contact, watch [`RaftMetrics::last_quorum_acked`], which can also advance
+    /// through ordinary replication.
+    ///
+    /// [minimum heartbeat interval]: field@crate::Config::heartbeat_min_interval
+    /// [`RaftMetrics::last_quorum_acked`]: crate::RaftMetrics::last_quorum_acked
     pub async fn heartbeat(&self) -> Result<(), Fatal<C>> {
         self.raft_inner.send_external_command(ExternalCommand::Heartbeat).await
     }
@@ -104,22 +148,29 @@ where C: RaftTypeConfig
         self.raft_inner.send_external_command(ExternalCommand::Tick).await
     }
 
-    /// Trigger to build a snapshot at once and return at once.
+    /// Queue a request to build a snapshot.
     ///
-    /// Returns error when RaftCore has [`Fatal`] error, e.g., shut down or having storage error.
+    /// If a build is already outstanding when RaftCore handles the request, no second build is
+    /// started. Otherwise the state machine can decline the request by returning `None` from
+    /// [`try_create_snapshot_builder`], which is called with `force = false`.
+    ///
+    /// To observe a snapshot that includes the log entry you need, watch
+    /// [`RaftMetrics::snapshot`](crate::RaftMetrics::snapshot) for that log ID or a later one.
+    ///
+    /// [`try_create_snapshot_builder`]: crate::storage::RaftStateMachine::try_create_snapshot_builder
     pub async fn snapshot(&self) -> Result<(), Fatal<C>> {
         self.raft_inner.send_external_command(ExternalCommand::Snapshot).await
     }
 
-    /// Initiate the log purge up to and including the given `upto` log index.
+    /// Queue a request to purge logs up to and including the given `upto` log index.
     ///
     /// Logs that are not included in a snapshot will **NOT** be purged.
     /// In such a scenario it will delete as many logs as possible.
     /// The [`max_in_snapshot_log_to_keep`] config is not taken into account
     /// when purging logs.
     ///
-    /// It returns an error only when RaftCore has [`Fatal`] error, e.g., shut down or having
-    /// storage error.
+    /// To observe how far the purge has progressed, watch
+    /// [`RaftMetrics::purged`](crate::RaftMetrics::purged).
     ///
     /// Openraft won't purge logs at once, e.g., it may be delayed by several seconds, because if it
     /// is a leader and a replication task has been replicating the logs to a follower, the logs
@@ -169,44 +220,42 @@ where C: RaftTypeConfig
         self.raft_inner.send_external_command(ExternalCommand::ResetBackoff { to }).await
     }
 
-    /// Request the RaftCore to allow to reset replication for a specific node when log revert is
-    /// detected.
+    /// Set or clear the current leader's one-shot permission to reset replication progress for
+    /// `to` when it detects log reversion.
     ///
-    /// - `allow=true`: This method instructs the RaftCore to allow the target node's log to revert
-    ///   to a previous state for one time.
-    /// - `allow=false`: This method instructs the RaftCore to panic if the target node's log revert
+    /// Passing `allow = true` sets the permission; `allow = false` clears it. Neither value
+    /// resets progress immediately. The permission belongs to the current leader's progress
+    /// entry for `to` and does not carry across leadership changes.
     ///
-    /// This method returns a [`Fatal`] error if it failed to send the request to RaftCore, e.g.,
-    /// when RaftCore is shut down.
-    /// Otherwise, it returns an `Ok(Result<_,_>)`, the inner result is:
-    /// - `Ok(())` if the request is successfully processed,
-    /// - or `Err(AllowNextRevertError)` explaining why the request is rejected.
+    /// If a later conflict shows that `to` no longer holds a previously matched log entry, the
+    /// leader can reset progress and search again for a matching entry. The reset clears the
+    /// one-shot permission; a conflict that does not cause a reset leaves it in place.
+    /// [`Config::allow_log_reversion`] permits resets even when `allow = false`. Without either
+    /// permission, the leader does not reset progress, and the reversion fails a debug assertion
+    /// in builds with debug assertions enabled.
     ///
-    /// ### Behavior
+    /// ### Result
     ///
-    /// - If this node is the Leader, it will attempt to replicate logs to the target node from the
-    ///   beginning.
-    /// - If this node is not the Leader, the request is ignored.
-    /// - If the target node is not found, the request is ignored.
+    /// The outer [`Fatal`] error means that sending the request or receiving the response
+    /// failed. Otherwise, the inner result reports what happened when RaftCore handled the
+    /// request:
     ///
-    /// ### Automatic Replication Reset
-    ///
-    /// When the [`Config::allow_log_reversion`] is enabled, the Leader automatically
-    /// resets replication if it detects that the target node's log has reverted. This
-    /// feature is primarily useful in testing environments.
+    /// - `Ok(())`: Only the permission was updated. This does not acknowledge a reset or recovery.
+    /// - [`AllowNextRevertError::ForwardToLeader`]: This node was not the leader.
+    /// - [`AllowNextRevertError::NodeNotFound`]: `to` had no replication progress entry.
     ///
     /// ### Production Considerations
     ///
-    /// In production environments, state reversion is a critical issue that should not be
-    /// automatically handled. However, there may be scenarios where a Follower's data is
-    /// intentionally removed and needs to rejoin the cluster(without membership changes). In such
-    /// cases, the Leader should reinitialize replication for that node with the following steps:
-    /// - Shut down the target node.
-    /// - call [`Self::allow_next_revert`] on the Leader.
-    /// - Clear the target node's data directory.
-    /// - Restart the target node.
+    /// This one-shot permission only lets the current leader reset its replication progress for
+    /// the target when it detects log reversion. It does not check whether future quorums will
+    /// preserve committed data, nor does it restore the target's lost durable vote or log history.
+    ///
+    /// Neither this permission nor [`Config::allow_log_reversion`] makes it safe to erase a
+    /// node's data and restart it under the same ID. See the [recovery FAQ][wipe-one-node] for
+    /// the narrow conditions under which erasing one voter cannot lose committed data.
     ///
     /// [`Config::allow_log_reversion`]: `crate::Config::allow_log_reversion`
+    /// [wipe-one-node]: crate::docs::faq#can-i-wipe-out-the-data-of-one-node-and-wait-for-the-leader-to-replicate-all-data-to-it-again
     pub async fn allow_next_revert(
         &self,
         to: &C::NodeId,
@@ -226,8 +275,8 @@ where C: RaftTypeConfig
         Ok(res)
     }
 
-    /// Recalculate the internal server state(Leader/Follower/Learner) based on the vote and the
-    /// membership config.
+    /// Queue a request to recalculate the internal server state (Leader/Follower/Learner) based on
+    /// the vote and membership config.
     ///
     /// Usually this method is not used at all: the internal server state is always recalculated
     /// automatically. The only exception is the step down of a Leader that is removed from the
