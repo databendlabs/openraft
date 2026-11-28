@@ -84,10 +84,10 @@ where C: RaftTypeConfig
     ///   transport over HTTP/2 resets the stream of a canceled request, and a server closes the
     ///   connection with `GOAWAY` once too many reset streams wait for it. A transport that does
     ///   not enforce `option.soft_ttl()` thus stops the heartbeats to a target that does not
-    ///   answer, until the request ends. Once the stream has yielded a response or an error, the
-    ///   sender drops it if it does not end within `option.hard_ttl()`. When the heartbeats to the
-    ///   target stop, the sender polls the future or the stream for up to `election_timeout_max`
-    ///   more, then drops it.
+    ///   answer, until the request ends. The sender drops the stream at once when it yields an
+    ///   error, and `option.hard_ttl()` after a response if it has not ended by then. It keeps
+    ///   polling the future or the stream when the heartbeats to the target stop, and reports
+    ///   nothing more.
     ///
     /// A dropped future or stream does not resume: only its destructors run, so cleanup placed
     /// after an `.await`, or left for a later poll of the output, never runs. Work that this method
