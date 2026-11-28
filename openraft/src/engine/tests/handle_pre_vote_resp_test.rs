@@ -232,3 +232,34 @@ fn test_handle_pre_vote_resp_reject_equal_vote_unchanged() -> anyhow::Result<()>
 
     Ok(())
 }
+
+#[test]
+fn test_handle_pre_vote_resp_reject_same_committed_vote_keeps_round() -> anyhow::Result<()> {
+    let mut eng = eng();
+    eng.state.vote = Leased::new(UTConfig::<()>::now(), Duration::ZERO, Vote::new(5, 2));
+    eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
+        Some(log_id(0, 1, 1)),
+        Membership::new_with_defaults(vec![btreeset! {1, 2, 3}], []),
+    )));
+
+    eng.pre_elect();
+    eng.output.take_commands();
+
+    tracing::info!("--- peer 2 rejects with a committed version of our vote, then peer 3 grants");
+    {
+        eng.handle_pre_vote_resp(
+            2,
+            VoteResponse::new(Vote::new_committed(5, 2), Some(log_id(0, 1, 1)), false),
+        );
+        eng.handle_pre_vote_resp(3, VoteResponse::new(Vote::new(5, 2), Some(log_id(0, 1, 1)), true));
+
+        assert_eq!(
+            vec![Command::SaveVote { vote: Vote::new(6, 1) }, Command::SendVote {
+                vote_req: VoteRequest::new(Vote::new(6, 1), Some(log_id(0, 1, 1))),
+            }],
+            eng.output.take_commands()
+        );
+    }
+
+    Ok(())
+}

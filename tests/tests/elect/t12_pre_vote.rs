@@ -356,3 +356,103 @@ async fn pre_vote_rejection_with_higher_vote_catches_up_requester() -> Result<()
 
     Ok(())
 }
+
+/// After missing a new leader's AppendEntries, a follower can still win Pre-Vote with another peer.
+#[cfg(feature = "runtime-stats")]
+#[tracing::instrument]
+#[test_harness::test(harness = ut_harness)]
+async fn pre_vote_survives_same_leader_committed_rejection() -> Result<()> {
+    use anyhow::Context;
+    use openraft::errors::Fatal;
+    use openraft::raft::VoteResponse;
+    use openraft::stats::NotificationName;
+    use openraft_memstore::OperationGate;
+
+    use crate::fixtures::events::Events;
+    use crate::fixtures::rpc_response::RpcResponse;
+
+    let config = Config {
+        enable_tick: false,
+        enable_heartbeat: false,
+        enable_elect: false,
+        election_timeout_min: 5_000,
+        election_timeout_max: 6_000,
+        ..Default::default()
+    };
+    let mut router = RaftRouter::new(config)?;
+
+    tracing::info!("--- create a three-voter cluster with node 0 leading term 1");
+    let log_index = { router.new_cluster([0, 1, 2], []).await? };
+    let n0 = router.get_raft_handle(&0)?;
+    let n1 = router.get_raft_handle(&1)?;
+
+    tracing::info!(log_index, "--- elect node 2 without replicating its term-2 blank entry");
+    {
+        for id in [0, 1] {
+            router.add_rpc_rule(RpcRule::new(2, id, RpcKind::AppendEntries));
+        }
+        n0.trigger().transfer_leader(2).await?;
+        router.wait(&2).vote(Vote::new_committed(2, 2), "node 2 wins term 2").await?;
+        router.wait(&2).log_index(Some(log_index + 1), "node 2 appends its blank entry").await?;
+        for id in [0, 1] {
+            router.wait(&id).vote(Vote::new(2, 2), "voter has yet to learn node 2 won").await?;
+        }
+    }
+
+    tracing::info!("--- let node 1 process node 2's rejection before delivering node 0's grant");
+    {
+        let grant = OperationGate::default();
+        let responses = Events::default();
+        let grant_gate = grant.clone();
+        let observed_responses = responses.clone();
+        router
+            .set_rpc_post_hook(RpcKind::PreVote, move |call| {
+                let gate = grant_gate.clone();
+                let responses = observed_responses.clone();
+                async move {
+                    let RpcResponse::PreVote(response) = call.response else {
+                        unreachable!("PreVote hook received {:?}", call.response);
+                    };
+                    responses.push((call.to, response));
+                    if call.to == 0 {
+                        gate.block().await;
+                    }
+                    Ok(())
+                }
+            })
+            .await;
+
+        let pre_vote_index = NotificationName::PreVoteResponse.index();
+        let stats = n1.runtime_stats().await?;
+        let before = stats.notification_counts[pre_vote_index];
+        n1.trigger().elect(true).await?;
+
+        let mut actual = responses.wait(2).await?;
+        actual.sort_by_key(|(peer, _)| *peer);
+        let grant_response = VoteResponse::new(Vote::new(2, 2), Some(log_id(1, 0, log_index)), true);
+        let reject_response = VoteResponse::new(Vote::new_committed(2, 2), Some(log_id(2, 2, log_index + 1)), false);
+        assert_eq!(vec![(0, grant_response), (2, reject_response)], actual);
+
+        let rejection_processed = async {
+            loop {
+                let stats = n1.runtime_stats().await?;
+                let received = stats.notification_counts[pre_vote_index];
+                if received > before {
+                    return Ok::<(), Fatal<TypeConfig>>(());
+                }
+                TypeConfig::yield_now().await;
+            }
+        };
+        TypeConfig::timeout(Duration::from_secs(4), rejection_processed)
+            .await
+            .context("node 1 must process the rejection before receiving the grant")??;
+        grant.release();
+    }
+
+    tracing::info!("--- node 1 uses node 0's grant to start and win term 3 in one attempt");
+    {
+        router.wait(&1).vote(Vote::new_committed(3, 1), "node 1 wins from the first Pre-Vote round").await?;
+    }
+
+    Ok(())
+}
