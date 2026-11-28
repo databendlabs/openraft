@@ -647,7 +647,7 @@ where
         // Pre-Vote round (update_vote would clear pre_candidate via become_following).
         // Without this term propagation, a lower-term cohort can never discover a higher
         // term via Pre-Vote and stays permanently deadlocked (issue #1796).
-        if resp.vote.as_ref_vote() > self.state.vote_ref().as_ref_vote() {
+        if resp.vote.leader_id() > self.state.vote_ref().leader_id() {
             let vote = resp.vote.to_non_committed().into_vote();
             self.vote_handler().update_vote(&vote).ok();
         }
