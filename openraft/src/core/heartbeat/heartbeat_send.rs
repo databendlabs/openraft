@@ -45,9 +45,8 @@ where
     /// The heartbeat fails when the network fails it, when its response stream ends without a
     /// response, and when no response arrives within `interval`. A heartbeat without a response in
     /// time keeps running, and its reply is returned when it arrives late. Nothing cuts it short
-    /// before its response, not even a stop of the worker: dropping it would cancel the request,
-    /// an HTTP/2 transport resets the stream of a canceled request, and a server that finds more
-    /// than 20 reset streams waiting for it to accept them closes the connection with `GOAWAY`.
+    /// before its response, not even a stop of the worker: `call()` describes the errors that
+    /// dropping it would cause.
     pub(crate) async fn send(self, heartbeat: &HeartbeatEvent<C>) -> Option<AppendResult<C>> {
         let Self {
             network,
@@ -78,6 +77,9 @@ where
         let call = Self::call(network, log.id, log.target, input, RPCOption::new(interval));
         let mut call = std::pin::pin!(call);
 
+        // The deadline only counts the heartbeat as failed. The call is polled until it completes,
+        // because dropping it before its response stream ends makes the target's server close the
+        // connection, see `call()`.
         match C::timeout(interval, call.as_mut()).await {
             Ok(result) => log.ended(result),
             Err(_elapsed) => {
@@ -94,11 +96,34 @@ where
     /// matters most is returned: a higher vote, then a conflict, then a success. When no response
     /// arrives, it returns why, for the caller to log.
     ///
-    /// It waits as long as it takes for the first response or error. Then it drops the stream at an
-    /// error, and `option.hard_ttl()` after a response if the stream has not ended by then. The
-    /// request has ended or been answered by then, so the target's server has accepted its stream,
-    /// and the reset does not count toward the server's limit on streams reset before it accepts
-    /// them.
+    /// # Why the stream is read to its end
+    ///
+    /// The caller polls the returned future until it completes, even after the heartbeat's
+    /// deadline or a stop of the worker, and the future reads the stream until it ends. Dropping
+    /// either earlier cancels the request in flight, and a transport over HTTP/2, such as tonic,
+    /// then resets the request's stream with `RST_STREAM`. A server on the `h2` crate, as tonic's
+    /// is, counts the reset streams that it has received but not accepted yet, and closes the
+    /// connection with `GOAWAY` when more of them wait than its limit, 20 by default. They pile up
+    /// at a server that stalls, such as a stopped process: when it resumes, it finds one for each
+    /// heartbeat dropped meanwhile, and `h2::proto::streams::recv` logs at warn level:
+    ///
+    /// ```text
+    /// recv_reset; remotely-reset pending-accept streams reached limit (20)
+    /// ```
+    ///
+    /// Every request still in flight on that connection then fails, for every Raft group that
+    /// shares it. A tonic client gets a `Status` that displays as, wrapped here:
+    ///
+    /// ```text
+    /// code: 'Some resource has been exhausted', message: "h2 protocol error: http2 error",
+    /// source: tonic::transport::Error(Transport, hyper::Error(Http2,
+    /// Error { kind: GoAway(b"too_many_resets", ENHANCE_YOUR_CALM, Remote) }))
+    /// ```
+    ///
+    /// It waits as long as it takes for the first response or error, and drops the stream early in
+    /// two cases only: at an error, and `option.hard_ttl()` after a response if the stream has not
+    /// ended by then. The request has ended or been answered by then, so the target's server has
+    /// accepted its stream, and the reset does not count toward that limit.
     async fn call<S>(
         network: &mut N,
         id: &C::NodeId,
