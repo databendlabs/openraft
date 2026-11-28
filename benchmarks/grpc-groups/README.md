@@ -138,7 +138,7 @@ and percentiles cover the samples of all nodes:
 | `appends/s`, `rpcs/s` | AppendEntries requests that the routers sent, and the gRPC calls that carried them. They are equal unless `--batch-heartbeats` sends several requests in one call. |
 | `votes/s` | Vote and PreVote requests |
 | `hb_rtt_p50_us`, `hb_rtt_p99_us`, `hb_rtt_max_us` | the round trip of each AppendEntries request without entries that got a reply, timed in the sending router from the arrival of the request |
-| `hb_failed` | those that got no reply: the transport failed them, or openraft dropped them `election_timeout_max` after it stopped the heartbeats to their target |
+| `hb_failed` | those that got no reply: the transport failed them, or replication dropped them when its stream closed |
 | `ack_age_p50_ms`, `ack_age_p99_ms`, `ack_age_max_ms` | `now - heartbeat[follower]` on each leader, sampled every 100 ms. `degraded` leaves node 1 out. |
 | `quorum_age_max_ms` | the largest `now - last_quorum_acked` that the same samples saw. A leader refuses writes once this reaches `leader_lease`, 300 ms by default. |
 | `elections` | how far the highest term of each group grew, summed over the groups; 0 while every group keeps its leader |
@@ -184,16 +184,16 @@ window is within 1.6% of the true value: it comes from a log-scale histogram.
   about 35,000 AppendEntries requests per second for 1,000 groups with local followers.
 - In `hang`, node 1 resumes long past the election deadline of each group it followed. With
   `enable_pre_vote` off, the default, it raises the term of most of them: in 4 runs at 1,000
-  groups, `disrupted` was 666, every group that node 1 followed, and node 1 took 286 to 300 ms to
-  rejoin every group. With `-- --enable-pre-vote true`, `disrupted` was 0 in 4 runs, and node 1
-  rejoined every group within 28 to 43 ms.
+  groups, `disrupted` was 644 to 666 of the 666 groups that node 1 followed, and node 1 took 291 to
+  301 ms to rejoin every group. With `-- --enable-pre-vote true`, `disrupted` was 0 in 4 runs, and
+  node 1 rejoined every group within 29 to 37 ms.
 - In `partition`, a cut node 1 hears from no leader, and campaigns again in each group it follows
-  at every election timeout. With `enable_pre_vote` off, it raises its term in those groups: in 3
-  runs at 1,000 groups, `disrupted` was 666 to 778, and node 1 took 947 to 1,636 ms to rejoin every
-  group. With `-- --enable-pre-vote true`, `disrupted` was 0 in 3 runs, and node 1 rejoined every
-  group within 94 to 311 ms. In a run, node 1 sent about 61,000 to 65,000 votes or pre-votes that
-  got no reply within their timeout. openraft keeps each of them in flight, so they all go out at
-  the heal, and the rejoin waits behind them.
+  at every election timeout. With `enable_pre_vote` off, it raises its term in those groups: in 4
+  runs at 1,000 groups, `disrupted` was 669 to 740, and node 1 took 1,051 to 1,570 ms to rejoin
+  every group. With `-- --enable-pre-vote true`, `disrupted` was 0 in 4 runs, and node 1 rejoined
+  every group within 98 to 324 ms. In a run, node 1 sent about 61,000 to 66,000 votes or pre-votes
+  that got no reply within their timeout. openraft keeps each of them in flight, so they all go
+  out at the heal, and the rejoin waits behind them.
 - With `--write-rate 10` at 1,000 groups, each of 27 windows in 12 runs committed 10,000 writes a
   second. The median write took 1.1 to 2.2 ms in 25 of them, and 20 and 58 ms in the `baseline`
   and `degraded` of one `hang` run. `write_rejected` was 0 in 25 windows. The other two rejected

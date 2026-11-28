@@ -97,10 +97,9 @@ use crate::type_config::alias::VoteOf;
 /// - Openraft sends every vote and pre-vote that an election needs, even while earlier ones to the
 ///   same target are still in flight. The votes to a target that does not answer thus accumulate,
 ///   one per election round, until the network fails them.
-/// - It sends a heartbeat to a target only after the previous one has returned, so a call that
-///   never returns stops the heartbeats to its target. It drops a heartbeat only
-///   `election_timeout_max` after the heartbeats to its target stop, such as when the leader steps
-///   down.
+/// - It sends a heartbeat to a target only after the previous one has returned, and keeps it in
+///   flight even after the heartbeats to the target stop, such as when the leader steps down. A
+///   call that never returns thus stops the heartbeats to its target.
 ///
 /// A network that needs to bound the RPCs in flight to a target implements that limit itself. To
 /// detect a target that stopped answering, prefer transport keepalives, which fail all the RPCs of

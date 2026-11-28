@@ -60,9 +60,6 @@ type C = UTConfig;
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(1);
 const BLOCKED_HEARTBEAT_MS: u64 = 3_600_000;
-/// The `election_timeout_max` of a [`Fixture`]: how long its worker polls a heartbeat in flight
-/// after its event channel closes.
-const STOP_LIMIT_MS: u64 = 50;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BlockAt {
@@ -140,7 +137,6 @@ impl Fixture {
         };
         let config = Config {
             heartbeat_interval: BLOCKED_HEARTBEAT_MS,
-            election_timeout_max: STOP_LIMIT_MS,
             ..Config::default()
         };
         Self {
@@ -186,13 +182,12 @@ fn test_heartbeat_polls_response_stream_to_end() {
 }
 
 /// Dropping the cancel handle stops a worker at once while it waits for an event or for room in
-/// the channel to RaftCore. While it sends a heartbeat that never ends, the worker stops once
-/// `election_timeout_max` has passed. A stopped worker releases its network and its notification
+/// the channel to RaftCore, and the stopped worker releases its network and its notification
 /// sender.
 #[test]
-fn dropping_the_handle_ends_every_worker_wait() {
+fn cancellation_interrupts_the_waits_between_heartbeats() {
     C::run(async {
-        for block_at in [BlockAt::Idle, BlockAt::Setup, BlockAt::Response, BlockAt::Notification] {
+        for block_at in [BlockAt::Idle, BlockAt::Notification] {
             tracing::info!(?block_at, "stop a heartbeat worker while its current wait is blocked");
             let (tx_notification, mut rx_notification) = C::mpsc(1);
             tx_notification.send(Notification::Tick { i: 1 }).await.unwrap();
@@ -214,17 +209,8 @@ fn dropping_the_handle_ends_every_worker_wait() {
             let expected_reached = block_at != BlockAt::Idle;
             assert_eq!(expected_reached, reached, "worker must reach {block_at:?}");
 
-            let stopped_at = C::now();
             drop(cancel);
             C::timeout(TEST_TIMEOUT, future).await.unwrap();
-            if matches!(block_at, BlockAt::Setup | BlockAt::Response) {
-                let waited = C::now() - stopped_at;
-                let limit = Duration::from_millis(STOP_LIMIT_MS);
-                assert!(
-                    waited >= limit,
-                    "the heartbeat in flight must get {limit:?} to end, got {waited:?}"
-                );
-            }
             let dropped = fixture.dropped.load(Ordering::Relaxed);
             assert!(dropped, "a stopped worker must release its network");
 
@@ -234,6 +220,38 @@ fn dropping_the_handle_ends_every_worker_wait() {
             let next = rx_notification.recv().await;
             let closed = next.is_none();
             assert!(closed, "a stopped worker must release its notification sender");
+        }
+    });
+}
+
+/// Dropping the cancel handle while a heartbeat is in flight, opening its stream or waiting for a
+/// response, does not interrupt the heartbeat: the worker keeps it, and its network.
+#[test]
+fn cancellation_keeps_a_heartbeat_in_flight() {
+    C::run(async {
+        for block_at in [BlockAt::Setup, BlockAt::Response] {
+            tracing::info!(?block_at, "stop a heartbeat worker while its heartbeat is in flight");
+            let (tx_notification, _rx_notification) = C::mpsc(1);
+            let fixture = Fixture::new(block_at, tx_notification);
+            let heartbeat = HeartbeatEvent {
+                time: SendStamp::new(C::now(), 1),
+                matching: None,
+                cluster_committed: None,
+            };
+            fixture.event_tx.send(Some(heartbeat)).unwrap();
+
+            let (cancel, future) = fixture.worker.run();
+            let mut future = std::pin::pin!(future);
+            let pending = future.as_mut().now_or_never();
+            assert_eq!(None, pending, "worker must block at {block_at:?}");
+            let reached = fixture.reached.load(Ordering::Relaxed);
+            assert!(reached, "worker must reach {block_at:?}");
+
+            drop(cancel);
+            let pending = future.as_mut().now_or_never();
+            assert_eq!(None, pending, "the stopped worker must wait at {block_at:?}");
+            let dropped = fixture.dropped.load(Ordering::Relaxed);
+            assert!(!dropped, "the stopped worker must keep its network");
         }
     });
 }
@@ -256,6 +274,8 @@ fn closing_the_event_channel_stops_the_worker() {
 enum Tail {
     /// The stream ends right after its responses.
     End,
+    /// The stream ends two heartbeat intervals after its responses.
+    Late,
     /// The stream never ends.
     Pending,
 }
@@ -300,6 +320,11 @@ impl NetStreamAppend<C> for ScriptedNetwork {
         let responses = futures_util::stream::iter(script.responses);
         let output: BoxStream<'s, _> = match script.tail {
             Tail::End => Box::pin(responses),
+            Tail::Late => {
+                let late = C::sleep(Duration::from_millis(2 * SCRIPTED_HEARTBEAT_MS));
+                let end = futures_util::stream::once(late).filter_map(|()| std::future::ready(None));
+                Box::pin(responses.chain(end))
+            }
             Tail::Pending => Box::pin(responses.chain(futures_util::stream::pending())),
         };
         Box::pin(async move { Ok(output) })
@@ -510,10 +535,7 @@ fn test_heartbeat_without_a_response_reports_nothing() {
                 responses: vec![Err(network_error())],
                 tail: Tail::Pending,
             }),
-            (
-                "no response before the deadline",
-                Script::respond(vec![], Tail::Pending),
-            ),
+            ("no response before the deadline", Script::respond(vec![], Tail::Late)),
         ];
         for (case, script) in cases {
             tracing::info!(case, "--- a heartbeat without a response");
@@ -663,7 +685,7 @@ fn test_only_the_first_failure_in_a_row_warns() {
                 Script::respond(vec![Ok(None)], Tail::End),
                 Script::respond(vec![], Tail::End),
                 Script::respond(vec![Ok(None)], Tail::End),
-                Script::respond(vec![], Tail::Pending),
+                Script::respond(vec![], Tail::Late),
             ]);
             let (tx_notification, _rx_notification) = C::mpsc(16);
             let (event_tx, rx) = C::watch_channel(None);
@@ -803,8 +825,8 @@ impl NetStreamAppend<C> for GatedNetwork {
 
 /// A heartbeat without a reply in time stays in flight until its reply arrives: the worker
 /// neither drops its response stream nor sends another heartbeat meanwhile, and it reports the
-/// late reply. The heartbeat events that arrive meanwhile count as failed heartbeats, and the
-/// latest of them goes out once the late heartbeat has ended.
+/// late reply. Each interval the heartbeat spends in flight counts as a failed heartbeat, and the
+/// latest of the events that arrived meanwhile goes out once the late heartbeat has ended.
 #[test]
 fn test_a_heartbeat_without_a_reply_in_time_stays_in_flight() {
     let events = Arc::new(Mutex::new(Vec::new()));
@@ -899,9 +921,8 @@ fn test_a_heartbeat_without_a_reply_in_time_stays_in_flight() {
         })
     });
 
-    // Heartbeat 1 fails at its deadline, each event that arrives while it is in flight counts as
-    // another failure, and the reply in time to heartbeat 3 ends them. Events 2 and 3 count as one
-    // failure or two, as the worker sees them apart or together.
+    // Heartbeat 1 fails at its deadline, and each further interval it spends in flight counts as
+    // another failure. The reply in time to heartbeat 3 ends them, after at least 3 failures.
     let events = events.lock().unwrap();
     let logged: Vec<_> = events.iter().filter(|(_, message)| message.starts_with("id=1 target=2 ")).collect();
     let levels: Vec<_> = logged.iter().map(|(level, _)| *level).collect();
@@ -932,10 +953,9 @@ fn test_a_stopped_worker_lets_its_heartbeat_end() {
         };
         let (tx_notification, mut rx_notification) = C::mpsc(16);
         let (event_tx, rx) = C::watch_channel(None);
-        // Neither the heartbeat's deadline nor the limit after the stop passes in this test.
+        // The heartbeat's deadline does not pass in this test.
         let config = Config {
             heartbeat_interval: BLOCKED_HEARTBEAT_MS,
-            election_timeout_max: BLOCKED_HEARTBEAT_MS,
             ..Config::default()
         };
         let worker = HeartbeatWorker {
