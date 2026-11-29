@@ -646,3 +646,35 @@
     (is (= [#{"n1" "n2" "n3"}
             #{"n1" "n2" "n4"}]
            (cluster/voter-configs test status)))))
+
+(deftest bootstrap-finishes-promotion-after-a-leader-change
+  (let [nodes (:nodes test-config)
+        initial (stored-membership 4 [["n1"]] nodes)
+        joint (stored-membership 5 [["n1"] nodes] nodes)
+        uniform (stored-membership 7 [nodes] nodes)
+        phase (atom :initial)
+        observations {:initial [1 "n1" initial]
+                      :joint [2 "n3" joint]
+                      :uniform [2 "n3" uniform]}
+        changes (atom [])]
+    (with-redefs [client/init! (constantly nil)
+                  client/add-learner! (constantly nil)
+                  client/metrics! (fn [endpoint]
+                                    (let [[term leader membership] (observations @phase)
+                                          leader-endpoint (client/api-endpoint test-config leader)
+                                          state (if (= leader-endpoint endpoint) "Leader" "Follower")]
+                                      (metrics state term leader membership membership)))
+                  client/change-membership!
+                  (fn [endpoint voter-ids]
+                    (swap! changes conj [endpoint voter-ids])
+                    (case @phase
+                      :initial (do
+                                 (reset! phase :joint)
+                                 (throw (ex-info "OpenRaft API returned Err"
+                                                 {:kind :openraft-error
+                                                  :error {:ForwardToLeader {:leader_id "n3"}}})))
+                      :joint (reset! phase :uniform)))]
+      (let [{:keys [leader metrics]} (cluster/bootstrap! test-config)]
+        (is (= [["n1:21001" nodes] ["n3:21001" nodes]] @changes))
+        (is (= "n3" leader))
+        (is (= uniform (get-in metrics [leader :committed_membership_config])))))))

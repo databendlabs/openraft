@@ -391,6 +391,38 @@
                        :metrics (get metrics leader)})))
     (voter-config-sets test configs)))
 
+(defn- retryable-bootstrap-change? [e]
+  (let [{:keys [kind error]} (ex-data e)
+        membership-error (:ChangeMembershipError error)
+        variant (when (and (map? membership-error)
+                           (= 1 (count membership-error)))
+                  (ffirst membership-error))]
+    (and (= :openraft-error kind)
+         (or (contains? error :ForwardToLeader)
+             (contains? error :LogEntryDiscarded)
+             (#{:InProgress :UncommittedLeaderLog} variant)))))
+
+(defn- promote-bootstrap-learners! [test]
+  (let [voter-ids (mapv client/node-host (:nodes test))
+        target-voters (set voter-ids)]
+    (await/until!
+     :bootstrap-voters
+     #(let [{:keys [leader effective-log-id committed-log-id stable? voters] :as status}
+            (membership-status test)]
+        (when (or (nil? leader) (not= effective-log-id committed-log-id))
+          (await/retry! :bootstrap-voters {:status (dissoc status :metrics)}))
+        ;; Retrying the same voter set can finish a committed joint config.
+        (when-not (and stable? (= target-voters voters))
+          (info "Changing OpenRaft membership to" voter-ids "on" leader)
+          (try
+            (client/change-membership! (client/api-endpoint test leader) voter-ids)
+            (catch clojure.lang.ExceptionInfo e
+              (if (retryable-bootstrap-change? e)
+                (await/retry! :bootstrap-voters {:leader leader :error (:error (ex-data e))})
+                (throw e))))))
+     {:log-message "Waiting to promote the OpenRaft bootstrap learners"
+      :timeout 60000})))
+
 (defn bootstrap! [test]
   (let [leader (jepsen/primary test)
         leader-id (client/node-host leader)
@@ -426,8 +458,5 @@
       (info "Adding OpenRaft learner" node)
       (client/add-learner! leader-endpoint node-id api-addr raft-addr))
 
-    (info "Changing OpenRaft membership to" (:nodes test))
-    (client/change-membership! leader-endpoint
-                               (mapv client/node-host (:nodes test)))
-
+    (promote-bootstrap-learners! test)
     (await-ready! test)))
