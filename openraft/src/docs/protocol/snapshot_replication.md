@@ -149,6 +149,11 @@ This step is necessary because:
 
 If this node crashes after installing snapshot and before purging logs,
 the log will be purged the next start-up, in [`get_initial_state()`].
+Truncation may also be lost in the crash: a tail with a lower log ID but an
+index at or beyond the applied state must be truncated before loading membership.
+Startup recovers this tail only when the saved vote covers the applied leader
+and neither the saved commit nor the purge point contradicts the applied state;
+otherwise it still reports an inverted log order.
 
 A node that installs a snapshot after it stopped leading may still run the
 replication tasks of its leadership, which read its log. It purges only once

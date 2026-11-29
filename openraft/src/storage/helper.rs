@@ -88,7 +88,8 @@ where
             VoteOf::<C>::from_leader_id(leader_id, false)
         });
 
-        let mut committed = self.log_store.read_committed().await.sto_read_logs()?;
+        let stored_committed = self.log_store.read_committed().await.sto_read_logs()?;
+        let mut committed = stored_committed.clone();
 
         let st = self.log_store.get_log_state().await.sto_read_logs()?;
         let mut last_purged_log_id = st.last_purged_log_id;
@@ -137,6 +138,27 @@ where
                 start,
             ));
             return Err(StorageError::read_log_at_index(start, err));
+        }
+
+        // A snapshot can be durable while the truncation of an older, uncommitted tail is not.
+        // Recover only if the saved vote can own the applied state and neither the purge point
+        // nor a saved commit contradicts it. Otherwise leave the inversion check below to fail.
+        if let Some(applied) = &last_applied
+            && last_log_id < last_applied
+            && last_log_id.next_index() >= last_applied.next_index()
+        {
+            let committed_is_compatible = stored_committed
+                .as_ref()
+                .is_none_or(|c| c == applied || (c < applied && c.index() < applied.index()));
+            if applied.committed_leader_id() <= &vote.leader_id().to_committed()
+                && last_purged_log_id.next_index() < last_applied.next_index()
+                && committed_is_compatible
+            {
+                // Purge alone would leave the conflicting entries above the snapshot, including
+                // memberships. Remove them before membership discovery can use them.
+                self.log_store.truncate_after(last_purged_log_id.clone()).await.sto_write_logs()?;
+                last_log_id = last_purged_log_id.clone();
+            }
         }
 
         // Re-apply log entries to recover SM to latest state.
