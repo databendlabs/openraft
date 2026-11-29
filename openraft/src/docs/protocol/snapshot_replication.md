@@ -147,8 +147,19 @@ This step is necessary because:
     ----lllllllllll--------------------->
     ```
 
-If this node crashes after installing snapshot and before purging logs,
-the log will be purged the next start-up, in [`get_initial_state()`].
+If this node crashes after installing a snapshot (or persisting state machine
+progress) and before flushing log deletes, [`get_initial_state()`] reconciles
+the log store with `last_applied` at startup similarly to snapshot installation:
+- If the log is shorter than `last_applied`, it purges through `last_applied`.
+- If the log covers `last_applied.index()` and the entry there matches
+  `last_applied`, the log is kept.
+- If the entry at `last_applied.index()` is missing or from an older leader, and
+  the durable vote covers `last_applied`, it truncates after
+  `last_purged_log_id` and purges through `last_applied` before membership
+  discovery; otherwise it reports an inverted log order.
+
+If no persistent snapshot covers the purged `last_applied`, startup rebuilds one
+from the state machine.
 
 A node that installs a snapshot after it stopped leading may still run the
 replication tasks of its leadership, which read its log. It purges only once

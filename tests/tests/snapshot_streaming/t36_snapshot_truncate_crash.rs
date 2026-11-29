@@ -1,0 +1,445 @@
+use std::io;
+use std::sync::Arc;
+
+use futures::stream;
+use maplit::btreeset;
+use openraft::Config;
+use openraft::LogState;
+use openraft::OptionalSend;
+use openraft::RaftLogReader;
+use openraft::RaftSnapshotBuilder;
+use openraft::StorageHelper;
+use openraft::Vote;
+use openraft::alias::EntryOf;
+use openraft::alias::LogIdOf;
+use openraft::alias::VoteOf;
+use openraft::async_runtime::watch::WatchReceiver;
+use openraft::raft::AppendEntriesRequest;
+use openraft::storage::IOFlushed;
+use openraft::storage::RaftLogStorage;
+use openraft::storage::RaftLogStorageExt;
+use openraft::storage::RaftStateMachine;
+use openraft::testing::blank_ent;
+use openraft::testing::membership_ent;
+use openraft_memstore::TypeConfig;
+
+use crate::fixtures::MemLogStore;
+use crate::fixtures::MemRaft;
+use crate::fixtures::RaftRouter;
+use crate::fixtures::log_id;
+use crate::fixtures::ut_harness;
+
+/// Deletes are visible immediately, but can be lost on power failure. Only appends and votes
+/// are required to be durable by RaftLogStorage. The state machine survives independently.
+struct UnflushedDeletes {
+    live: MemLogStore,
+    disk: MemLogStore,
+    fail_truncate: bool,
+}
+
+impl RaftLogStorage<TypeConfig> for UnflushedDeletes {
+    type LogReader = MemLogStore;
+
+    async fn get_log_state(&mut self) -> Result<LogState<TypeConfig>, io::Error> {
+        self.live.get_log_state().await
+    }
+
+    async fn get_log_reader(&mut self) -> Self::LogReader {
+        self.live.clone()
+    }
+
+    async fn save_vote(&mut self, vote: &VoteOf<TypeConfig>) -> Result<(), io::Error> {
+        self.disk.save_vote(vote).await?;
+        self.live.save_vote(vote).await
+    }
+
+    async fn save_committed(&mut self, committed: Option<LogIdOf<TypeConfig>>) -> Result<(), io::Error> {
+        self.live.save_committed(committed).await
+    }
+
+    async fn read_committed(&mut self) -> Result<Option<LogIdOf<TypeConfig>>, io::Error> {
+        self.live.read_committed().await
+    }
+
+    async fn append<I>(&mut self, entries: I, callback: IOFlushed<TypeConfig>) -> Result<(), io::Error>
+    where
+        I: IntoIterator<Item = EntryOf<TypeConfig>> + OptionalSend,
+        I::IntoIter: OptionalSend,
+    {
+        let entries: Vec<_> = entries.into_iter().collect();
+        let state = self.live.get_log_state().await?;
+        self.disk.truncate_after(state.last_log_id).await?;
+        if let Some(purged) = state.last_purged_log_id {
+            self.disk.purge(purged).await?;
+        }
+        self.disk.blocking_append(entries.clone()).await.map_err(io::Error::other)?;
+        self.live.append(entries, callback).await
+    }
+
+    async fn truncate_after(&mut self, after: Option<LogIdOf<TypeConfig>>) -> Result<(), io::Error> {
+        if std::mem::take(&mut self.fail_truncate) {
+            return Err(io::Error::other("injected truncation failure"));
+        }
+        self.live.truncate_after(after).await
+    }
+
+    async fn purge(&mut self, upto: LogIdOf<TypeConfig>) -> Result<(), io::Error> {
+        self.live.purge(upto).await
+    }
+}
+
+/// A valid snapshot may survive a crash while the conflicting, uncommitted log tail returns.
+#[tracing::instrument]
+#[test_harness::test(harness = ut_harness)]
+async fn snapshot_with_unflushed_deletes_recovers() -> anyhow::Result<()> {
+    let config = Arc::new(
+        Config {
+            enable_tick: false,
+            enable_elect: false,
+            enable_heartbeat: false,
+            ..Default::default()
+        }
+        .validate()?,
+    );
+    let mut router = RaftRouter::new(config.as_ref().clone())?;
+
+    for extra_uncommitted in [0, 2] {
+        for saved_committed in [None, Some(log_id(1, 0, 2)), Some(log_id(2, 1, 4))] {
+            for keep_snapshot in [false, true] {
+                tracing::info!(
+                    extra_uncommitted,
+                    "--- append a durable term-1 tail, committing only through index 2"
+                );
+                let (live, sm) = router.new_store();
+                let (mut disk, _) = router.new_store();
+                let store = UnflushedDeletes {
+                    live,
+                    disk: disk.clone(),
+                    fail_truncate: false,
+                };
+                let raft = MemRaft::new(0, config.clone(), router.clone(), store, sm.clone()).await?;
+                let last_index = 4 + extra_uncommitted;
+                let mut entries = vec![membership_ent::<TypeConfig>(1, 0, 0, vec![btreeset! {0,1,2}])];
+                entries.extend((1..last_index).map(|i| blank_ent::<TypeConfig>(1, 0, i)));
+                entries.push(membership_ent::<TypeConfig>(1, 0, last_index, vec![btreeset! {0,9}]));
+                let result = raft
+                    .append_entries(AppendEntriesRequest {
+                        vote: Vote::new_committed(1, 0),
+                        prev_log_id: None,
+                        entries,
+                        leader_commit: Some(log_id(1, 0, 2)),
+                    })
+                    .await?;
+                assert_eq!(Ok(Some(log_id(1, 0, last_index))), result);
+                raft.wait(None).applied_index(Some(2), "old committed prefix applied").await?;
+
+                tracing::info!(extra_uncommitted, "--- install a term-2 snapshot at index 4");
+                {
+                    let (_, mut source_sm) = router.new_store();
+                    let entries = [
+                        membership_ent::<TypeConfig>(1, 0, 0, vec![btreeset! {0,1,2}]),
+                        blank_ent::<TypeConfig>(1, 0, 1),
+                        blank_ent::<TypeConfig>(1, 0, 2),
+                        blank_ent::<TypeConfig>(2, 1, 3),
+                        blank_ent::<TypeConfig>(2, 1, 4),
+                    ];
+                    source_sm.apply(stream::iter(entries.map(|e| Ok((e, None))))).await?;
+                    let snapshot = source_sm.get_snapshot_builder().await.build_snapshot().await?;
+                    raft.install_full_snapshot(Vote::new_committed(2, 1), snapshot).await?;
+                }
+                raft.shutdown().await?;
+                disk.save_committed(saved_committed).await?;
+                if !keep_snapshot {
+                    sm.drop_snapshot().await;
+                }
+
+                tracing::info!(
+                    extra_uncommitted,
+                    "--- power failure loses both deletes but retains the snapshot"
+                );
+                assert_eq!(Some(log_id(1, 0, last_index)), disk.get_log_state().await?.last_log_id);
+                assert_eq!(Some(Vote::new_committed(2, 1)), disk.read_vote().await?);
+                let (mut recovery_live, _) = router.new_store();
+                recovery_live.blocking_append(disk.try_get_log_entries(..).await?).await?;
+                recovery_live.save_vote(&Vote::new_committed(2, 1)).await?;
+                recovery_live.save_committed(saved_committed).await?;
+                let recovered = MemRaft::new(
+                    0,
+                    config.clone(),
+                    router.clone(),
+                    UnflushedDeletes {
+                        live: recovery_live.clone(),
+                        disk: disk.clone(),
+                        fail_truncate: false,
+                    },
+                    sm.clone(),
+                )
+                .await;
+                assert!(
+                    recovered.is_ok(),
+                    "startup must recover a valid snapshot with an unflushed conflicting tail: {recovered:?}"
+                );
+                let recovered = recovered?;
+                recovered.wait(None).applied_index(Some(4), "snapshot applied after restart").await?;
+                let metrics = recovered.metrics().borrow_watched().clone();
+                assert_eq!(Some(log_id(2, 1, 4)), metrics.last_applied);
+                assert_eq!(
+                    btreeset! {0,1,2},
+                    metrics.membership_config.membership().voter_ids().collect()
+                );
+                assert_eq!(Some(log_id(2, 1, 4)), recovery_live.get_log_state().await?.last_log_id);
+                recovered.shutdown().await?;
+
+                tracing::info!("--- another crash loses recovery's deletes as well");
+                assert_eq!(Some(log_id(1, 0, last_index)), disk.get_log_state().await?.last_log_id);
+                let recovered = MemRaft::new(0, config.clone(), router.clone(), disk.clone(), sm.clone()).await;
+                assert!(
+                    recovered.is_ok(),
+                    "startup must recover a valid snapshot with an unflushed conflicting tail: {recovered:?}"
+                );
+                let recovered = recovered?;
+                tracing::info!(
+                    extra_uncommitted,
+                    ?saved_committed,
+                    keep_snapshot,
+                    "--- accept a new leader entry after recovery"
+                );
+                let result = recovered
+                    .append_entries(AppendEntriesRequest {
+                        vote: Vote::new_committed(2, 1),
+                        prev_log_id: Some(log_id(2, 1, 4)),
+                        entries: vec![blank_ent::<TypeConfig>(2, 1, 5)],
+                        leader_commit: Some(log_id(2, 1, 5)),
+                    })
+                    .await?;
+                assert_eq!(Ok(Some(log_id(2, 1, 5))), result);
+                recovered.wait(None).applied_index(Some(5), "new entry applied after recovery").await?;
+                recovered.shutdown().await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A transient state machine must restore its snapshot before recovering a conflicting log tail.
+#[tracing::instrument]
+#[test_harness::test(harness = ut_harness)]
+async fn startup_restores_transient_state_machine_before_recovery() -> anyhow::Result<()> {
+    let mut router = RaftRouter::new(Config::default())?;
+    for last_index in [4, 5] {
+        let (mut store, mut sm) = router.new_store();
+        store.save_vote(&Vote::new_committed(2, 1)).await?;
+        store.blocking_append((0..=last_index).map(|i| blank_ent::<TypeConfig>(1, 0, i))).await?;
+        sm.apply(stream::iter([Ok((
+            membership_ent::<TypeConfig>(2, 1, 4, vec![btreeset! {0,1,2}]),
+            None,
+        ))]))
+        .await?;
+        let snapshot = sm.get_snapshot_builder().await.build_snapshot().await?;
+
+        tracing::info!(last_index, "--- lose applied state but retain the persistent snapshot");
+        {
+            sm.clear_state_machine().await;
+            assert_eq!(None, sm.applied_state().await?.0);
+            assert_eq!(
+                Some(log_id(2, 1, 4)),
+                sm.get_current_snapshot().await?.unwrap().meta.last_log_id
+            );
+        }
+
+        tracing::info!(last_index, "--- restore the snapshot before reconciling the old tail");
+        {
+            let state = StorageHelper::new(&mut store, &mut sm).with_id(0).get_initial_state().await?;
+            let (applied, membership) = sm.applied_state().await?;
+            assert_eq!(Some(log_id(2, 1, 4)), applied);
+            assert_eq!(snapshot.meta.last_membership, membership);
+            assert_eq!(Some(&log_id(2, 1, 4)), state.log_ids.last());
+            assert_eq!(Some(&log_id(2, 1, 4)), state.log_ids.purged());
+            assert_eq!(snapshot.meta, state.snapshot_meta);
+        }
+    }
+    Ok(())
+}
+
+/// Startup must reject unrecoverable contradictions: a conflicting purge boundary, a vote that
+/// does not cover `last_applied` (including an uncommitted vote for the same leader), or a
+/// higher-leader log entry at `last_applied.index()`.
+#[tracing::instrument]
+#[test_harness::test(harness = ut_harness)]
+async fn startup_rejects_unrecoverable_conflicts() -> anyhow::Result<()> {
+    let mut router = RaftRouter::new(Config::default())?;
+
+    // (vote, purged, log_term_at_4_and_5, applied)
+    let cases = [
+        // Purge boundary contradicts applied at index 4.
+        (Vote::new_committed(2, 1), Some(log_id(1, 0, 4)), 1, log_id(2, 1, 4)),
+        // Uncommitted vote for the same leader cannot have installed snapshot T2-N1.4.
+        (Vote::new(2, 1), None, 1, log_id(2, 1, 4)),
+        // Lower vote cannot own applied T2-N1.4.
+        (Vote::new_committed(1, 0), None, 1, log_id(2, 1, 4)),
+        // Higher-term log entry at applied.index() contradicts applied T2-N1.4.
+        (Vote::new_committed(3, 2), None, 3, log_id(2, 1, 4)),
+    ];
+
+    for (vote, purged, tail_term, applied) in cases {
+        let (mut store, mut sm) = router.new_store();
+        store.save_vote(&vote).await?;
+        let mut entries: Vec<_> = (0..=3).map(|i| blank_ent::<TypeConfig>(1, 0, i)).collect();
+        entries.push(blank_ent::<TypeConfig>(tail_term, tail_term - 1, 4));
+        entries.push(blank_ent::<TypeConfig>(tail_term, tail_term - 1, 5));
+        store.blocking_append(entries).await?;
+        if let Some(purged) = purged {
+            store.purge(purged).await?;
+        }
+        sm.apply(stream::iter([Ok((
+            blank_ent::<TypeConfig>(2, 1, applied.index()),
+            None,
+        ))]))
+        .await?;
+        let before = store.get_log_state().await?;
+
+        let error = StorageHelper::new(&mut store, &mut sm).with_id(0).get_initial_state().await.unwrap_err();
+        assert!(error.to_string().contains("inverted log order"), "{error}");
+        assert_eq!(
+            before,
+            store.get_log_state().await?,
+            "do not mutate log store on unrecoverable conflict"
+        );
+    }
+    Ok(())
+}
+
+/// When the log is longer than `last_applied` and matches `last_applied` at that index, startup
+/// keeps the log tail intact.
+#[tracing::instrument]
+#[test_harness::test(harness = ut_harness)]
+async fn startup_keeps_compatible_longer_log() -> anyhow::Result<()> {
+    let mut router = RaftRouter::new(Config::default())?;
+    let (mut store, mut sm) = router.new_store();
+    store.save_vote(&Vote::new_committed(2, 1)).await?;
+    let entries = [
+        membership_ent::<TypeConfig>(1, 0, 0, vec![btreeset! {0,1,2}]),
+        blank_ent::<TypeConfig>(1, 0, 1),
+        blank_ent::<TypeConfig>(1, 0, 2),
+        blank_ent::<TypeConfig>(2, 1, 3),
+        blank_ent::<TypeConfig>(2, 1, 4),
+        blank_ent::<TypeConfig>(2, 1, 5),
+        blank_ent::<TypeConfig>(2, 1, 6),
+    ];
+    store.blocking_append(entries).await?;
+    sm.apply(stream::iter([Ok((
+        membership_ent::<TypeConfig>(2, 1, 4, vec![btreeset! {0,1,2}]),
+        None,
+    ))]))
+    .await?;
+
+    let state = StorageHelper::new(&mut store, &mut sm).with_id(0).get_initial_state().await?;
+    assert_eq!(None, state.log_ids.purged());
+    assert_eq!(Some(&log_id(2, 1, 6)), state.log_ids.last());
+    assert_eq!(Some(log_id(2, 1, 6)), store.get_log_state().await?.last_log_id);
+    Ok(())
+}
+
+/// When the log has a hole at `last_applied.index()` (cannot confirm compatibility with
+/// `last_applied`), startup truncates and purges through `last_applied`.
+#[tracing::instrument]
+#[test_harness::test(harness = ut_harness)]
+async fn startup_recovers_hole_at_applied_index() -> anyhow::Result<()> {
+    let mut router = RaftRouter::new(Config::default())?;
+    let (mut store, mut sm) = router.new_store();
+    store.save_vote(&Vote::new_committed(2, 1)).await?;
+    // Entries 0..=4 are missing; only 5..=6 exist in the log store.
+    store.blocking_append([blank_ent::<TypeConfig>(2, 1, 5), blank_ent::<TypeConfig>(2, 1, 6)]).await?;
+    sm.apply(stream::iter([Ok((
+        membership_ent::<TypeConfig>(2, 1, 4, vec![btreeset! {0,1,2}]),
+        None,
+    ))]))
+    .await?;
+
+    let state = StorageHelper::new(&mut store, &mut sm).with_id(0).get_initial_state().await?;
+    assert_eq!(Some(&log_id(2, 1, 4)), state.log_ids.purged());
+    assert_eq!(Some(&log_id(2, 1, 4)), state.log_ids.last());
+    assert_eq!(Some(log_id(2, 1, 4)), state.snapshot_meta.last_log_id);
+    Ok(())
+}
+
+/// When an entry before `last_applied` is missing while `last_applied.index()` itself matches
+/// the log, startup treats it as a storage failure and returns an error rather than hiding it.
+#[tracing::instrument]
+#[test_harness::test(harness = ut_harness)]
+async fn startup_rejects_missing_entry_before_applied_index() -> anyhow::Result<()> {
+    let mut router = RaftRouter::new(Config::default())?;
+    let (mut store, mut sm) = router.new_store();
+    store.save_vote(&Vote::new_committed(2, 1)).await?;
+    // Indices 0..=2 are missing, while 3..=6 exist and 4 matches `last_applied`.
+    store
+        .blocking_append([
+            blank_ent::<TypeConfig>(2, 1, 3),
+            blank_ent::<TypeConfig>(2, 1, 4),
+            blank_ent::<TypeConfig>(2, 1, 5),
+            blank_ent::<TypeConfig>(2, 1, 6),
+        ])
+        .await?;
+    sm.apply(stream::iter([Ok((
+        membership_ent::<TypeConfig>(2, 1, 4, vec![btreeset! {0,1,2}]),
+        None,
+    ))]))
+    .await?;
+
+    let err = StorageHelper::new(&mut store, &mut sm).with_id(0).get_initial_state().await.unwrap_err();
+    assert!(err.to_string().contains("log entry not found"), "{err}");
+    Ok(())
+}
+
+/// A genuine hole needs only a purge, even when truncation would fail.
+#[tracing::instrument]
+#[test_harness::test(harness = ut_harness)]
+async fn startup_with_hole_does_not_truncate() -> anyhow::Result<()> {
+    let mut router = RaftRouter::new(Config::default())?;
+    let (mut live, mut sm) = router.new_store();
+    let (disk, _) = router.new_store();
+    live.save_vote(&Vote::new_committed(2, 1)).await?;
+    live.blocking_append((0..=3).map(|i| blank_ent::<TypeConfig>(1, 0, i))).await?;
+    sm.apply(stream::iter([Ok((
+        membership_ent::<TypeConfig>(2, 1, 4, vec![btreeset! {0,1,2}]),
+        None,
+    ))]))
+    .await?;
+    let mut store = UnflushedDeletes {
+        live,
+        disk,
+        fail_truncate: true,
+    };
+
+    tracing::info!("--- recover the hole without attempting to truncate the shorter log tail");
+    let state = StorageHelper::new(&mut store, &mut sm).with_id(0).get_initial_state().await?;
+    assert!(store.fail_truncate, "a genuine hole must not call truncate_after");
+    assert_eq!(Some(&log_id(2, 1, 4)), state.log_ids.last());
+    assert_eq!(Some(&log_id(2, 1, 4)), state.log_ids.purged());
+    assert_eq!(Some(log_id(2, 1, 4)), state.snapshot_meta.last_log_id);
+    Ok(())
+}
+
+/// A failed recovery write must be returned to the caller, without accepting the dirty tail.
+#[tracing::instrument]
+#[test_harness::test(harness = ut_harness)]
+async fn startup_returns_truncation_error() -> anyhow::Result<()> {
+    let mut router = RaftRouter::new(Config::default())?;
+    let (mut live, mut sm) = router.new_store();
+    let (disk, _) = router.new_store();
+    live.save_vote(&Vote::new_committed(2, 1)).await?;
+    live.blocking_append((0..=5).map(|i| blank_ent::<TypeConfig>(1, 0, i))).await?;
+    sm.apply(stream::iter([Ok((blank_ent::<TypeConfig>(2, 1, 4), None))])).await?;
+    let before = live.get_log_state().await?;
+    let mut store = UnflushedDeletes {
+        live: live.clone(),
+        disk,
+        fail_truncate: true,
+    };
+    let error = StorageHelper::new(&mut store, &mut sm).with_id(0).get_initial_state().await.unwrap_err();
+    assert!(error.to_string().contains("injected truncation failure"), "{error}");
+    assert_eq!(before, live.get_log_state().await?);
+    let state = StorageHelper::new(&mut store, &mut sm).with_id(0).get_initial_state().await?;
+    assert_eq!(Some(&log_id(2, 1, 4)), state.log_ids.last());
+    Ok(())
+}
