@@ -450,8 +450,14 @@ where
         Ok(())
     }
 
+    async fn save_committed_vote(store: &mut LS, term: u64) -> Result<VoteOf<C>, io::Error> {
+        let vote = VoteOf::<C>::from_term_node_id_committed(term.into(), NODE_ID.into(), true);
+        store.save_vote(&vote).await?;
+        Ok(vote)
+    }
+
     pub async fn get_initial_state_with_state(mut store: LS, mut sm: SM) -> Result<(), io::Error> {
-        Self::default_vote(&mut store).await?;
+        let vote = Self::save_committed_vote(&mut store, 3).await?;
 
         append(&mut store, [
             blank_ent_0::<C>(0, 0),
@@ -460,25 +466,21 @@ where
         ])
         .await?;
 
-        apply(&mut sm, [blank_ent_0::<C>(3, 1)]).await?;
+        apply(&mut sm, [blank_ent_0::<C>(1, 1)]).await?;
 
         let initial = StorageHelper::new(&mut store, &mut sm).with_id(NODE_ID.into()).get_initial_state().await?;
 
         assert_eq!(
             Some(&log_id_0::<C>(3, 2)),
             initial.last_log_id(),
-            "state machine has higher log"
+            "log store has higher log"
         );
         assert_eq!(
             initial.local_committed(),
-            Some(&log_id_0::<C>(3, 1)),
+            Some(&log_id_0::<C>(1, 1)),
             "unexpected value for last applied log"
         );
-        assert_eq!(
-            VoteOf::<C>::from_term_node_id(1u64.into(), NODE_ID.into()),
-            *initial.vote_ref(),
-            "unexpected value for default hard state"
-        );
+        assert_eq!(&vote, initial.vote_ref(), "startup keeps the newer vote");
         Ok(())
     }
 
@@ -488,7 +490,7 @@ where
     ) -> Result<(), io::Error> {
         // It should never return membership from logs that are included in state machine present.
 
-        Self::default_vote(&mut store).await?;
+        Self::save_committed_vote(&mut store, 1).await?;
 
         tracing::info!("--- no log, read membership from state machine");
         {
@@ -515,7 +517,7 @@ where
     ) -> Result<(), io::Error> {
         // It should never return membership from logs that are included in state machine present.
 
-        Self::default_vote(&mut store).await?;
+        Self::save_committed_vote(&mut store, 1).await?;
 
         tracing::info!("--- membership presents in log, but smaller than last_applied, read from state machine");
         {
@@ -544,7 +546,7 @@ where
     ) -> Result<(), io::Error> {
         // It should never return membership from logs that are included in state machine present.
 
-        Self::default_vote(&mut store).await?;
+        Self::save_committed_vote(&mut store, 1).await?;
 
         tracing::info!("--- membership presents in log and > sm.last_applied, read from log");
         {
@@ -569,7 +571,7 @@ where
     }
 
     pub async fn get_initial_state_last_log_gt_sm(mut store: LS, mut sm: SM) -> Result<(), io::Error> {
-        Self::default_vote(&mut store).await?;
+        Self::save_committed_vote(&mut store, 2).await?;
 
         append(&mut store, [blank_ent_0::<C>(0, 0), blank_ent_0::<C>(2, 1)]).await?;
 
@@ -586,7 +588,7 @@ where
     }
 
     pub async fn get_initial_state_last_log_lt_sm(mut store: LS, mut sm: SM) -> Result<(), io::Error> {
-        Self::default_vote(&mut store).await?;
+        Self::save_committed_vote(&mut store, 3).await?;
 
         append(&mut store, [blank_ent_0::<C>(1, 2)]).await?;
 
@@ -608,7 +610,7 @@ where
     }
 
     pub async fn get_initial_state_last_log_lt_sm_past_snapshot(mut store: LS, mut sm: SM) -> Result<(), io::Error> {
-        Self::default_vote(&mut store).await?;
+        Self::save_committed_vote(&mut store, 1).await?;
 
         // The state machine is snapshotted at (1,1), then applies up to (1,3), which a crash took
         // from the log store before it was flushed: the log store has only (1,2).
@@ -635,7 +637,7 @@ where
     }
 
     pub async fn get_initial_state_sm_lt_purged(mut store: LS, mut sm: SM) -> Result<(), io::Error> {
-        Self::default_vote(&mut store).await?;
+        Self::save_committed_vote(&mut store, 1).await?;
 
         // The log store has purged up to (1,3), but the state machine and its snapshot stop at
         // (1,1): this node has lost (1,2) and (1,3), so startup must fail.
@@ -658,12 +660,11 @@ where
     }
 
     pub async fn get_initial_state_inverted_log_order(mut store: LS, mut sm: SM) -> Result<(), io::Error> {
-        Self::default_vote(&mut store).await?;
+        Self::save_committed_vote(&mut store, 3).await?;
 
-        // The log tail (1,0,2) is at a greater index than the applied (3,0,1) but smaller in log
-        // id order: the log store contradicts the state machine; startup must refuse it.
+        // The applied log ID is greater than the purge boundary, but its index is behind it.
         append(&mut store, [blank_ent_0::<C>(1, 2)]).await?;
-
+        store.purge(log_id_0::<C>(1, 2)).await?;
         apply(&mut sm, [blank_ent_0::<C>(3, 1)]).await?;
 
         let res = StorageHelper::new(&mut store, &mut sm).with_id(NODE_ID.into()).get_initial_state().await;
@@ -678,8 +679,9 @@ where
     }
 
     pub async fn get_initial_state_conflict_at_same_index(mut store: LS, mut sm: SM) -> Result<(), io::Error> {
-        Self::default_vote(&mut store).await?;
+        Self::save_committed_vote(&mut store, 3).await?;
         append(&mut store, [blank_ent_0::<C>(1, 2)]).await?;
+        store.purge(log_id_0::<C>(1, 2)).await?;
         apply(&mut sm, [blank_ent_0::<C>(3, 2)]).await?;
 
         let res = StorageHelper::new(&mut store, &mut sm).with_id(NODE_ID.into()).get_initial_state().await;
@@ -709,6 +711,7 @@ where
 
         tracing::info!("--- log terms: [0], last_purged_log_id is None, expect [(0,0)]");
         {
+            Self::save_committed_vote(&mut store, 8).await?;
             append(&mut store, [blank_ent_0::<C>(0, 0)]).await?;
 
             let initial = StorageHelper::new(&mut store, &mut sm).with_id(NODE_ID.into()).get_initial_state().await?;
@@ -949,7 +952,7 @@ where
 
     /// Test if committed logs are re-applied, in chunks of at most 64 entries.
     pub async fn get_initial_state_re_apply_committed(mut store: LS, mut sm: SM) -> Result<(), io::Error> {
-        Self::default_vote(&mut store).await?;
+        Self::save_committed_vote(&mut store, 1).await?;
 
         append(&mut store, [
             blank_ent_0::<C>(1, 2),
@@ -1036,7 +1039,7 @@ where
         let last = u64::MAX - 1;
         let applied = last - 1;
 
-        Self::default_vote(&mut store).await?;
+        Self::save_committed_vote(&mut store, 1).await?;
 
         tracing::info!(
             "--- the state machine, its snapshot and the purged logs end at {}; the committed log {} is retained",

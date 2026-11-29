@@ -468,7 +468,11 @@ where
             Command::SendVote { .. }                  => None,
             Command::SendPreVote { .. }               => None,
 
-            Command::SaveCommittedAndApply { .. }                     => None,
+            Command::SaveCommittedAndApply { .. }     => None,
+            Command::StateMachine { command: sm::Command::InstallFullSnapshot { log_io_id, .. } } => {
+                // Wait for the installing vote, not the log endpoint that this install advances.
+                Some(Condition::IOFlushed { io_id: IOId::new_log_io(log_io_id.committed_vote().clone(), None) })
+            }
             Command::StateMachine { .. }              => None,
         }
     }

@@ -108,6 +108,54 @@ fn test_skipped_snapshot_advances_log_io_after_leader_change() -> anyhow::Result
 }
 
 #[test]
+fn test_install_snapshot_waits_for_installing_vote_to_flush() {
+    let mut eng = eng();
+    let leader_vote = Vote::new_committed(5, 2);
+    let snapshot_log_id = log_id(4, 1, 6);
+    let (tx, _rx) = UTConfig::<()>::oneshot();
+
+    tracing::info!(%leader_vote, %snapshot_log_id, "Accept a snapshot from a new leader");
+    eng.handle_install_full_snapshot(
+        leader_vote,
+        SnapshotOf::<UTConfig, ()> {
+            meta: SnapshotMetaOf::<UTConfig> {
+                last_log_id: Some(snapshot_log_id),
+                last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
+            },
+            snapshot: (),
+        },
+        tx,
+    );
+
+    let vote_io = IOId::new(&leader_vote);
+    let commands = eng.output.take_commands();
+    let save_vote = commands.iter().position(|cmd| *cmd == Command::SaveVote { vote: leader_vote }).unwrap();
+    let install = commands
+        .iter()
+        .position(|cmd| {
+            matches!(cmd, Command::StateMachine {
+                command: sm::Command::InstallFullSnapshot { .. }
+            })
+        })
+        .unwrap();
+    assert!(save_vote < install);
+    let condition = commands[install].condition().unwrap();
+    assert_eq!(Condition::IOFlushed { io_id: vote_io.clone() }, condition);
+
+    tracing::info!(%leader_vote, "Submitting the vote is not enough to install the snapshot");
+    {
+        eng.state.log_progress_mut().submit(vote_io.clone());
+        assert!(!condition.is_met(eng.state.io_state()));
+    }
+
+    tracing::info!(%leader_vote, "Flushing the vote unblocks installation without flushing any log entries");
+    {
+        eng.state.log_progress_mut().flush(vote_io);
+        assert!(condition.is_met(eng.state.io_state()));
+    }
+}
+
+#[test]
 fn test_handle_install_full_snapshot_no_conflict() -> anyhow::Result<()> {
     // Snapshot will be installed and there are no conflicting logs.
     // The response should be sent after the snapshot is installed.
