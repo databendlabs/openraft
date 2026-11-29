@@ -61,4 +61,8 @@ impl RaftLeaderId for pb::LeaderId {
     fn to_committed(&self) -> Self::Committed {
         self.term
     }
+
+    fn recover_vote(committed: &Self::Committed, local_id: Option<&u64>) -> Option<(Self, bool)> {
+        Some((Self::new(committed.checked_add(1)?, *local_id?), false))
+    }
 }

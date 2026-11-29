@@ -179,6 +179,12 @@ where
     fn to_committed(&self) -> Self::Committed {
         CommittedLeaderId::new(self.term)
     }
+
+    fn recover_vote(committed: &Self::Committed, local_id: Option<&NID>) -> Option<(Self, bool)> {
+        let local_id = local_id?;
+        // The log ID records only the term. Do not guess who won that term.
+        Some((Self::new(committed.term.next(), local_id.clone()), false))
+    }
 }
 
 /// The unique identifier of a leader that is already granted by a quorum in phase-1(voting).

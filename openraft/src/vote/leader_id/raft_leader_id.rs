@@ -73,6 +73,17 @@ where
     ///
     /// This is used when it has been granted by a quorum.
     fn to_committed(&self) -> Self::Committed;
+
+    /// Reconstruct a vote when durable applied state is ahead of the saved vote.
+    ///
+    /// Return the leader ID and commitment flag for a vote at or above the quorum-granted
+    /// leader identified by `committed`. Do not invent an elected leader when `committed`
+    /// does not identify the node. The default returns `None`, causing startup to report
+    /// a storage error if the saved vote needs repair.
+    #[since(version = "0.10.3")]
+    fn recover_vote(_committed: &Self::Committed, _local_id: Option<&Self::NodeId>) -> Option<(Self, bool)> {
+        None
+    }
 }
 
 /// Extension methods for [`RaftLeaderId`].
