@@ -2,6 +2,7 @@ use std::fmt::Debug;
 use std::io;
 use std::ops::RangeBounds;
 use std::sync::Arc;
+use std::sync::Mutex as StdMutex;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -23,6 +24,7 @@ use crate::raft::AppendEntriesRequest;
 use crate::raft_state::IOId;
 use crate::replication::backoff_state::BackoffState;
 use crate::replication::event_watcher::EventWatcher;
+use crate::replication::inflight_append_queue::InflightAppendQueue;
 use crate::replication::payload::Payload;
 use crate::replication::replicate::Replicate;
 use crate::replication::replication_context::ReplicationContext;
@@ -33,6 +35,7 @@ use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::VoteOf;
+use crate::type_config::alias::WatchReceiverOf;
 use crate::type_config::alias::WatchSenderOf;
 use crate::vote::raft_vote::RaftVoteExt;
 
@@ -105,16 +108,24 @@ impl RaftLogStorage<UTConfig> for PrefixStore {
 }
 
 impl StreamState<UTConfig, PrefixStore> {
-    /// Exercise the plan and task lifetime with an open transport session.
+    /// Exercise the plan and task lifetime with an open transport session, which ends after the
+    /// request.
     async fn next_request_in_session(&mut self) -> Result<Option<AppendEntriesRequest<UTConfig>>, ReplicationClosed> {
-        let (_session_tx, mut session_rx) = UTConfig::<()>::watch_channel(());
-        self.next_request(&mut session_rx).await
+        let (_session_tx, session_rx) = UTConfig::<()>::watch_channel(());
+        self.session_rx = session_rx;
+        self.next_request().await
     }
 
     /// The reads that the log has run, as `(start, end)`.
     async fn reads(&self) -> Vec<(u64, u64)> {
         self.log_reader.lock().await.reads.clone()
     }
+}
+
+/// A session that has ended, which a test replaces before it generates a request.
+fn ended_session() -> WatchReceiverOf<UTConfig, ()> {
+    let (_session_tx, session_rx) = UTConfig::<()>::watch_channel(());
+    session_rx
 }
 
 #[test]
@@ -140,6 +151,7 @@ fn probe_stops_after_storage_limited_prefix() {
                 let (tx_notify, _rx_notify) = UTConfig::<()>::mpsc(1);
 
                 let state = StreamState::<UTConfig, PrefixStore> {
+                    session_rx: ended_session(),
                     replication_context: ReplicationContext {
                         id: 1,
                         target: 2,
@@ -168,6 +180,8 @@ fn probe_stops_after_storage_limited_prefix() {
                     payload: Some(Payload::Probe { log_id_range: range }),
                     inflight_id: Some(inflight_id),
                     backoff_consumer: BackoffState::new().consumer(backoff_reset_rx),
+                    inflight_append_queue: Arc::new(StdMutex::new(InflightAppendQueue::new())),
+                    fatal_error: Arc::new(UTConfig::<()>::mutex(None)),
                     after_leader_check: None,
                 };
                 (state, cancel_tx)
@@ -229,6 +243,7 @@ fn stale_stream_does_not_mix_votes_and_later_commits() {
                 let (resume_tx, resume_rx) = mpsc::channel();
 
                 let state = StreamState::<UTConfig, PrefixStore> {
+                    session_rx: ended_session(),
                     replication_context: ReplicationContext {
                         id: 1,
                         target: 4,
@@ -254,6 +269,8 @@ fn stale_stream_does_not_mix_votes_and_later_commits() {
                     payload: Some(Payload::Probe { log_id_range: range }),
                     inflight_id: Some(inflight_id),
                     backoff_consumer: BackoffState::new().consumer(backoff_reset_rx),
+                    inflight_append_queue: Arc::new(StdMutex::new(InflightAppendQueue::new())),
+                    fatal_error: Arc::new(UTConfig::<()>::mutex(None)),
                     after_leader_check: Some(Box::new(move || {
                         paused_tx.send(()).unwrap();
                         resume_rx.recv_timeout(PAUSE_TIMEOUT).expect("publisher must release the paused stream");
@@ -345,6 +362,7 @@ fn new_stream(
     let (tx_notify, rx_notify) = UTConfig::<()>::mpsc(1);
 
     let state = StreamState::<UTConfig, PrefixStore> {
+        session_rx: ended_session(),
         replication_context: ReplicationContext {
             id: 1,
             target: 2,
@@ -370,6 +388,8 @@ fn new_stream(
         payload: Some(payload),
         inflight_id,
         backoff_consumer: BackoffState::new().consumer(backoff_reset_rx),
+        inflight_append_queue: Arc::new(StdMutex::new(InflightAppendQueue::new())),
+        fatal_error: Arc::new(UTConfig::<()>::mutex(None)),
         after_leader_check: None,
     };
 
@@ -530,12 +550,13 @@ fn session_end_interrupts_backoff() {
             prev: Some(log_id(1, 1, 5)),
         };
         let (mut state, _replicate_tx, _cancel_tx, _channels) = new_stream(payload, Some(id), Some(id));
-        let (session_tx, mut session_rx) = UTConfig::<()>::watch_channel(());
+        let (session_tx, session_rx) = UTConfig::<()>::watch_channel(());
+        state.session_rx = session_rx;
         *state.backoff_consumer.inner.lock().unwrap() = Some(Backoff::new(std::iter::repeat(Duration::from_secs(60))));
 
         tracing::info!("--- end the session while the generated request waits for retry backoff");
         {
-            let mut next = Box::pin(state.next_request(&mut session_rx));
+            let mut next = Box::pin(state.next_request());
             let pending = next.as_mut().now_or_never();
             assert!(pending.is_none(), "the request should wait in backoff");
 

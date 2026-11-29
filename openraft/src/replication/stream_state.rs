@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::Mutex as StdMutex;
 use std::time::Duration;
 
 use display_more::DisplayOptionExt;
@@ -11,6 +12,7 @@ use crate::StorageError;
 use crate::async_runtime::Mutex;
 use crate::async_runtime::Select4;
 use crate::async_runtime::watch::WatchReceiver;
+use crate::base::BoxStream;
 use crate::entry::RaftEntry;
 use crate::entry::raft_entry_ext::RaftEntryExt;
 use crate::errors::ReplicationClosed;
@@ -21,6 +23,7 @@ use crate::raft::AppendEntriesRequest;
 use crate::raft_state::IOId;
 use crate::replication::backoff_consumer::BackoffConsumer;
 use crate::replication::event_watcher::EventWatcher;
+use crate::replication::inflight_append_queue::InflightAppendQueue;
 use crate::replication::payload::Payload;
 use crate::replication::replication_context::ReplicationContext;
 use crate::storage::RaftLogStorage;
@@ -31,27 +34,28 @@ use crate::type_config::alias::MutexOf;
 use crate::type_config::alias::WatchReceiverOf;
 
 /// The state of the request stream of one stream session, which generates its AppendEntries
-/// requests.
+/// requests, see [`Self::into_request_stream()`].
 ///
 /// The replication task creates it when a session starts and moves it into the session's request
-/// stream. Nothing in it is shared with the task or with the stream of another session, except the
-/// log reader. A transport may poll a request stream after its session has ended, while the next
-/// session already runs, so a stream that outlives its session works only on its own state.
+/// stream. A transport may poll that stream after the session has ended, while the next session
+/// runs, so each session has a state of its own. With the streams of other sessions it shares only
+/// the log reader and the backoff iterator, each behind a lock of its own.
+///
+/// The fields come in three groups, in this order: the session, what the stream builds its
+/// requests from, and what it reports to the task, which holds a handle to each report.
 pub(crate) struct StreamState<C, LS>
 where
     C: RaftTypeConfig,
     LS: RaftLogStorage<C>,
 {
-    pub(crate) replication_context: ReplicationContext<C>,
-
-    pub(crate) event_watcher: EventWatcher<C>,
-
-    /// The [`RaftLogStorage::LogReader`] interface, shared with the task and with the request
-    /// streams of its other sessions.
+    /// Closed when this session ends, even if the transport keeps polling the stream.
     ///
-    /// A stream holds this lock only while it reads, see [`Self::may_read()`]. The task takes it to
-    /// wait until no stream reads.
-    pub(crate) log_reader: Arc<MutexOf<C, LS::LogReader>>,
+    /// The session sends nothing on it, so it, or a clone of it, resolves only once the session
+    /// has ended.
+    pub(crate) session_rx: WatchReceiverOf<C, ()>,
+
+    /// The inflight id of the plan this session runs, see [`Self::is_plan_current()`].
+    pub(crate) inflight_id: Option<InflightId>,
 
     /// What this session has left to send: for `LogsSince`, the entries after `prev`; for a
     /// probe, the range `(prev_log_id, last_log_id]`.
@@ -59,12 +63,31 @@ where
     /// Set to `None` when all entries have been sent.
     pub(crate) payload: Option<Payload<C>>,
 
-    /// The inflight id of the plan this session runs, see [`Self::is_plan_current()`].
-    pub(crate) inflight_id: Option<InflightId>,
+    /// The leader's vote, the target, the config, and the channels to and from RaftCore.
+    pub(crate) replication_context: ReplicationContext<C>,
+
+    /// RaftCore's plans, its log I/O and its commits, which tell the stream what to send.
+    pub(crate) event_watcher: EventWatcher<C>,
 
     /// Handle that samples backoff delays and clears the current backoff on reset.
-    /// `ReplicationCore` enables new backoff after RPC errors.
+    /// `ReplicationCore` enables new backoff after RPC errors. The iterator is shared with the
+    /// task's `BackoffState`, which outlives the session.
     pub(crate) backoff_consumer: BackoffConsumer<C>,
+
+    /// The [`RaftLogStorage::LogReader`] interface, shared with the task and with the request
+    /// streams of its other sessions.
+    ///
+    /// A stream holds this lock only while it reads, see [`Self::read_log_entries()`]. The task
+    /// takes it to wait until no stream reads.
+    pub(crate) log_reader: Arc<MutexOf<C, LS::LogReader>>,
+
+    /// The requests this session has sent and not yet seen answered, which the task matches with
+    /// the responses for RTT measurement.
+    pub(crate) inflight_append_queue: Arc<StdMutex<InflightAppendQueue<C>>>,
+
+    /// A fatal error found while generating the request stream, which the task reads once the
+    /// stream has ended.
+    pub(crate) fatal_error: Arc<MutexOf<C, Option<ReplicationClosed>>>,
 
     /// Synchronously pause after checking leadership to model descheduling within one poll.
     #[cfg(test)]
@@ -76,16 +99,48 @@ where
     C: RaftTypeConfig,
     LS: RaftLogStorage<C>,
 {
+    /// Turn this state into the session's stream of AppendEntries requests.
+    pub(crate) fn into_request_stream(self) -> BoxStream<'static, AppendEntriesRequest<C>> {
+        let strm = futures_util::stream::unfold(self, Self::next_append_request);
+        Box::pin(strm)
+    }
+
+    /// Generates the next AppendEntries request and records it in the inflight queue.
+    ///
+    /// Used as the unfold function for the request stream.
+    async fn next_append_request(mut self) -> Option<(AppendEntriesRequest<C>, Self)> {
+        let res = self.next_request().await;
+
+        let req = match res {
+            Ok(Some(req)) => req,
+            Ok(None) => return None,
+            Err(err) => {
+                let mut fatal_error = self.fatal_error.lock().await;
+                *fatal_error = Some(err);
+                return None;
+            }
+        };
+
+        let range = req.log_id_range();
+        {
+            let mut inflight_queue = self.inflight_append_queue.lock().unwrap();
+            inflight_queue.push(range.prev, range.last);
+        }
+
+        Some((req, self))
+    }
+
     /// Generates the next AppendEntries request from the current log range.
     ///
     /// Returns `Ok(None)` when there are no more entries to send or this session has ended.
     /// After each call, the payload is advanced or cleared according to its completion rule.
-    pub(crate) async fn next_request(
-        &mut self,
-        session_rx: &mut WatchReceiverOf<C, ()>,
-    ) -> Result<Option<AppendEntriesRequest<C>>, ReplicationClosed> {
+    pub(crate) async fn next_request(&mut self) -> Result<Option<AppendEntriesRequest<C>>, ReplicationClosed> {
+        // The waits below end with the session. They take a clone of `session_rx`, because what
+        // they wait for borrows all of `self`.
+        let mut session_rx = self.session_rx.clone();
+
         // An empty range still sends one RPC and is then cleared by `update_sent()`.
-        let Some(Some(log_id_range)) = C::cancellable_by(self.get_log_id_range(), session_rx.changed()).await else {
+        let Some(Some(log_id_range)) = C::cancellable_by(self.next_range(), session_rx.changed()).await else {
             return Ok(None);
         };
 
@@ -93,7 +148,7 @@ where
 
         // A storage read must finish before the task releases its logs: by confirming a clear, or
         // by reporting that its closed stream reads the log no more.
-        let res = self.read_log_entries(log_id_range, session_rx).await;
+        let res = self.read_log_entries(log_id_range).await;
         let (entries, sending_range) = match res {
             Ok(Some(x)) => x,
             Ok(None) => return Ok(None),
@@ -122,29 +177,29 @@ where
             hook();
         }
 
-        self.update_sent(&sending_range);
+        self.update_sent(sending_range.last.clone());
 
-        let payload: AppendEntriesRequest<C> = AppendEntriesRequest {
+        let request: AppendEntriesRequest<C> = AppendEntriesRequest {
             vote: self.replication_context.leader_vote.clone().into_vote(),
-            prev_log_id: sending_range.prev.clone(),
+            prev_log_id: sending_range.prev,
             leader_commit,
             entries,
         };
 
-        if let Some(first) = payload.entries.first() {
+        if let Some(first) = request.entries.first() {
             debug_assert_eq!(
-                payload.prev_log_id.next_index(),
+                request.prev_log_id.next_index(),
                 first.index(),
                 "expect AppendEntries prev_log_id({}) to be immediately before the first entry at index {}",
-                payload.prev_log_id.display(),
+                request.prev_log_id.display(),
                 first.index()
             );
         }
 
-        let entry_count = payload.entries.len() as u64;
+        let entry_count = request.entries.len() as u64;
         self.replication_context.replicate_batch.record(entry_count);
 
-        tracing::debug!("next_request: AppendEntries: {}", payload);
+        tracing::debug!("next_request: AppendEntries: {}", request);
 
         let wait = async {
             self.backoff_if_enabled().await;
@@ -155,11 +210,16 @@ where
         };
         ready?;
 
-        Ok(Some(payload))
+        Ok(Some(request))
     }
 
-    /// Return None if no more data to send.
-    async fn get_log_id_range(&mut self) -> Option<LogIdRange<C>> {
+    /// Wait for the range of the next request, or return `None` once there is none: the payload is
+    /// done, the plan is no longer current, or RaftCore has closed the stream.
+    ///
+    /// A probe sends its own range. `LogsSince` sends the logs after `prev` up to the last one
+    /// submitted. While there are none, it waits, and returns an empty range when a commit that no
+    /// request has carried needs one.
+    async fn next_range(&mut self) -> Option<LogIdRange<C>> {
         let payload = self.payload.as_ref()?;
 
         tracing::debug!("pipeline stream payload: {}", payload);
@@ -168,8 +228,6 @@ where
             Payload::Probe { log_id_range } => return Some(log_id_range.clone()),
             Payload::LogsSince { prev } => prev.clone(),
         };
-
-        // pipeline mode:
 
         loop {
             // Checked before every request, not only while waiting: a stream with entries left to
@@ -190,36 +248,36 @@ where
 
             if last_log_id > prev {
                 return Some(non_reversed_log_id_range(prev, last_log_id));
-            } else {
-                let data_change = self.event_watcher.replicate_rx.changed();
-                let io_change = self.event_watcher.io_submitted_rx.changed();
-                let committed_change = self.event_watcher.committed_rx.changed();
-                let cancel = self.replication_context.cancel_rx.changed();
+            }
 
-                let selected = C::select4(cancel, data_change, io_change, committed_change).await;
-                match selected {
-                    Select4::Second(_) => {
-                        tracing::debug!("replicate_rx changed");
-                        // Continue: the loop checks whether this plan is still current.
-                    }
-                    Select4::Third(_) => {
-                        tracing::debug!("io_submitted_rx changed");
-                        // Continue
-                    }
-                    Select4::Fourth(_) => {
-                        tracing::debug!("committed_rx changed");
-                        // Only a commit that no request has carried is still unseen here, because
-                        // `next_request()` marks every commit it sends. With no new logs to
-                        // piggyback on, an entry-less request is the only way to deliver it.
-                        return Some(non_reversed_log_id_range(prev, last_log_id));
-                    }
-                    Select4::First(cancel_res) => {
-                        tracing::info!(
-                            "Replication Stream is canceled, res: {:?}, when:(get_log_id_range:wait-for-changed)",
-                            cancel_res
-                        );
-                        return None;
-                    }
+            let data_change = self.event_watcher.replicate_rx.changed();
+            let io_change = self.event_watcher.io_submitted_rx.changed();
+            let committed_change = self.event_watcher.committed_rx.changed();
+            let cancel = self.replication_context.cancel_rx.changed();
+
+            let selected = C::select4(cancel, data_change, io_change, committed_change).await;
+            match selected {
+                Select4::Second(_) => {
+                    tracing::debug!("replicate_rx changed");
+                    // Continue: the loop checks whether this plan is still current.
+                }
+                Select4::Third(_) => {
+                    tracing::debug!("io_submitted_rx changed");
+                    // Continue
+                }
+                Select4::Fourth(_) => {
+                    tracing::debug!("committed_rx changed");
+                    // Only a commit that no request has carried is still unseen here, because
+                    // `next_request()` marks every commit it sends. With no new logs to piggyback
+                    // on, an entry-less request is the only way to deliver it.
+                    return Some(non_reversed_log_id_range(prev, last_log_id));
+                }
+                Select4::First(cancel_res) => {
+                    tracing::info!(
+                        "Replication Stream is canceled, res: {:?}, when:(next_range:wait-for-changed)",
+                        cancel_res
+                    );
+                    return None;
                 }
             }
         }
@@ -236,9 +294,8 @@ where
     /// The stream checks it while it holds the lock of `log_reader`, before and after each read.
     /// Once a session has ended, the task takes that lock to wait until no stream reads, so no
     /// stream of that session reads after that.
-    fn may_read(&mut self, session_rx: &mut WatchReceiverOf<C, ()>) -> bool {
-        // The session sends nothing on `session_rx`: it resolves only once the session has ended.
-        let ended = session_rx.changed().now_or_never().is_some();
+    fn may_read(&mut self) -> bool {
+        let ended = self.session_rx.changed().now_or_never().is_some();
         if ended {
             tracing::info!(
                 "the session of inflight_id: {} has ended; quit",
@@ -280,12 +337,10 @@ where
         false
     }
 
-    /// Advances the payload after generating a request through `sent`.
+    /// Advances the payload past `sent_last`, the last log id of the request just generated.
     ///
     /// Clears the payload when its completion rule is satisfied.
-    fn update_sent(&mut self, sent: &LogIdRange<C>) {
-        let sent_last = sent.last.clone();
-
+    fn update_sent(&mut self, sent_last: Option<LogIdOf<C>>) {
         let Some(payload) = self.payload.take() else {
             return;
         };
@@ -304,7 +359,6 @@ where
     async fn read_log_entries(
         &mut self,
         log_id_range: LogIdRange<C>,
-        session_rx: &mut WatchReceiverOf<C, ()>,
     ) -> Result<Option<(Vec<EntryOf<C>>, LogIdRange<C>)>, StorageError<C>> {
         tracing::debug!("read_log_entries: log_id_range: {}", log_id_range);
 
@@ -327,67 +381,67 @@ where
             );
             // Heartbeat RPC, no logs to send, last log id is the same as prev_log_id
             let r = LogIdRange::new(rng.prev.clone(), rng.prev.clone());
-            Ok(Some((vec![], r)))
-        } else {
-            let max_entries = self.replication_context.config.max_payload_entries;
-            let end = std::cmp::min(end, start + max_entries);
+            return Ok(Some((vec![], r)));
+        }
 
-            // A stream whose session has ended does not take the lock again.
-            let log_reader = self.log_reader.clone();
-            let Some(mut log_reader) = C::cancellable_by(log_reader.lock(), session_rx.changed()).await else {
-                return Ok(None);
-            };
-            if !self.may_read(session_rx) {
-                return Ok(None);
-            }
+        let max_entries = self.replication_context.config.max_payload_entries;
+        let end = std::cmp::min(end, start + max_entries);
 
-            // limited_get_log_entries will return logs smaller than the range [start, end).
-            let logs = log_reader.limited_get_log_entries(start, end).await.sto_read_logs()?;
+        // A stream whose session has ended does not take the lock again.
+        let log_reader = self.log_reader.clone();
+        let Some(mut log_reader) = C::cancellable_by(log_reader.lock(), self.session_rx.changed()).await else {
+            return Ok(None);
+        };
+        if !self.may_read() {
+            return Ok(None);
+        }
 
-            // RaftCore keeps the entries of a plan it dropped until this task confirms the clear,
-            // and the entries a closed stream may read until the task reports that it reads the
-            // log no more, both of which wait for this read. A read whose session ended, or whose
-            // plan RaftCore dropped, replaced or closed meanwhile, is stale all the same, and it is
-            // not sent: its entries may belong to a plan that the target no longer runs.
-            if !self.may_read(session_rx) {
-                return Ok(None);
-            }
-            drop(log_reader);
+        // limited_get_log_entries will return logs smaller than the range [start, end).
+        let logs = log_reader.limited_get_log_entries(start, end).await.sto_read_logs()?;
 
-            // Handle empty result gracefully: treat as heartbeat.
-            // This violates the API contract but we don't panic.
-            // We sleep briefly to avoid a tight loop since the log_id_range won't advance.
-            if logs.is_empty() {
-                let sleep_duration = Duration::from_millis(10);
-                tracing::warn!(
-                    "limited_get_log_entries({}, {}) returned empty; \
-                     this violates the API contract but is handled gracefully as a heartbeat. \
-                     Sleeping {:?} to avoid tight loop.",
-                    start,
-                    end,
-                    sleep_duration
-                );
-                C::sleep(sleep_duration).await;
-                let r = LogIdRange::new(rng.prev.clone(), rng.prev.clone());
-                return Ok(Some((vec![], r)));
-            }
+        // RaftCore keeps the entries of a plan it dropped until this task confirms the clear,
+        // and the entries a closed stream may read until the task reports that it reads the
+        // log no more, both of which wait for this read. A read whose session ended, or whose
+        // plan RaftCore dropped, replaced or closed meanwhile, is stale all the same, and it is
+        // not sent: its entries may belong to a plan that the target no longer runs.
+        if !self.may_read() {
+            return Ok(None);
+        }
+        drop(log_reader);
 
-            let first = logs.first().map(|ent| ent.ref_log_id()).unwrap();
-            let last = logs.last().map(|ent| ent.log_id()).unwrap();
-
-            debug_assert!(
-                logs.len() <= (end - start) as usize,
-                "expect logs ⊆ [{}..{}) but got {} entries, first: {}, last: {}",
+        // Handle empty result gracefully: treat as heartbeat.
+        // This violates the API contract but we don't panic.
+        // We sleep briefly to avoid a tight loop since the log_id_range won't advance.
+        if logs.is_empty() {
+            let sleep_duration = Duration::from_millis(10);
+            tracing::warn!(
+                "limited_get_log_entries({}, {}) returned empty; \
+                 this violates the API contract but is handled gracefully as a heartbeat. \
+                 Sleeping {:?} to avoid tight loop.",
                 start,
                 end,
-                logs.len(),
-                first,
-                last
+                sleep_duration
             );
-
-            let r = LogIdRange::new(rng.prev.clone(), Some(last));
-            Ok(Some((logs, r)))
+            C::sleep(sleep_duration).await;
+            let r = LogIdRange::new(rng.prev.clone(), rng.prev.clone());
+            return Ok(Some((vec![], r)));
         }
+
+        let first = logs.first().map(|ent| ent.ref_log_id()).unwrap();
+        let last = logs.last().map(|ent| ent.log_id()).unwrap();
+
+        debug_assert!(
+            logs.len() <= (end - start) as usize,
+            "expect logs ⊆ [{}..{}) but got {} entries, first: {}, last: {}",
+            start,
+            end,
+            logs.len(),
+            first,
+            last
+        );
+
+        let r = LogIdRange::new(rng.prev.clone(), Some(last));
+        Ok(Some((logs, r)))
     }
 }
 
