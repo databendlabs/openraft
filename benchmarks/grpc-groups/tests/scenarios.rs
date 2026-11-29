@@ -176,9 +176,9 @@ fn test_hang_measures_the_failover_and_the_rejoin_of_node_1() {
     assert_eq!("0", failover["unrecovered"]);
 
     let degraded = &lines[2];
-    assert!(
-        number(degraded, "hb_failed") > 0.0,
-        "heartbeats to the stopped node 1 time out: {degraded:?}"
+    assert_eq!(
+        "0", degraded["hb_failed"],
+        "openraft keeps the heartbeats to the stopped node 1 in flight until it resumes: {degraded:?}"
     );
 
     // Node 1 resumes as the leader of groups 0 and 3, which have new leaders by then.
@@ -213,9 +213,9 @@ fn test_partition_measures_the_failover_and_the_rejoin_of_node_1() {
     assert_eq!("0", failover["unrecovered"]);
 
     let degraded = &lines[2];
-    assert!(
-        number(degraded, "hb_failed") > 0.0,
-        "heartbeats to the cut node 1 time out: {degraded:?}"
+    assert_eq!(
+        "0", degraded["hb_failed"],
+        "openraft keeps the heartbeats to the cut node 1 in flight until the heal: {degraded:?}"
     );
 
     // Node 1 kept leading groups 0 and 3 through the cut, which have new leaders by the heal.
