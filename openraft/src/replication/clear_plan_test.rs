@@ -498,7 +498,7 @@ fn clear_is_confirmed_once_a_read_that_outlived_its_session_returns() {
 
 /// Once the replication task confirms a clear, the request stream of the cleared plan reads
 /// nothing, also when the transport polls it only after the session ended. The plan here is a
-/// probe, for which the stream does not check RaftCore's current plan before it reads.
+/// probe, whose stream reads at once instead of waiting for new logs.
 #[test]
 fn stream_reads_nothing_once_the_clear_is_confirmed() {
     C::run(async {
@@ -788,6 +788,54 @@ fn failed_open_releases_upload_while_replacement_reads() {
             let entries = vec![EntryOf::<C>::new_blank(log_id(1, 1, 9))];
             assert_eq!(prev, request.prev_log_id);
             assert_eq!(entries, request.entries);
+        }
+    });
+}
+
+/// A transport may keep the request stream of a session that has ended without polling it again.
+/// A stream waiting for new logs holds no lock then, so the next session reads and sends its
+/// entries, and the old stream, polled at last, ends without a request.
+#[test]
+fn kept_upload_of_an_ended_session_does_not_block_the_next_one() {
+    C::run(async {
+        let (sessions, mut captures) = C::mpsc(2);
+        let (h, _channels) = spawn_replication(true, false, Session::Capture {
+            sessions,
+            fail_first_open: false,
+        });
+
+        tracing::info!(
+            "--- session 1 waits for logs after index 20; RaftCore publishes another plan, and the session ends"
+        );
+        let mut kept = {
+            let idle = Replicate::new_logs_since(Some(log_id(1, 1, 20)), InflightId::new(1));
+            h.replicate_tx.send(Some(idle)).unwrap();
+            let CapturedSession { mut upload, responses } =
+                C::timeout(TEST_TIMEOUT, captures.recv()).await.unwrap().unwrap();
+            let pending = upload.next().now_or_never();
+            assert!(pending.is_none(), "the upload should wait for more logs");
+
+            let next = Replicate::new_logs_since(Some(log_id(1, 1, 5)), InflightId::new(2));
+            h.replicate_tx.send(Some(next)).unwrap();
+            drop(responses);
+            upload
+        };
+
+        tracing::info!(
+            "--- the transport keeps session 1's upload without polling it: session 2 sends the entry at index 6"
+        );
+        let _second = {
+            let mut second = C::timeout(TEST_TIMEOUT, captures.recv()).await.unwrap().unwrap();
+            let request = C::timeout(TEST_TIMEOUT, second.upload.next()).await.unwrap().unwrap();
+            assert_eq!(Some(log_id(1, 1, 5)), request.prev_log_id);
+            assert_eq!(vec![EntryOf::<C>::new_blank(log_id(1, 1, 6))], request.entries);
+            second
+        };
+
+        tracing::info!("--- the transport polls session 1's upload at last: it ends without a request");
+        {
+            let request = C::timeout(TEST_TIMEOUT, kept.next()).await.unwrap();
+            assert!(request.is_none(), "expect the upload to end, got: {:?}", request);
         }
     });
 }

@@ -49,8 +49,8 @@ where
     /// The [`RaftLogStorage::LogReader`] interface, shared with the task and with the request
     /// streams of its other sessions.
     ///
-    /// A stream holds this lock for all of [`Self::next_request()`], and reads the log only then.
-    /// The task takes it to wait until no stream reads.
+    /// A stream holds this lock only while it reads, see [`Self::may_read()`]. The task takes it to
+    /// wait until no stream reads.
     pub(crate) log_reader: Arc<MutexOf<C, LS::LogReader>>,
 
     /// What this session has left to send: for `LogsSince`, the entries after `prev`; for a
@@ -84,13 +84,6 @@ where
         &mut self,
         session_rx: &mut WatchReceiverOf<C, ()>,
     ) -> Result<Option<AppendEntriesRequest<C>>, ReplicationClosed> {
-        // The task takes this lock to wait until no stream reads, and a stream whose session has
-        // ended does not take it again.
-        let log_reader = self.log_reader.clone();
-        let Some(mut log_reader) = C::cancellable_by(log_reader.lock(), session_rx.changed()).await else {
-            return Ok(None);
-        };
-
         // An empty range still sends one RPC and is then cleared by `update_sent()`.
         let Some(Some(log_id_range)) = C::cancellable_by(self.get_log_id_range(), session_rx.changed()).await else {
             return Ok(None);
@@ -100,7 +93,7 @@ where
 
         // A storage read must finish before the task releases its logs: by confirming a clear, or
         // by reporting that its closed stream reads the log no more.
-        let res = self.read_log_entries(&mut log_reader, log_id_range).await;
+        let res = self.read_log_entries(log_id_range, session_rx).await;
         let (entries, sending_range) = match res {
             Ok(Some(x)) => x,
             Ok(None) => return Ok(None),
@@ -237,6 +230,26 @@ where
         self.backoff_consumer.backoff_if_enabled(self.replication_context.cancel_rx.changed()).await;
     }
 
+    /// Return `true` if this stream may read the log, and send what it has read: its session has
+    /// not ended, and it still runs RaftCore's current plan.
+    ///
+    /// The stream checks it while it holds the lock of `log_reader`, before and after each read.
+    /// Once a session has ended, the task takes that lock to wait until no stream reads, so no
+    /// stream of that session reads after that.
+    fn may_read(&mut self, session_rx: &mut WatchReceiverOf<C, ()>) -> bool {
+        // The session sends nothing on `session_rx`: it resolves only once the session has ended.
+        let ended = session_rx.changed().now_or_never().is_some();
+        if ended {
+            tracing::info!(
+                "the session of inflight_id: {} has ended; quit",
+                self.inflight_id.display()
+            );
+            return false;
+        }
+
+        self.is_plan_current()
+    }
+
     /// Return `true` if this stream still runs RaftCore's current log plan for the target.
     ///
     /// RaftCore publishes another plan, with a new inflight id, when it replaces this one, and a
@@ -283,12 +296,15 @@ where
     /// Reads log entries from storage for the given range.
     ///
     /// Returns the entries and the actual range covered (may be smaller than requested
-    /// due to `limited_get_log_entries`). Returns `None` if the plan this stream runs is no longer
-    /// current once the read returns.
+    /// due to `limited_get_log_entries`). Returns `None` if this stream may not read, or may not
+    /// send what it has read, see [`Self::may_read()`].
+    ///
+    /// The stream holds the lock of `log_reader` only for the read, so a stream that waits, as for
+    /// new logs or a backoff delay, holds back neither the task nor the stream of another session.
     async fn read_log_entries(
         &mut self,
-        log_reader: &mut LS::LogReader,
         log_id_range: LogIdRange<C>,
+        session_rx: &mut WatchReceiverOf<C, ()>,
     ) -> Result<Option<(Vec<EntryOf<C>>, LogIdRange<C>)>, StorageError<C>> {
         tracing::debug!("read_log_entries: log_id_range: {}", log_id_range);
 
@@ -316,17 +332,27 @@ where
             let max_entries = self.replication_context.config.max_payload_entries;
             let end = std::cmp::min(end, start + max_entries);
 
+            // A stream whose session has ended does not take the lock again.
+            let log_reader = self.log_reader.clone();
+            let Some(mut log_reader) = C::cancellable_by(log_reader.lock(), session_rx.changed()).await else {
+                return Ok(None);
+            };
+            if !self.may_read(session_rx) {
+                return Ok(None);
+            }
+
             // limited_get_log_entries will return logs smaller than the range [start, end).
             let logs = log_reader.limited_get_log_entries(start, end).await.sto_read_logs()?;
 
             // RaftCore keeps the entries of a plan it dropped until this task confirms the clear,
             // and the entries a closed stream may read until the task reports that it reads the
-            // log no more, both of which wait for this read. A read whose plan RaftCore dropped,
-            // replaced or closed meanwhile is stale all the same, and it is not sent: its entries
-            // may belong to a plan that the target no longer runs.
-            if !self.is_plan_current() {
+            // log no more, both of which wait for this read. A read whose session ended, or whose
+            // plan RaftCore dropped, replaced or closed meanwhile, is stale all the same, and it is
+            // not sent: its entries may belong to a plan that the target no longer runs.
+            if !self.may_read(session_rx) {
                 return Ok(None);
             }
+            drop(log_reader);
 
             // Handle empty result gracefully: treat as heartbeat.
             // This violates the API contract but we don't panic.

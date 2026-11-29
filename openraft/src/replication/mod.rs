@@ -281,9 +281,9 @@ where
     /// Wait until no request stream of this task reads the log.
     ///
     /// Call it only once every session has ended. A stream reads the log only while it holds the
-    /// lock of `log_reader`, and a stream whose session has ended does not take it again, so once
-    /// this has taken the lock, no read runs or can start: RaftCore may purge any log, see
-    /// [`Self::confirm_clear()`] and [`Notification::ReplicationStopped`].
+    /// lock of `log_reader`, and checks under the lock, before and after the read, that its
+    /// session has not ended. So once this has taken the lock, no read runs or can start: RaftCore
+    /// may purge any log, see [`Self::confirm_clear()`] and [`Notification::ReplicationStopped`].
     async fn wait_for_reads(&self) {
         drop(self.log_reader.lock().await);
     }
