@@ -460,18 +460,18 @@ where
         ])
         .await?;
 
-        apply(&mut sm, [blank_ent_0::<C>(3, 1)]).await?;
+        apply(&mut sm, [blank_ent_0::<C>(1, 1)]).await?;
 
         let initial = StorageHelper::new(&mut store, &mut sm).with_id(NODE_ID.into()).get_initial_state().await?;
 
         assert_eq!(
             Some(&log_id_0::<C>(3, 2)),
             initial.last_log_id(),
-            "state machine has higher log"
+            "log store has higher log"
         );
         assert_eq!(
             initial.local_committed(),
-            Some(&log_id_0::<C>(3, 1)),
+            Some(&log_id_0::<C>(1, 1)),
             "unexpected value for last applied log"
         );
         assert_eq!(
