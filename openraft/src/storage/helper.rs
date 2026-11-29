@@ -140,12 +140,6 @@ where
             return Err(StorageError::read_logs(err));
         }
 
-        // `committed < last_applied` is possible: after a snapshot is installed, the new
-        // `committed` may not be saved yet.
-        if committed < last_applied {
-            committed = last_applied.clone();
-        }
-
         // For transient state machines: install persistent snapshot to restore state efficiently.
         self.restore_from_snapshot().await?;
         let (mut last_applied, _) = self.state_machine.applied_state().await.sto_read_sm()?;
@@ -163,9 +157,36 @@ where
             return Err(StorageError::read_log_at_index(start, err));
         }
 
+        // Reconcile the log store `(last_purged_log_id, last_log_id]` with `last_applied` before
+        // re-applying committed logs or discovering membership, similarly to installing a snapshot.
+        //
+        // Because log storage and state machine storage are separate, and `truncate_after` /
+        // `purge` need not be durable, a crash can leave the log store shorter than `last_applied`,
+        // missing entries before `last_applied`, or still holding an older uncommitted conflicting
+        // tail. Remove incompatible logs to form a consistent view without relying on the optional
+        // `committed` pointer.
+        drop(log_reader);
+        self.reconcile_log_with_applied(&vote, &last_applied, &mut last_purged_log_id, &mut last_log_id)
+            .await?;
+
+        // `committed < last_applied` is possible: `save_committed` is optional and may lag behind
+        // an applied snapshot or be unimplemented.
+        if committed < last_applied {
+            committed = last_applied.clone();
+        }
+
         // Re-apply log entries to recover SM to latest state.
         // For transient state machines, this re-applies logs from snapshot position to committed.
         if last_applied < committed {
+            if committed.next_index() <= last_applied.next_index() {
+                let err = C::err_from_string(format!(
+                    "inverted log order: committed({}) is greater than last_applied({}) but not at a greater index; the store is corrupted",
+                    committed.display(),
+                    last_applied.display(),
+                ));
+                return Err(StorageError::read_logs(err));
+            }
+
             let start = last_applied.next_index();
             let end = committed.next_index();
 
@@ -181,43 +202,6 @@ where
         }
 
         let mem_state = self.get_membership().await?;
-
-        // Clean up dirty state: snapshot is installed, but logs are not cleaned.
-        //
-        // The same hole appears after a crash. Applying a log does not require this node to
-        // persist it first. It only requires the log to be committed, that is, persisted on a
-        // quorum, and that quorum need not include this node; see `docs::data::log_pointers`. So
-        // the state machine may apply a log and persist it in `apply()` before the local log store
-        // flushes it. A crash then loses the log from the log store but not from the state machine.
-        // After the restart, `last_log_id < last_applied`, and no snapshot covers `last_applied`.
-        //
-        // Either way, purge the logs up to `last_applied`, so that the log store resumes right
-        // after `last_applied` and the node can start. In the second case the purge goes past the
-        // last snapshot, so the snapshot is rebuilt below.
-        if last_log_id < last_applied {
-            // A genuine hole means `last_applied` is strictly ahead by index. An equal index means
-            // the state machine and log store contain different entries in the same slot; a smaller
-            // applied index leaves a conflicting log tail that purging cannot remove.
-            if last_log_id.next_index() >= last_applied.next_index() {
-                let err = C::err_from_string(format!(
-                    "inverted log order: last_applied({}) in the state machine is greater than last_log_id({}) in the log store but not at a greater index; the store is corrupted",
-                    last_applied.display(),
-                    last_log_id.display(),
-                ));
-                return Err(StorageError::read_logs(err));
-            }
-
-            tracing::info!(
-                "Clean the hole between last_log_id({}) and last_applied({}) by purging logs to {}",
-                last_log_id.display(),
-                last_applied.display(),
-                last_applied.display(),
-            );
-
-            self.log_store.purge(last_applied.clone().unwrap()).await.sto_write_logs()?;
-            last_log_id = last_applied.clone();
-            last_purged_log_id = last_applied.clone();
-        }
 
         tracing::info!(
             "load key log ids from ({},{}]",
@@ -304,6 +288,138 @@ where
                 snap.meta.last_log_id.display()
             );
         }
+
+        Ok(())
+    }
+
+    /// Reconcile the log store `(last_purged_log_id, last_log_id]` with the state machine's
+    /// `last_applied` position, removing logs that cannot form a consistent view with it.
+    ///
+    /// Mirrors snapshot installation at startup:
+    /// - If `last_purged_log_id == last_applied`, the log starts right after `last_applied` and is
+    ///   kept.
+    /// - If `last_purged_log_id != last_applied` at an index `>= last_applied.index()`, the purged
+    ///   history contradicts `last_applied`: fail fast with an inverted-log error.
+    /// - If `last_log_id < last_applied` and is strictly shorter by index, purge through
+    ///   `last_applied` to close the hole (e.g. a crash after snapshot install or state-machine
+    ///   apply before the log flushed or purged).
+    /// - If `last_applied.index()` falls inside `(last_purged_log_id, last_log_id]`:
+    ///   - If the entry at `last_applied.index()` matches `last_applied`, the log is compatible:
+    ///     keep it (purging up to `last_applied` only if the oldest log at
+    ///     `last_purged_log_id.next_index()` is missing, closing a prefix hole).
+    ///   - Otherwise (a conflicting older-term entry or a missing entry at `last_applied.index()`),
+    ///     verify that `vote` can own `last_applied` and the entry is not from a higher leader; if
+    ///     so, truncate after `last_purged_log_id` and purge through `last_applied`. Otherwise fail
+    ///     fast with an inverted-log error.
+    async fn reconcile_log_with_applied(
+        &mut self,
+        vote: &VoteOf<C>,
+        last_applied: &Option<LogIdOf<C>>,
+        last_purged_log_id: &mut Option<LogIdOf<C>>,
+        last_log_id: &mut Option<LogIdOf<C>>,
+    ) -> Result<(), StorageError<C>> {
+        let Some(applied) = last_applied else {
+            return Ok(());
+        };
+
+        if last_purged_log_id.as_ref() == Some(applied) {
+            return Ok(());
+        }
+
+        // `last_applied >= last_purged_log_id` was checked by the caller; a different purge point
+        // at or past `applied.index()` contradicts committed purged history.
+        if last_purged_log_id.next_index() >= last_applied.next_index() {
+            let err = C::err_from_string(format!(
+                "inverted log order: last_applied({}) conflicts with last_purged_log_id({}); the store is corrupted",
+                applied,
+                last_purged_log_id.display(),
+            ));
+            return Err(StorageError::read_logs(err));
+        }
+
+        // Log is shorter than `last_applied`: purge through `last_applied` to close the hole.
+        if *last_log_id < *last_applied && last_log_id.next_index() < last_applied.next_index() {
+            tracing::info!(
+                "Clean the hole between last_log_id({}) and last_applied({}) by purging logs to {}",
+                last_log_id.display(),
+                applied,
+                applied,
+            );
+            self.log_store.purge(applied.clone()).await.sto_write_logs()?;
+            *last_log_id = Some(applied.clone());
+            *last_purged_log_id = Some(applied.clone());
+            return Ok(());
+        }
+
+        // `last_applied.index()` is past `last_log_id.index()` while `last_log_id >= last_applied`
+        // (nothing at `applied.index()` in the log to inspect).
+        if last_log_id.next_index() < last_applied.next_index() {
+            return Ok(());
+        }
+
+        // `applied.index()` lies inside `(last_purged_log_id, last_log_id]`. Check whether the
+        // log store agrees with `last_applied` at that index.
+        let (local_at_applied, oldest_missing) = {
+            let mut log_reader = self.log_store.get_log_reader().await;
+            let local = log_reader.try_get_log_entry(applied.index()).await?.map(|e| e.log_id());
+            let oldest_idx = last_purged_log_id.next_index();
+            let oldest_missing =
+                oldest_idx < applied.index() && log_reader.try_get_log_entry(oldest_idx).await?.is_none();
+            (local, oldest_missing)
+        };
+
+        if local_at_applied.as_ref() == Some(applied) {
+            if oldest_missing {
+                tracing::warn!(
+                    "Found a hole before last_applied({}) at index {}; purging logs through {}",
+                    applied,
+                    last_purged_log_id.next_index(),
+                    applied,
+                );
+                self.log_store.purge(applied.clone()).await.sto_write_logs()?;
+                *last_purged_log_id = Some(applied.clone());
+            }
+            return Ok(());
+        }
+
+        // Conflict or hole at `applied.index()`. Recover only when `vote` can own `applied` and
+        // any surviving entry at `applied.index()` is from an older leader (`local < applied`).
+        let vote_leader = vote.leader_id().to_committed();
+        let vote_covers_applied = applied.committed_leader_id() < &vote_leader
+            || (vote.is_committed() && applied.committed_leader_id() == &vote_leader);
+        let entry_is_older_or_missing = local_at_applied.as_ref().is_none_or(|local| local < applied);
+
+        if !vote_covers_applied || !entry_is_older_or_missing {
+            let err = C::err_from_string(format!(
+                "inverted log order: last_applied({}) in the state machine conflicts with log store \
+                 (vote: {}, last_purged: {}, entry_at_applied: {}, last_log_id: {}); the store is corrupted",
+                applied,
+                vote,
+                last_purged_log_id.display(),
+                local_at_applied.display(),
+                last_log_id.display(),
+            ));
+            return Err(StorageError::read_logs(err));
+        }
+
+        tracing::warn!(
+            "Recovering incompatible log tail at startup: vote: {}, last_purged_log_id: {}, \
+             last_log_id: {}, entry_at_applied: {}, last_applied: {}; truncating after {} and purging through {}",
+            vote,
+            last_purged_log_id.display(),
+            last_log_id.display(),
+            local_at_applied.display(),
+            applied,
+            last_purged_log_id.display(),
+            applied,
+        );
+
+        // Truncate before purging so conflicting entries above `applied.index()` (including stale
+        // uncommitted memberships) are removed before `get_membership()` runs.
+        self.log_store.truncate_after(last_purged_log_id.clone()).await.sto_write_logs()?;
+        self.log_store.purge(applied.clone()).await.sto_write_logs()?;
+        *last_purged_log_id = Some(applied.clone());
+        *last_log_id = Some(applied.clone());
 
         Ok(())
     }
