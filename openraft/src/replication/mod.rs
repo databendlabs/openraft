@@ -9,7 +9,6 @@ pub(crate) mod payload;
 pub(crate) mod replicate;
 pub(crate) mod replication_context;
 pub(crate) mod replication_handle;
-pub(crate) mod replication_progress;
 mod replication_session_id;
 pub(crate) mod response;
 pub(crate) mod snapshot_transmitter;
@@ -28,7 +27,6 @@ use display_more::DisplayOptionExt;
 use futures_util::FutureExt;
 use futures_util::StreamExt;
 use payload::Payload;
-use replication_progress::ReplicationProgress;
 pub(crate) use replication_session_id::ReplicationSessionId;
 pub(crate) use response::Progress;
 
@@ -131,8 +129,8 @@ where
     /// The network interface for replicating logs and heartbeat.
     network: Option<N::Network>,
 
-    /// The log replication state tracking progress and matching logs for the follower.
-    replication_progress: ReplicationProgress<C>,
+    /// The last log id known to match on the follower.
+    remote_matched: Option<LogIdOf<C>>,
 
     /// Backoff state for rate-limiting retries on persistent errors.
     ///
@@ -157,7 +155,7 @@ where
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn spawn(
         replication_context: ReplicationContext<C>,
-        progress: ReplicationProgress<C>,
+        remote_matched: Option<LogIdOf<C>>,
         network: N::Network,
         log_reader: LS::LogReader,
         event_watcher: EventWatcher<C>,
@@ -165,11 +163,10 @@ where
         span: tracing::Span,
     ) -> JoinHandleOf<C, Result<(), ReplicationClosed>> {
         tracing::debug!(
-            "spawn replication: session_id={}, target={}, committed={}, matching={}",
+            "spawn replication: session_id={}, target={}, matching={}",
             replication_context.stream_id,
             replication_context.target,
-            progress.local_committed.display(),
-            progress.remote_matched.display()
+            remote_matched.display()
         );
 
         let this = Self {
@@ -180,7 +177,7 @@ where
             adopted: None,
             event_watcher,
             network: Some(network),
-            replication_progress: progress,
+            remote_matched,
             backoff_state: BackoffState::new(),
             next_action: None,
         };
@@ -655,14 +652,14 @@ where
             "{}: target={}, curr_matching={}, result={}, inflight_id={}",
             func_name!(),
             self.replication_context.target,
-            self.replication_progress.remote_matched.display(),
+            self.remote_matched.display(),
             replication_result,
             self.inflight_id.display()
         );
 
         match &replication_result.0 {
             Ok(matching) => {
-                self.replication_progress.remote_matched = matching.clone();
+                self.remote_matched = matching.clone();
 
                 // No need to notify
                 if matching.is_none() && self.inflight_id.is_none() {
@@ -711,12 +708,10 @@ where
             Select2::Second(committed_res) => {
                 committed_res.map_err(|_e| ReplicationClosed::new("committed_rx closed"))?;
 
-                // Committed update: create an empty-range payload to sync commit index.
-                // This read delivers the event, thus it marks the value as seen.
-                let committed = self.event_watcher.committed_rx.borrow_and_update().clone();
-                self.replication_progress.local_committed = committed;
+                // Mark the latest commit as seen; the request generator reads it separately.
+                self.event_watcher.committed_rx.borrow_and_update();
 
-                let m = self.replication_progress.remote_matched.clone();
+                let m = self.remote_matched.clone();
                 let log_id_range = LogIdRange::new(m.clone(), m);
                 self.inflight_id = None;
                 self.next_action = Some(Payload::Probe { log_id_range });

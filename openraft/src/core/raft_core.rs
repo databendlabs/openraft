@@ -123,7 +123,6 @@ use crate::replication::event_watcher::EventWatcher;
 use crate::replication::replicate::Replicate;
 use crate::replication::replication_context::ReplicationContext;
 use crate::replication::replication_handle::ReplicationHandle;
-use crate::replication::replication_progress;
 use crate::replication::snapshot_transmitter::SnapshotTransmitter;
 use crate::runtime::RaftRuntime;
 use crate::storage::IOFlushed;
@@ -1278,14 +1277,9 @@ where
         let (mut replication_handle, replication_context) =
             self.new_replication(leader_vote, prog, replicate_tx, backoff_reset_tx);
 
-        let progress = replication_progress::ReplicationProgress {
-            local_committed: self.engine.state.local_committed().cloned(),
-            remote_matched: prog.progress.matching.clone(),
-        };
-
         let join_handle = ReplicationCore::<C, NF, LS>::spawn(
             replication_context,
-            progress,
+            prog.progress.matching.clone(),
             network,
             self.log_store.get_log_reader().await,
             event_watcher,
