@@ -167,6 +167,18 @@ where C: RaftTypeConfig
             .ok();
     }
 
+    /// Report to [`RaftCore`], which has closed this task's stream, that the task reads the log no
+    /// more.
+    ///
+    /// [`RaftCore`]: crate::core::RaftCore
+    pub(crate) async fn notify_stopped(&self) {
+        let stopped = Notification::ReplicationStopped {
+            stream_id: self.stream_id,
+            target: self.target.clone(),
+        };
+        self.tx_notify.send(stopped).await.ok();
+    }
+
     /// Report that the target answered a request sent at `sending_time`.
     ///
     /// Any successful exchange with the target also proves the leader is still reachable, so this

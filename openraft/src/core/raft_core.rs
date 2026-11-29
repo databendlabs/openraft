@@ -253,14 +253,16 @@ where
     pub(crate) replications: BTreeMap<C::NodeId, ReplicationHandle<C>>,
 
     /// The lingering replications: the replication streams that this node closed and whose tasks
-    /// have not stopped yet, so they may still read the log.
+    /// may still read the log.
     ///
-    /// A closed task finishes the read it is running before it stops, and its join reports the
-    /// stop with [`Notification::ReplicationStopped`]. Until the list is empty, a
-    /// [`Command::PurgeLog`] waits at the front of the command queue, as it waits for the snapshot
-    /// that covers the logs to purge, so that a task never reads a log that the purge removed.
-    /// The list does not belong to the leader's state: a node that stops leading drops that state
-    /// before it closes its streams, and their tasks may still read when it purges as a follower.
+    /// A closed task finishes the read it is running and then reads nothing more, which it reports
+    /// with [`Notification::ReplicationStopped`] before it lets the transport finish the requests
+    /// in flight. Its join reports it again once the task has returned, for a task that returned
+    /// or panicked without reporting it. Until the list is empty, a [`Command::PurgeLog`] waits at
+    /// the front of the command queue, as it waits for the snapshot that covers the logs to purge,
+    /// so that a task never reads a log that the purge removed. The list does not belong to the
+    /// leader's state: a node that stops leading drops that state before it closes its streams, and
+    /// their tasks may still read when it purges as a follower.
     pub(crate) lingering_replications: Vec<StreamId>,
 
     pub(crate) heartbeat_handle: HeartbeatWorkersHandle<C>,
@@ -2303,7 +2305,11 @@ where
             }
 
             Notification::ReplicationStopped { stream_id, target } => {
-                tracing::debug!("the closed replication stream {} to {} stopped", stream_id, target);
+                tracing::debug!(
+                    "the closed replication stream {} to {} reads the log no more",
+                    stream_id,
+                    target
+                );
                 self.lingering_replications.retain(|id| *id != stream_id);
             }
 
@@ -2656,9 +2662,11 @@ where
 
     /// Close the replication stream `s` to `target`.
     ///
-    /// The task stops at its next cancellation check, after the log read it may be running. No log
-    /// is purged until the task has stopped, which the task's join reports with
-    /// [`Notification::ReplicationStopped`]; see [`Self::lingering_replications`].
+    /// The task stops at its next cancellation check, after the log read it may be running, but
+    /// lets the transport finish the requests in flight first. No log is purged until the task
+    /// reads the log no more, which it reports with [`Notification::ReplicationStopped`] without
+    /// waiting for the transport, and which its join reports again once it has returned; see
+    /// [`Self::lingering_replications`].
     fn close_replication(&mut self, target: &C::NodeId, mut s: ReplicationHandle<C>) {
         let Some(handle) = s.join_handle.take() else {
             return;

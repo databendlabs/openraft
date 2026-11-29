@@ -80,7 +80,8 @@ where
 
         tracing::debug!("{}: log_id_range: {}", func_name!(), log_id_range);
 
-        // A storage read must finish before confirm_clear or task exit can release its logs.
+        // A storage read must finish before the task releases its logs: by confirming a clear, or
+        // by reporting that its closed stream reads the log no more.
         let res = self.read_log_entries(log_id_range).await;
         let (entries, sending_range) = match res {
             Ok(Some(x)) => x,
@@ -300,10 +301,10 @@ where
             let logs = self.log_reader.limited_get_log_entries(start, end).await.sto_read_logs()?;
 
             // RaftCore keeps the entries of a plan it dropped until this task confirms the clear,
-            // and the entries a closed stream may read until the task has returned, both of which
-            // wait for this read. A read whose plan RaftCore dropped, replaced or closed meanwhile
-            // is stale all the same, and it is not sent: its entries may belong to a plan that the
-            // target no longer runs.
+            // and the entries a closed stream may read until the task reports that it reads the
+            // log no more, both of which wait for this read. A read whose plan RaftCore dropped,
+            // replaced or closed meanwhile is stale all the same, and it is not sent: its entries
+            // may belong to a plan that the target no longer runs.
             if !self.is_plan_current() {
                 return Ok(None);
             }

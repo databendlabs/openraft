@@ -834,7 +834,8 @@ where
     ///
     /// If the node is a follower or learner, it purges at once, because it runs no replication
     /// task. A task it closed when it stopped leading may still read the log; RaftCore holds the
-    /// [`Command::PurgeLog`] back until such tasks stop, see [`RaftCore::lingering_replications`].
+    /// [`Command::PurgeLog`] back until such tasks read it no more, see
+    /// [`RaftCore::lingering_replications`].
     ///
     /// [`RaftCore::lingering_replications`]: crate::core::RaftCore::lingering_replications
     #[tracing::instrument(level = "debug", skip_all)]

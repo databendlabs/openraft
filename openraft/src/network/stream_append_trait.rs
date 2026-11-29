@@ -75,8 +75,12 @@ where C: RaftTypeConfig
     /// it ends. Openraft does so in these cases:
     ///
     /// - Log replication drops the output stream, without polling it again, as soon as the stream
-    ///   yields an error, a conflict, or a higher vote. It also drops the stream when replication
-    ///   to the target stops, such as when this node is no longer the leader.
+    ///   yields an error, a conflict, or a higher vote. When replication to the target stops, such
+    ///   as when this node is no longer the leader, it ends `input` and polls the returned future,
+    ///   and then the output stream, until the stream ends, even after an error, and reports
+    ///   nothing more. It thus cancels no request in flight, for the reason that the next item
+    ///   gives, and a transport that never ends the stream keeps the replication task, and `self`,
+    ///   alive.
     /// - The heartbeat sender, whose streams carry a single request each, polls the returned
     ///   future, and then the output stream, until the stream ends. A heartbeat without a response
     ///   within `option.hard_ttl()` counts as failed, but the sender keeps polling, and sends no
@@ -121,6 +125,10 @@ where C: RaftTypeConfig
     /// captures the lifetime `'s` in an `impl Trait` position.
     ///
     /// [`Raft::stream_append()`]: crate::raft::Raft::stream_append
+    #[since(
+        version = "0.10.2",
+        change = "log replication that stops polls its stream to the end instead of dropping it"
+    )]
     #[since(
         version = "0.10.2",
         change = "the heartbeat sender polls a stream to its end instead of dropping it at `option.hard_ttl()`"

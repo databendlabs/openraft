@@ -47,7 +47,7 @@ pub enum NotificationName {
     ElectionDeadlineReached,
     /// A replication worker stopped reading the log for a plan the leader dropped.
     ReplicateCleared,
-    /// A replication worker whose stream was closed has stopped and reads the log no more.
+    /// A replication worker whose stream was closed reads the log no more.
     ReplicationStopped,
 }
 
