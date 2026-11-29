@@ -14,7 +14,6 @@ mod replication_session_id;
 pub(crate) mod response;
 pub(crate) mod snapshot_transmitter;
 pub(crate) mod snapshot_transmitter_handle;
-pub(crate) mod stream_context;
 pub(crate) mod stream_state;
 
 #[cfg(test)]
@@ -55,7 +54,6 @@ use crate::network::NetBackoff;
 use crate::network::NetStreamAppend;
 use crate::network::RPCOption;
 use crate::progress::inflight_id::InflightId;
-use crate::raft::AppendEntriesRequest;
 use crate::raft::AppendError;
 use crate::raft::AppendResult;
 use crate::raft::ConflictHint;
@@ -65,7 +63,6 @@ use crate::replication::event_watcher::EventWatcher;
 use crate::replication::inflight_append_queue::InflightAppendQueue;
 use crate::replication::replicate::Replicate;
 use crate::replication::replication_context::ReplicationContext;
-use crate::replication::stream_context::StreamContext;
 use crate::storage::RaftLogStorage;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::InstantOf;
@@ -184,39 +181,6 @@ where
         };
 
         C::spawn(this.main().instrument(span))
-    }
-
-    /// Creates a stream of AppendEntries requests from the given context.
-    fn new_request_stream(stream_context: StreamContext<C, LS>) -> BoxStream<'static, AppendEntriesRequest<C>> {
-        let strm = futures_util::stream::unfold(stream_context, Self::next_append_request);
-        Box::pin(strm)
-    }
-
-    /// Generates the next AppendEntries request and records it in the inflight queue.
-    ///
-    /// Used as the unfold function for the request stream.
-    async fn next_append_request(
-        mut stream_context: StreamContext<C, LS>,
-    ) -> Option<(AppendEntriesRequest<C>, StreamContext<C, LS>)> {
-        let res = stream_context.stream_state.next_request(&mut stream_context.session_rx).await;
-
-        let req = match res {
-            Ok(Some(req)) => req,
-            Ok(None) => return None,
-            Err(err) => {
-                let mut fatal_error = stream_context.fatal_error.lock().await;
-                *fatal_error = Some(err);
-                return None;
-            }
-        };
-
-        let range = req.log_id_range();
-        {
-            let mut inflight_queue = stream_context.inflight_append_queue.lock().unwrap();
-            inflight_queue.push(range.prev, range.last);
-        }
-
-        Some((req, stream_context))
     }
 
     /// Run the replication loop until it ends, then stop reading the log.
@@ -400,19 +364,6 @@ where
         network: &mut N::Network,
         payload: &Payload<C>,
     ) -> Result<Option<Payload<C>>, ReplicationClosed> {
-        // The request stream of this session owns its state, so a stream of an earlier session
-        // that the transport still polls neither sees nor advances this session's payload.
-        let stream_state = StreamState {
-            replication_context: self.replication_context.clone(),
-            event_watcher: self.event_watcher.clone(),
-            log_reader: self.log_reader.clone(),
-            payload: Some(payload.clone()),
-            inflight_id: self.inflight_id,
-            backoff_consumer: self.backoff_state.consumer(self.backoff_reset_rx.clone()),
-            #[cfg(test)]
-            after_leader_check: None,
-        };
-
         let inflight_queue = InflightAppendQueue::new();
         let inflight_queue = StdMutex::new(inflight_queue);
         let inflight_queue = Arc::new(inflight_queue);
@@ -420,14 +371,24 @@ where
 
         // Dropping the only sender stops this session's request stream on every exit path.
         let (session_tx, session_rx) = C::watch_channel(());
-        let stream_context = StreamContext {
+
+        // The request stream of this session owns its state, so a stream of an earlier session
+        // that the transport still polls neither sees nor advances this session's payload.
+        let stream_state = StreamState::<C, LS> {
             session_rx,
-            stream_state,
+            replication_context: self.replication_context.clone(),
+            event_watcher: self.event_watcher.clone(),
+            log_reader: self.log_reader.clone(),
+            payload: Some(payload.clone()),
+            inflight_id: self.inflight_id,
+            backoff_consumer: self.backoff_state.consumer(self.backoff_reset_rx.clone()),
             inflight_append_queue: inflight_queue.clone(),
             fatal_error: fatal_error.clone(),
+            #[cfg(test)]
+            after_leader_check: None,
         };
 
-        let req_strm = Self::new_request_stream(stream_context);
+        let req_strm = stream_state.into_request_stream();
 
         let rpc_timeout = Duration::from_millis(self.replication_context.config.heartbeat_interval);
         let option = RPCOption::new(rpc_timeout);

@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::Mutex as StdMutex;
 use std::time::Duration;
 
 use display_more::DisplayOptionExt;
@@ -11,6 +12,7 @@ use crate::StorageError;
 use crate::async_runtime::Mutex;
 use crate::async_runtime::Select4;
 use crate::async_runtime::watch::WatchReceiver;
+use crate::base::BoxStream;
 use crate::entry::RaftEntry;
 use crate::entry::raft_entry_ext::RaftEntryExt;
 use crate::errors::ReplicationClosed;
@@ -21,6 +23,7 @@ use crate::raft::AppendEntriesRequest;
 use crate::raft_state::IOId;
 use crate::replication::backoff_consumer::BackoffConsumer;
 use crate::replication::event_watcher::EventWatcher;
+use crate::replication::inflight_append_queue::InflightAppendQueue;
 use crate::replication::payload::Payload;
 use crate::replication::replication_context::ReplicationContext;
 use crate::storage::RaftLogStorage;
@@ -33,15 +36,23 @@ use crate::type_config::alias::WatchReceiverOf;
 /// The state of the request stream of one stream session, which generates its AppendEntries
 /// requests.
 ///
-/// The replication task creates it when a session starts and moves it into the session's request
-/// stream. Nothing in it is shared with the task or with the stream of another session, except the
-/// log reader. A transport may poll a request stream after its session has ended, while the next
-/// session already runs, so a stream that outlives its session works only on its own state.
+/// The replication task creates it when a session starts, and turns it into the session's request
+/// stream with [`Self::into_request_stream()`]. Nothing in it is shared with the stream of another
+/// session, except the log reader. A transport may poll a request stream after its session has
+/// ended, while the next session already runs, so a stream that outlives its session works only
+/// on its own state. The task keeps a handle to the inflight queue and the fatal error of the
+/// session, through which the stream reports what it sends and why it stopped.
 pub(crate) struct StreamState<C, LS>
 where
     C: RaftTypeConfig,
     LS: RaftLogStorage<C>,
 {
+    /// Closed when this session ends, even if the transport keeps polling the stream.
+    ///
+    /// The session sends nothing on it, so it, or a clone of it, resolves only once the session
+    /// has ended.
+    pub(crate) session_rx: WatchReceiverOf<C, ()>,
+
     pub(crate) replication_context: ReplicationContext<C>,
 
     pub(crate) event_watcher: EventWatcher<C>,
@@ -66,6 +77,14 @@ where
     /// `ReplicationCore` enables new backoff after RPC errors.
     pub(crate) backoff_consumer: BackoffConsumer<C>,
 
+    /// The requests this session has sent and not yet seen answered, which the task matches with
+    /// the responses for RTT measurement.
+    pub(crate) inflight_append_queue: Arc<StdMutex<InflightAppendQueue<C>>>,
+
+    /// A fatal error found while generating the request stream, which the task reads once the
+    /// stream has ended.
+    pub(crate) fatal_error: Arc<MutexOf<C, Option<ReplicationClosed>>>,
+
     /// Synchronously pause after checking leadership to model descheduling within one poll.
     #[cfg(test)]
     pub(crate) after_leader_check: Option<Box<dyn FnOnce() + Send>>,
@@ -76,14 +95,46 @@ where
     C: RaftTypeConfig,
     LS: RaftLogStorage<C>,
 {
+    /// Turn this state into the session's stream of AppendEntries requests.
+    pub(crate) fn into_request_stream(self) -> BoxStream<'static, AppendEntriesRequest<C>> {
+        let strm = futures_util::stream::unfold(self, Self::next_append_request);
+        Box::pin(strm)
+    }
+
+    /// Generates the next AppendEntries request and records it in the inflight queue.
+    ///
+    /// Used as the unfold function for the request stream.
+    async fn next_append_request(mut self) -> Option<(AppendEntriesRequest<C>, Self)> {
+        let res = self.next_request().await;
+
+        let req = match res {
+            Ok(Some(req)) => req,
+            Ok(None) => return None,
+            Err(err) => {
+                let mut fatal_error = self.fatal_error.lock().await;
+                *fatal_error = Some(err);
+                return None;
+            }
+        };
+
+        let range = req.log_id_range();
+        {
+            let mut inflight_queue = self.inflight_append_queue.lock().unwrap();
+            inflight_queue.push(range.prev, range.last);
+        }
+
+        Some((req, self))
+    }
+
     /// Generates the next AppendEntries request from the current log range.
     ///
     /// Returns `Ok(None)` when there are no more entries to send or this session has ended.
     /// After each call, the payload is advanced or cleared according to its completion rule.
-    pub(crate) async fn next_request(
-        &mut self,
-        session_rx: &mut WatchReceiverOf<C, ()>,
-    ) -> Result<Option<AppendEntriesRequest<C>>, ReplicationClosed> {
+    pub(crate) async fn next_request(&mut self) -> Result<Option<AppendEntriesRequest<C>>, ReplicationClosed> {
+        // The waits below end with the session. They take a clone of `session_rx`, because what
+        // they wait for borrows all of `self`.
+        let mut session_rx = self.session_rx.clone();
+
         // An empty range still sends one RPC and is then cleared by `update_sent()`.
         let Some(Some(log_id_range)) = C::cancellable_by(self.get_log_id_range(), session_rx.changed()).await else {
             return Ok(None);
@@ -93,7 +144,7 @@ where
 
         // A storage read must finish before the task releases its logs: by confirming a clear, or
         // by reporting that its closed stream reads the log no more.
-        let res = self.read_log_entries(log_id_range, session_rx).await;
+        let res = self.read_log_entries(log_id_range).await;
         let (entries, sending_range) = match res {
             Ok(Some(x)) => x,
             Ok(None) => return Ok(None),
@@ -236,9 +287,8 @@ where
     /// The stream checks it while it holds the lock of `log_reader`, before and after each read.
     /// Once a session has ended, the task takes that lock to wait until no stream reads, so no
     /// stream of that session reads after that.
-    fn may_read(&mut self, session_rx: &mut WatchReceiverOf<C, ()>) -> bool {
-        // The session sends nothing on `session_rx`: it resolves only once the session has ended.
-        let ended = session_rx.changed().now_or_never().is_some();
+    fn may_read(&mut self) -> bool {
+        let ended = self.session_rx.changed().now_or_never().is_some();
         if ended {
             tracing::info!(
                 "the session of inflight_id: {} has ended; quit",
@@ -304,7 +354,6 @@ where
     async fn read_log_entries(
         &mut self,
         log_id_range: LogIdRange<C>,
-        session_rx: &mut WatchReceiverOf<C, ()>,
     ) -> Result<Option<(Vec<EntryOf<C>>, LogIdRange<C>)>, StorageError<C>> {
         tracing::debug!("read_log_entries: log_id_range: {}", log_id_range);
 
@@ -334,10 +383,10 @@ where
 
             // A stream whose session has ended does not take the lock again.
             let log_reader = self.log_reader.clone();
-            let Some(mut log_reader) = C::cancellable_by(log_reader.lock(), session_rx.changed()).await else {
+            let Some(mut log_reader) = C::cancellable_by(log_reader.lock(), self.session_rx.changed()).await else {
                 return Ok(None);
             };
-            if !self.may_read(session_rx) {
+            if !self.may_read() {
                 return Ok(None);
             }
 
@@ -349,7 +398,7 @@ where
             // log no more, both of which wait for this read. A read whose session ended, or whose
             // plan RaftCore dropped, replaced or closed meanwhile, is stale all the same, and it is
             // not sent: its entries may belong to a plan that the target no longer runs.
-            if !self.may_read(session_rx) {
+            if !self.may_read() {
                 return Ok(None);
             }
             drop(log_reader);
