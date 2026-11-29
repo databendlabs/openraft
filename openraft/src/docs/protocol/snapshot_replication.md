@@ -114,7 +114,11 @@ byte count cannot detect a sender that stopped early. The
 [directory transfer writer](https://github.com/databendlabs/openraft/blob/main/examples/dir-transfer/src/writer.rs)
 checks the manifest, per-file lengths, checksums, and final completion frame.
 
-Installation publishes the validated snapshot and replaces the state machine.
+The install command waits for the installing leader's vote to flush to log
+storage. It does not wait for the snapshot's log endpoint to flush: installation
+itself advances that endpoint. Installation publishes the validated snapshot
+and replaces the state machine.
+
 Allocate receive paths locally: a peer's transfer ID is an opaque session key,
 not a path or an ordering key for cleanup. A clock or process counter cannot
 establish generation ownership across restarts.
@@ -147,8 +151,26 @@ This step is necessary because:
     ----lllllllllll--------------------->
     ```
 
-If this node crashes after installing snapshot and before purging logs,
-the log will be purged the next start-up, in [`get_initial_state()`].
+If this node crashes after installing a snapshot (or persisting state machine
+progress) and before flushing log deletes, [`get_initial_state()`] reconciles
+the log store with `last_applied` at startup similarly to snapshot installation:
+- If the log is shorter than `last_applied`, it purges through `last_applied`.
+- If the log covers `last_applied.index()` and the entry there matches
+  `last_applied`, the log is kept.
+- If the entry at `last_applied.index()` is missing or has a different log ID,
+  startup truncates after `last_purged_log_id` and purges through `last_applied`
+  before membership discovery. A newer leader can send a snapshot whose last
+  log ID predates entries in the follower's uncommitted tail.
+
+If no persistent snapshot covers the purged `last_applied`, startup rebuilds one
+from the state machine.
+
+Before restoring the snapshot or changing the log, startup checks that the
+saved vote covers the snapshot, the state machine's applied log ID, and any
+committed logs to replay. Since the vote flushes first, a missing or older vote
+is a storage error. A vote for the same leader ID must be committed; a newer
+vote is preserved even if uncommitted. Log reconciliation still uses the log ID
+at `last_applied.index()`, not the saved vote.
 
 A node that installs a snapshot after it stopped leading may still run the
 replication tasks of its leadership, which read its log. It purges only once
