@@ -1791,6 +1791,10 @@ where
     }
 
     /// Tell every other voter and the known transfer target to accept a new leader.
+    ///
+    /// A request without a response within `election_timeout_min` stays in flight until the
+    /// network returns, because dropping it would reset its HTTP/2 stream. Each transfer sends its
+    /// own requests, even to a target that has not answered earlier ones.
     #[tracing::instrument(level = "trace", skip_all)]
     async fn broadcast_transfer_leader(&mut self, req: TransferLeaderRequest<C>) {
         self.lease_read_state_publisher.clear();
@@ -1815,12 +1819,17 @@ where
             );
 
             async move {
-                let tm_res = C::timeout(ttl, client.transfer_leader(r, option)).await;
-                let res = match tm_res {
+                let mut rpc = std::pin::pin!(client.transfer_leader(r, option));
+
+                let res = match C::timeout(ttl, rpc.as_mut()).await {
                     Ok(res) => res,
                     Err(timeout) => {
-                        tracing::warn!("timeout sending transfer_leader: {}, target: {}", timeout, target);
-                        return;
+                        tracing::warn!(
+                            "timeout sending transfer_leader: {}, target: {}; it stays in flight",
+                            timeout,
+                            target
+                        );
+                        rpc.await
                     }
                 };
 

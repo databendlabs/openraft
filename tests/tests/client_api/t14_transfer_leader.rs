@@ -15,7 +15,10 @@ use openraft_memstore::IntoMemClientRequest;
 use openraft_memstore::TypeConfig;
 
 use crate::fixtures::RaftRouter;
+use crate::fixtures::events::Events;
 use crate::fixtures::expect_timeout;
+use crate::fixtures::rpc_kind::RpcKind;
+use crate::fixtures::rpc_response::RpcResponse;
 use crate::fixtures::timeout;
 use crate::fixtures::ut_harness;
 
@@ -117,6 +120,77 @@ async fn trigger_transfer_leader() -> anyhow::Result<()> {
         n2.wait(timeout()).state(ServerState::Leader, "node-2 become leader").await?;
         n0.wait(timeout()).state(ServerState::Follower, "node-0 become follower").await?;
         n1.wait(timeout()).state(ServerState::Follower, "node-1 become follower").await?;
+    }
+
+    Ok(())
+}
+
+/// A leader keeps a transfer request in flight past its timeout, `election_timeout_min`, and
+/// receives the response once the target answers.
+///
+/// Dropping the request at its timeout would cancel it, which resets the HTTP/2 stream of a
+/// transport such as tonic. The router holds every transfer request for three timeouts before it
+/// delivers it.
+#[tracing::instrument]
+#[test_harness::test(harness = ut_harness)]
+async fn transfer_leader_stays_in_flight_past_its_timeout() -> anyhow::Result<()> {
+    let config = Config {
+        enable_heartbeat: false,
+        enable_elect: false,
+        election_timeout_min: 100,
+        election_timeout_max: 200,
+        ..Default::default()
+    };
+    let hold = Duration::from_millis(3 * config.election_timeout_min);
+
+    let mut router = RaftRouter::new(config)?;
+
+    tracing::info!("--- initializing cluster");
+    let log_index = router.new_cluster([0, 1, 2], []).await?;
+
+    let n0 = router.get_raft_handle(&0)?;
+
+    tracing::info!(
+        log_index,
+        ?hold,
+        "--- hold each transfer request past its timeout; record the responses the leader receives"
+    );
+    let responses = {
+        router
+            .set_rpc_pre_hook(RpcKind::TransferLeader, move |_call| async move {
+                TypeConfig::sleep(hold).await;
+                Ok(())
+            })
+            .await;
+
+        let responses = Events::default();
+        let observed = responses.clone();
+        router
+            .set_rpc_post_hook(RpcKind::TransferLeader, move |call| {
+                let observed = observed.clone();
+                async move {
+                    let RpcResponse::TransferLeader(response) = call.response else {
+                        unreachable!("TransferLeader hook received {:?}", call.response);
+                    };
+                    observed.push((call.to, response));
+                    Ok(())
+                }
+            })
+            .await;
+
+        responses
+    };
+
+    tracing::info!(
+        log_index,
+        "--- transfer Leader to node 2; nodes 1 and 2 answer after the hold"
+    );
+    {
+        n0.trigger().transfer_leader(2).await?;
+
+        let mut actual = responses.wait(2).await?;
+        actual.sort_by_key(|(target, _)| *target);
+        assert_eq!(vec![(1, Ok(())), (2, Ok(()))], actual);
     }
 
     Ok(())

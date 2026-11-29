@@ -88,16 +88,18 @@ use crate::type_config::alias::VoteOf;
 /// Openraft may shut down an in-flight RPC once `RPCOption::hard_ttl()` has elapsed, so network
 /// implementations should return timeout errors before the hard limit.
 ///
-/// Votes, pre-votes and heartbeats are the exception: Openraft keeps each of them in flight until
-/// its call returns, because dropping an RPC in flight cancels it. Log replication, which
-/// `hard_ttl()` does not limit, also keeps its requests in flight when it stops. A transport over
-/// HTTP/2 resets the stream of a canceled RPC, and a server on the `h2` crate, as tonic's is,
-/// closes the connection with `GOAWAY` once more than 20 reset streams, by default, wait for it to
-/// accept them, as they do when a stalled server resumes.
+/// Votes, pre-votes, heartbeats and `transfer_leader` requests are the exception: Openraft keeps
+/// each of them in flight until its call returns, because dropping an RPC in flight cancels it. Log
+/// replication, which `hard_ttl()` does not limit, also keeps its requests in flight when it stops.
+/// A transport over HTTP/2 resets the stream of a canceled RPC, and a server on the `h2` crate, as
+/// tonic's is, closes the connection with `GOAWAY` once more than 20 reset streams, by default,
+/// wait for it to accept them, as they do when a stalled server resumes.
 ///
 /// - Openraft sends every vote and pre-vote that an election needs, even while earlier ones to the
 ///   same target are still in flight. The votes to a target that does not answer thus accumulate,
 ///   one per election round, until the network fails them.
+/// - It sends the `transfer_leader` requests of every leadership transfer, even while those of an
+///   earlier transfer are still in flight.
 /// - It sends a heartbeat to a target only after the previous one has returned, and keeps it in
 ///   flight even after the heartbeats to the target stop, such as when the leader steps down. A
 ///   call that never returns thus stops the heartbeats to its target.
@@ -130,6 +132,10 @@ use crate::type_config::alias::VoteOf;
 /// [`NetBackoff`]: crate::network::NetBackoff
 /// [`RaftNetworkFactory::Network`]: crate::network::RaftNetworkFactory::Network
 /// [correct-node]: `crate::docs::cluster_control::dynamic_membership#ensure-connection-to-the-correct-node`
+#[since(
+    version = "0.10.2",
+    change = "`transfer_leader` requests stay in flight past `RPCOption::hard_ttl()`"
+)]
 #[since(
     version = "0.10.2",
     change = "log replication that stops keeps its requests in flight until its stream ends"
