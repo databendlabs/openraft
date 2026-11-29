@@ -32,6 +32,8 @@ use crate::partition::Partition;
 use crate::protobuf as pb;
 use crate::protobuf::group_raft_client::GroupRaftClient;
 use crate::router_stats::RouterStats;
+use crate::vote_gate::VoteGate;
+use crate::vote_gate::VotePermit;
 
 /// Sends the Raft requests of every group on this node to the node of their target member, over
 /// one gRPC channel per peer node, which all groups share, and counts them.
@@ -53,6 +55,9 @@ struct RouterInner {
 
     /// Holds the requests while this node is cut off from its peers.
     partition: Partition,
+
+    /// Lets one vote of each group to each peer go out at a time.
+    votes: VoteGate,
 }
 
 impl Router {
@@ -92,6 +97,16 @@ impl Router {
     /// The cut of this node, which the server holds the requests from the peers by too.
     pub(crate) fn partition(&self) -> &Partition {
         &self.inner.partition
+    }
+
+    /// Wait for the turn of a vote or pre-vote of `group_id` to `target`, see [`VoteGate`]. Fails
+    /// once a newer one replaces it.
+    async fn vote_turn(&self, target: u64, group_id: u64) -> Result<VotePermit, RPCError<C>> {
+        let turn = self.inner.votes.enter(group_id, target).await;
+        turn.ok_or_else(|| {
+            let replaced = format!("a newer vote of group {group_id} to node {target} replaced it");
+            RPCError::Network(NetworkError::from_string(replaced))
+        })
     }
 
     fn client(&self, target: u64) -> Result<GroupRaftClient<Channel>, Unreachable<C>> {
@@ -158,6 +173,7 @@ impl GroupRouter<C, u64> for Router {
         rpc: VoteRequest<C>,
         _option: RPCOption,
     ) -> Result<VoteResponse<C>, RPCError<C>> {
+        let _turn = self.vote_turn(target, group_id).await?;
         self.stats().count_vote();
 
         self.partition().hold().await;
@@ -177,6 +193,7 @@ impl GroupRouter<C, u64> for Router {
         rpc: VoteRequest<C>,
         _option: RPCOption,
     ) -> Result<VoteResponse<C>, RPCError<C>> {
+        let _turn = self.vote_turn(target, group_id).await?;
         self.stats().count_vote();
 
         self.partition().hold().await;

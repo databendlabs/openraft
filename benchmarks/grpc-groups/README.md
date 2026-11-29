@@ -20,7 +20,10 @@ writes. It implements the design agreed in
   `heartbeat_interval`, but lets the call finish before it sends the next heartbeat to that node.
   The same default sends a group's replication to each follower one request at a time. Each
   request is one gRPC call, unless `--batch-heartbeats` sends the heartbeats to a node together:
-  see [Batching heartbeats](#batching-heartbeats).
+  see [Batching heartbeats](#batching-heartbeats). The router sends one vote or pre-vote of a
+  group to a node at a time. A vote that comes while one is in flight waits for it, and a newer
+  vote replaces a waiting one, which fails without being sent: a candidate needs only the votes
+  of its latest round, and openraft would keep every one of them in flight until it got a reply.
 - **Types and stores.** The protobuf messages, their conversions and the in-memory stores come
   from `examples/raft-kv-memstore-grpc`.
 - **Config.** The groups use openraft's default `Config`. Flags after `--` set its fields on
@@ -66,7 +69,8 @@ leader of each group has committed its blank entry, the run waits `--settle-secs
 A crashed node stays down: its in-memory stores lost its vote, which Raft requires a node to keep.
 A stopped node keeps its state and its connections, but runs nothing, its timers included. The
 other nodes get no reply from it, and openraft keeps their requests to it in flight until it
-resumes: one heartbeat at a time from each leader, and every vote that a candidate sends it.
+resumes: one heartbeat at a time from each leader, and one vote at a time from each candidate,
+with the newest of its later votes waiting for it.
 
 A cut node keeps running, but no Raft request crosses the cut and none gets a reply, as with a
 blackholed network: its router holds each request to a peer without sending it, and its server
@@ -75,8 +79,9 @@ through a real blackhole, since tonic sends no HTTP/2 keepalive pings by default
 are not cut. openraft keeps a held heartbeat, vote or AppendEntries request until the heal, also
 after the leader that sent it steps down. A held request whose sender still waits at the heal goes
 on, as data that TCP sends again after a blackhole. While it is cut, node 1 campaigns again in
-each group it follows at every election timeout, so its held votes grow by one per peer and group
-each round, and all go out at the heal.
+each group it follows at every election timeout. Its router holds the first of these votes of a
+group to each peer, and the newest one waits behind it, so at most two of them per group and
+peer go out at the heal.
 
 The driver and the nodes stamp the fault, the takeovers, the resume and the rejoins with
 `CLOCK_MONOTONIC`, which all processes on one host share.
@@ -137,7 +142,7 @@ and percentiles cover the samples of all nodes:
 | `memory_mib`, `memory_kib/group` | the memory of the nodes at the end, as in idle-groups: on macOS the physical footprint, on Linux `VmRSS` plus `VmSwap` |
 | `tasks`, `tasks/group` | the tasks alive in the tokio runtimes of the nodes at the end |
 | `appends/s`, `rpcs/s` | AppendEntries requests that the routers sent, and the gRPC calls that carried them. They are equal unless `--batch-heartbeats` sends several requests in one call. |
-| `votes/s` | Vote and PreVote requests |
+| `votes/s` | Vote and PreVote requests that the routers sent, which leaves out those that a newer one replaced |
 | `hb_rtt_p50_us`, `hb_rtt_p99_us`, `hb_rtt_max_us` | the round trip of each AppendEntries request without entries that got a reply, timed in the sending router from the arrival of the request |
 | `hb_failed` | those that got no reply, because the transport failed them |
 | `ack_age_p50_ms`, `ack_age_p99_ms`, `ack_age_max_ms` | `now - heartbeat[follower]` on each leader, sampled every 100 ms. `degraded` leaves node 1 out. |
@@ -189,12 +194,13 @@ window is within 1.6% of the true value: it comes from a log-scale histogram.
   301 ms to rejoin every group. With `-- --enable-pre-vote true`, `disrupted` was 0 in 4 runs, and
   node 1 rejoined every group within 29 to 37 ms.
 - In `partition`, a cut node 1 hears from no leader, and campaigns again in each group it follows
-  at every election timeout. With `enable_pre_vote` off, it raises its term in those groups: in 4
-  runs at 1,000 groups, `disrupted` was 669 to 740, and node 1 took 1,051 to 1,570 ms to rejoin
-  every group. With `-- --enable-pre-vote true`, `disrupted` was 0 in 4 runs, and node 1 rejoined
-  every group within 98 to 324 ms. In a run, node 1 sent about 61,000 to 66,000 votes or pre-votes
-  that got no reply within their timeout. openraft keeps each of them in flight, so they all go
-  out at the heal, and the rejoin waits behind them.
+  at every election timeout. With `enable_pre_vote` off, it raises its term in those groups: in 3
+  runs at 1,000 groups, `disrupted` was 666 each time, and node 1 took 242 to 245 ms to rejoin
+  every group. With `-- --enable-pre-vote true`, `disrupted` was 0 in 3 runs, and node 1 rejoined
+  every group within 22 to 29 ms. In a run, about 60,000 to 62,000 votes or pre-votes got no reply
+  within their timeout, and the router replaced about 58,000 to 59,000 of them with a newer one
+  before they went out. Without the replacement, they all went out at the heal, and node 1 took
+  1,025 to 1,113 ms to rejoin every group, and 137 to 275 ms with Pre-Vote.
 - With `--write-rate 10` at 1,000 groups, each of 27 windows in 12 runs committed 10,000 writes a
   second. The median write took 1.1 to 2.2 ms in 25 of them, and 20 and 58 ms in the `baseline`
   and `degraded` of one `hang` run. `write_rejected` was 0 in 25 windows. The other two rejected

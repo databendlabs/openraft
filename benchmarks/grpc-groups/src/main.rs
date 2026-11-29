@@ -24,6 +24,7 @@ mod router;
 mod router_stats;
 mod scenario;
 mod takeovers;
+mod vote_gate;
 mod window;
 mod window_summary;
 mod write_stats;
