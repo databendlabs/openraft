@@ -97,8 +97,17 @@ where
     /// Shared context containing node IDs, session info, and notification channel.
     replication_context: ReplicationContext<C>,
 
-    /// State shared with the request stream generator, protected by a mutex.
-    stream_state: Arc<MutexOf<C, StreamState<C, LS>>>,
+    /// The log reader, which every request stream of this task reads the log through.
+    ///
+    /// It is the only state that the request streams share, with each other and with this task:
+    /// each session's stream owns the rest of its [`StreamState`]. A transport may poll a request
+    /// stream after its session has ended, so the streams of two sessions may run at the same time.
+    /// This task takes the lock to wait until no stream reads, see [`Self::wait_for_reads()`].
+    log_reader: Arc<MutexOf<C, LS::LogReader>>,
+
+    /// Resets the backoff of a stream session. Each session's request stream gets a clone, see
+    /// [`Self::reconcile_backoff()`].
+    backoff_reset_rx: WatchReceiverOf<C, ()>,
 
     /// A channel for receiving events from the RaftCore and snapshot transmitting task.
     event_watcher: EventWatcher<C>,
@@ -161,27 +170,16 @@ where
             progress.remote_matched.display()
         );
 
-        let backoff_state = BackoffState::new();
-        let backoff_consumer = backoff_state.consumer(backoff_reset_rx);
-
         let this = Self {
-            replication_context: replication_context.clone(),
-            stream_state: Arc::new(C::mutex(StreamState {
-                replication_context,
-                event_watcher: event_watcher.clone(),
-                log_reader,
-                payload: None,
-                inflight_id: None,
-                backoff_consumer,
-                #[cfg(test)]
-                after_leader_check: None,
-            })),
+            replication_context,
+            log_reader: Arc::new(C::mutex(log_reader)),
+            backoff_reset_rx,
             inflight_id: None,
             adopted: None,
             event_watcher,
             network: Some(network),
             replication_progress: progress,
-            backoff_state,
+            backoff_state: BackoffState::new(),
             next_action: None,
         };
 
@@ -200,11 +198,7 @@ where
     async fn next_append_request(
         mut stream_context: StreamContext<C, LS>,
     ) -> Option<(AppendEntriesRequest<C>, StreamContext<C, LS>)> {
-        let res = {
-            let lock = stream_context.stream_state.as_ref().lock();
-            let mut state = C::cancellable_by(lock, stream_context.session_rx.changed()).await?;
-            state.next_request(&mut stream_context.session_rx).await
-        };
+        let res = stream_context.stream_state.next_request(&mut stream_context.session_rx).await;
 
         let req = match res {
             Ok(Some(req)) => req,
@@ -230,14 +224,12 @@ where
     /// Once `RaftCore` has closed the stream, it purges the logs that this task could read when the
     /// task reports that it reads the log no more, or when the task has returned, see
     /// [`Notification::ReplicationStopped`]. A transport that polls the request stream on a task
-    /// of its own may still poll it after the loop has ended. Dropping the payload under the stream
-    /// state's lock waits for a read that the stream has started and leaves it nothing more to
-    /// read, as [`Self::confirm_clear()`] does.
+    /// of its own may still poll it after the loop has ended, so the task returns only once no
+    /// read runs, see [`Self::wait_for_reads()`].
     async fn main(mut self) -> Result<(), ReplicationClosed> {
         let res = self.replicate().await;
 
-        let mut stream_state = self.stream_state.lock().await;
-        stream_state.payload = None;
+        self.wait_for_reads().await;
 
         res
     }
@@ -263,7 +255,7 @@ where
             // to `network`, which is needed to construct the `Backoff` iterator.
             // If the network returns None, fall back to the policy configured in `Config::backoff`.
             let config = self.replication_context.config.clone();
-            self.reconcile_backoff(|| network.backoff().unwrap_or_else(|| config.build_backoff())).await;
+            self.reconcile_backoff(|| network.backoff().unwrap_or_else(|| config.build_backoff()));
 
             let payload = self.select_next_payload().await?;
 
@@ -271,15 +263,29 @@ where
         }
     }
 
-    async fn reconcile_backoff(&mut self, backoff_factory: impl FnOnce() -> Backoff) {
-        let mut stream_state = self.stream_state.lock().await;
-
+    /// Enable or clear the backoff of the next stream session, as [`BackoffState::reconcile()`]
+    /// decides.
+    ///
+    /// The next session's request stream clones `backoff_reset_rx` and with it which resets it has
+    /// seen, so the resets that a new backoff discards here do not reach that stream.
+    fn reconcile_backoff(&mut self, backoff_factory: impl FnOnce() -> Backoff) {
+        let reset_rx = &mut self.backoff_reset_rx;
         self.backoff_state.reconcile(|| {
             let backoff = backoff_factory();
             // Discard resets from before this backoff; later resets remain pending.
-            stream_state.backoff_consumer.reset_rx.borrow_and_update();
+            reset_rx.borrow_and_update();
             backoff
         });
+    }
+
+    /// Wait until no request stream of this task reads the log.
+    ///
+    /// Call it only once every session has ended. A stream reads the log only while it holds the
+    /// lock of `log_reader`, and a stream whose session has ended does not take it again, so once
+    /// this has taken the lock, no read runs or can start: RaftCore may purge any log, see
+    /// [`Self::confirm_clear()`] and [`Notification::ReplicationStopped`].
+    async fn wait_for_reads(&self) {
+        drop(self.log_reader.lock().await);
     }
 
     /// Check the two reasons this task must stop before opening another stream: the leader
@@ -373,17 +379,13 @@ where
     /// Confirm to [`RaftCore`], answering the clear request `inflight_id`, that this task no longer
     /// reads the log for the plan [`RaftCore`] dropped.
     ///
-    /// Only the request stream reads the log, and only while it holds the stream state. Taking the
-    /// state waits for a read that the stream has started, which a transport that polls the stream
-    /// on a task of its own may still run after the stream session ended. Dropping the payload then
-    /// leaves the stream nothing to read.
+    /// The task adopts a clear only between stream sessions, so the session that ran the dropped
+    /// plan has ended. Its request stream, which a transport that polls it on a task of its own may
+    /// still run, reads nothing more once [`Self::wait_for_reads()`] returns.
     ///
     /// [`RaftCore`]: crate::core::RaftCore
     async fn confirm_clear(&mut self, inflight_id: InflightId) {
-        {
-            let mut stream_state = self.stream_state.lock().await;
-            stream_state.payload = None;
-        }
+        self.wait_for_reads().await;
 
         tracing::debug!("ReplicationCore cleared its plan; confirm inflight_id: {}", inflight_id);
         self.replication_context.notify_cleared(inflight_id).await;
@@ -398,11 +400,18 @@ where
         network: &mut N::Network,
         payload: &Payload<C>,
     ) -> Result<Option<Payload<C>>, ReplicationClosed> {
-        {
-            let mut stream_state = self.stream_state.lock().await;
-            stream_state.payload = Some(payload.clone());
-            stream_state.inflight_id = self.inflight_id;
-        }
+        // The request stream of this session owns its state, so a stream of an earlier session
+        // that the transport still polls neither sees nor advances this session's payload.
+        let stream_state = StreamState {
+            replication_context: self.replication_context.clone(),
+            event_watcher: self.event_watcher.clone(),
+            log_reader: self.log_reader.clone(),
+            payload: Some(payload.clone()),
+            inflight_id: self.inflight_id,
+            backoff_consumer: self.backoff_state.consumer(self.backoff_reset_rx.clone()),
+            #[cfg(test)]
+            after_leader_check: None,
+        };
 
         let inflight_queue = InflightAppendQueue::new();
         let inflight_queue = StdMutex::new(inflight_queue);
@@ -413,7 +422,7 @@ where
         let (session_tx, session_rx) = C::watch_channel(());
         let stream_context = StreamContext {
             session_rx,
-            stream_state: self.stream_state.clone(),
+            stream_state,
             inflight_append_queue: inflight_queue.clone(),
             fatal_error: fatal_error.clone(),
         };
@@ -512,24 +521,18 @@ where
     ///
     /// RaftCore runs no purge, and no command queued behind one, while a task that it closed may
     /// still read the log, see [`RaftCore::lingering_replications`]. So the task reports that it
-    /// reads the log no more without waiting for `rest`: once it has taken the stream state, which
-    /// waits for a log read that the request stream has started, and dropped the payload, as
-    /// [`Self::confirm_clear()`] does. `rest` runs meanwhile, because the transport may poll the
-    /// request stream from within it.
+    /// reads the log no more without waiting for `rest`: once [`Self::wait_for_reads()`] has
+    /// returned, as [`Self::confirm_clear()`] does. `rest` runs meanwhile, because the transport
+    /// may poll the request stream from within it.
     ///
     /// [`RaftCore::lingering_replications`]: crate::core::RaftCore::lingering_replications
     async fn finish_closed_session<F>(&mut self, session_tx: WatchSenderOf<C, ()>, rest: F)
     where F: Future<Output = ()> {
         drop(session_tx);
 
-        let stream_state = &self.stream_state;
-        let replication_context = &self.replication_context;
-        let stop_reading = async move {
-            {
-                let mut stream_state = stream_state.lock().await;
-                stream_state.payload = None;
-            }
-            replication_context.notify_stopped().await;
+        let stop_reading = async {
+            self.wait_for_reads().await;
+            self.replication_context.notify_stopped().await;
         };
         futures_util::future::join(stop_reading, rest).await;
     }

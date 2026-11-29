@@ -9,6 +9,7 @@ use super::StreamState;
 use crate::Config;
 use crate::OptionalSend;
 use crate::RaftLogReader;
+use crate::async_runtime::Mutex;
 use crate::async_runtime::WatchSender;
 use crate::core::SharedReplicateBatch;
 use crate::engine::testing::UTConfig;
@@ -109,6 +110,11 @@ impl StreamState<UTConfig, PrefixStore> {
         let (_session_tx, mut session_rx) = UTConfig::<()>::watch_channel(());
         self.next_request(&mut session_rx).await
     }
+
+    /// The reads that the log has run, as `(start, end)`.
+    async fn reads(&self) -> Vec<(u64, u64)> {
+        self.log_reader.lock().await.reads.clone()
+    }
 }
 
 #[test]
@@ -154,11 +160,11 @@ fn probe_stops_after_storage_limited_prefix() {
                         io_accepted_rx: io_rx.clone(),
                         io_submitted_rx: io_rx,
                     },
-                    log_reader: PrefixStore {
+                    log_reader: Arc::new(UTConfig::<()>::mutex(PrefixStore {
                         empty_first,
                         reads: vec![],
                         during_read: None,
-                    },
+                    })),
                     payload: Some(Payload::Probe { log_id_range: range }),
                     inflight_id: Some(inflight_id),
                     backoff_consumer: BackoffState::new().consumer(backoff_reset_rx),
@@ -177,15 +183,15 @@ fn probe_stops_after_storage_limited_prefix() {
                     vec![EntryOf::<UTConfig>::new_blank(log_id(1, 1, 53))]
                 };
                 assert_eq!(expected_entries, request.entries);
-                assert_eq!(vec![(53, 61)], state.log_reader.reads);
+                assert_eq!(vec![(53, 61)], state.reads().await);
                 assert_eq!(None, state.payload.as_ref());
             }
 
             tracing::info!("--- the stream ends after one request");
             {
-                let reads = state.log_reader.reads.len();
+                let reads = state.reads().await.len();
                 assert!(state.next_request_in_session().await.unwrap().is_none());
-                assert_eq!(reads, state.log_reader.reads.len());
+                assert_eq!(reads, state.reads().await.len());
             }
         }
     });
@@ -240,11 +246,11 @@ fn stale_stream_does_not_mix_votes_and_later_commits() {
                         io_accepted_rx: io_rx.clone(),
                         io_submitted_rx: io_rx,
                     },
-                    log_reader: PrefixStore {
+                    log_reader: Arc::new(UTConfig::<()>::mutex(PrefixStore {
                         empty_first: false,
                         reads: vec![],
                         during_read: None,
-                    },
+                    })),
                     payload: Some(Payload::Probe { log_id_range: range }),
                     inflight_id: Some(inflight_id),
                     backoff_consumer: BackoffState::new().consumer(backoff_reset_rx),
@@ -356,11 +362,11 @@ fn new_stream(
             io_accepted_rx: io_rx.clone(),
             io_submitted_rx: io_rx,
         },
-        log_reader: PrefixStore {
+        log_reader: Arc::new(UTConfig::<()>::mutex(PrefixStore {
             empty_first: false,
             reads: vec![],
             during_read: None,
-        },
+        })),
         payload: Some(payload),
         inflight_id,
         backoff_consumer: BackoffState::new().consumer(backoff_reset_rx),
@@ -390,7 +396,7 @@ fn logs_since_ends_once_its_plan_is_cleared() {
             let request = state.next_request_in_session().await.unwrap().unwrap();
             assert_eq!(Some(log_id(1, 1, 5)), request.prev_log_id);
             assert_eq!(vec![EntryOf::<UTConfig>::new_blank(log_id(1, 1, 6))], request.entries);
-            state.log_reader.reads.len()
+            state.reads().await.len()
         };
 
         tracing::info!("--- RaftCore clears the plan while entries 7 to 20 are left: the stream ends");
@@ -399,7 +405,7 @@ fn logs_since_ends_once_its_plan_is_cleared() {
 
             let request = state.next_request_in_session().await.unwrap();
             assert!(request.is_none(), "expect no request, got {:?}", request);
-            assert_eq!(reads, state.log_reader.reads.len(), "no read after the plan is cleared");
+            assert_eq!(reads, state.reads().await.len(), "no read after the plan is cleared");
         }
 
         tracing::info!("--- a stream waiting for entries after 20 ends once RaftCore clears its plan");
@@ -416,7 +422,7 @@ fn logs_since_ends_once_its_plan_is_cleared() {
             let (request, ()) = futures_util::future::join(state.next_request_in_session(), clear_plan).await;
             let request = request.unwrap();
             assert!(request.is_none(), "expect no request, got {:?}", request);
-            assert!(state.log_reader.reads.is_empty());
+            assert!(state.reads().await.is_empty());
         }
     });
 }
@@ -434,7 +440,7 @@ fn logs_since_ends_once_its_plan_is_replaced() {
 
         let request = state.next_request_in_session().await.unwrap();
         assert!(request.is_none(), "expect no request, got {:?}", request);
-        assert!(state.log_reader.reads.is_empty());
+        assert!(state.reads().await.is_empty());
     });
 }
 
@@ -500,11 +506,11 @@ fn read_that_outlives_its_plan_is_not_sent() {
                             9
                         }),
                     };
-                    state.log_reader.during_read = Some(during_read);
+                    state.log_reader.lock().await.during_read = Some(during_read);
 
                     let request = state.next_request_in_session().await.unwrap();
                     assert!(request.is_none(), "expect no request, got {:?}", request);
-                    assert_eq!(1, state.log_reader.reads.len());
+                    assert_eq!(1, state.reads().await.len());
                 }
             }
         }
@@ -541,6 +547,6 @@ fn session_end_interrupts_backoff() {
             );
         }
 
-        assert_eq!(vec![(6, 21)], state.log_reader.reads);
+        assert_eq!(vec![(6, 21)], state.reads().await);
     });
 }

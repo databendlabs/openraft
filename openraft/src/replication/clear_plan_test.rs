@@ -748,7 +748,7 @@ fn response_eof_releases_idle_upload() {
     });
 }
 
-/// An upload retained after an open error must end while its replacement holds the state lock.
+/// An upload retained after an open error must end while its replacement holds the log reader.
 #[test]
 fn failed_open_releases_upload_while_replacement_reads() {
     C::run(async {

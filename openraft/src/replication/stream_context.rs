@@ -22,8 +22,8 @@ where
     /// Closed when this stream_append session ends, even if the transport keeps polling.
     pub(crate) session_rx: WatchReceiverOf<C, ()>,
 
-    /// Shared state for generating the next request.
-    pub(crate) stream_state: Arc<MutexOf<C, StreamState<C, LS>>>,
+    /// The state for generating the next request, which only this session's request stream uses.
+    pub(crate) stream_state: StreamState<C, LS>,
 
     /// Tracks in-flight requests for RTT measurement.
     pub(crate) inflight_append_queue: Arc<Mutex<InflightAppendQueue<C>>>,

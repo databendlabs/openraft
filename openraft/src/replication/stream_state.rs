@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use display_more::DisplayOptionExt;
@@ -7,6 +8,7 @@ use crate::LogIdOptionExt;
 use crate::RaftLogReader;
 use crate::RaftTypeConfig;
 use crate::StorageError;
+use crate::async_runtime::Mutex;
 use crate::async_runtime::Select4;
 use crate::async_runtime::watch::WatchReceiver;
 use crate::entry::RaftEntry;
@@ -25,13 +27,16 @@ use crate::storage::RaftLogStorage;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::LogIdOf;
+use crate::type_config::alias::MutexOf;
 use crate::type_config::alias::WatchReceiverOf;
 
-/// Mutable state for generating AppendEntries requests in a replication stream.
+/// The state of the request stream of one stream session, which generates its AppendEntries
+/// requests.
 ///
-/// This struct holds the log reader and tracks what log entries need to be sent next.
-/// It is protected by a mutex and shared between the stream generator and the
-/// replication task that updates `log_id_range` when new entries arrive.
+/// The replication task creates it when a session starts and moves it into the session's request
+/// stream. Nothing in it is shared with the task or with the stream of another session, except the
+/// log reader. A transport may poll a request stream after its session has ended, while the next
+/// session already runs, so a stream that outlives its session works only on its own state.
 pub(crate) struct StreamState<C, LS>
 where
     C: RaftTypeConfig,
@@ -41,14 +46,20 @@ where
 
     pub(crate) event_watcher: EventWatcher<C>,
 
-    /// The [`RaftLogStorage::LogReader`] interface.
-    pub(crate) log_reader: LS::LogReader,
+    /// The [`RaftLogStorage::LogReader`] interface, shared with the task and with the request
+    /// streams of its other sessions.
+    ///
+    /// A stream holds this lock for all of [`Self::next_request()`], and reads the log only then.
+    /// The task takes it to wait until no stream reads.
+    pub(crate) log_reader: Arc<MutexOf<C, LS::LogReader>>,
 
-    /// The range of log entries to replicate: `(prev_log_id, last_log_id]`.
+    /// What this session has left to send: for `LogsSince`, the entries after `prev`; for a
+    /// probe, the range `(prev_log_id, last_log_id]`.
     ///
     /// Set to `None` when all entries have been sent.
     pub(crate) payload: Option<Payload<C>>,
 
+    /// The inflight id of the plan this session runs, see [`Self::is_plan_current()`].
     pub(crate) inflight_id: Option<InflightId>,
 
     /// Handle that samples backoff delays and clears the current backoff on reset.
@@ -73,6 +84,13 @@ where
         &mut self,
         session_rx: &mut WatchReceiverOf<C, ()>,
     ) -> Result<Option<AppendEntriesRequest<C>>, ReplicationClosed> {
+        // The task takes this lock to wait until no stream reads, and a stream whose session has
+        // ended does not take it again.
+        let log_reader = self.log_reader.clone();
+        let Some(mut log_reader) = C::cancellable_by(log_reader.lock(), session_rx.changed()).await else {
+            return Ok(None);
+        };
+
         // An empty range still sends one RPC and is then cleared by `update_sent()`.
         let Some(Some(log_id_range)) = C::cancellable_by(self.get_log_id_range(), session_rx.changed()).await else {
             return Ok(None);
@@ -82,7 +100,7 @@ where
 
         // A storage read must finish before the task releases its logs: by confirming a clear, or
         // by reporting that its closed stream reads the log no more.
-        let res = self.read_log_entries(log_id_range).await;
+        let res = self.read_log_entries(&mut log_reader, log_id_range).await;
         let (entries, sending_range) = match res {
             Ok(Some(x)) => x,
             Ok(None) => return Ok(None),
@@ -269,6 +287,7 @@ where
     /// current once the read returns.
     async fn read_log_entries(
         &mut self,
+        log_reader: &mut LS::LogReader,
         log_id_range: LogIdRange<C>,
     ) -> Result<Option<(Vec<EntryOf<C>>, LogIdRange<C>)>, StorageError<C>> {
         tracing::debug!("read_log_entries: log_id_range: {}", log_id_range);
@@ -298,7 +317,7 @@ where
             let end = std::cmp::min(end, start + max_entries);
 
             // limited_get_log_entries will return logs smaller than the range [start, end).
-            let logs = self.log_reader.limited_get_log_entries(start, end).await.sto_read_logs()?;
+            let logs = log_reader.limited_get_log_entries(start, end).await.sto_read_logs()?;
 
             // RaftCore keeps the entries of a plan it dropped until this task confirms the clear,
             // and the entries a closed stream may read until the task reports that it reads the
