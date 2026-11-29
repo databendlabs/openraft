@@ -73,6 +73,7 @@ use crate::type_config::alias::JoinHandleOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::MutexOf;
 use crate::type_config::alias::WatchReceiverOf;
+use crate::type_config::alias::WatchSenderOf;
 use crate::type_config::async_runtime::mpsc::MpscSender;
 
 /// The error rank that a stream session adds when the target accepted none of the entries it sent.
@@ -226,7 +227,8 @@ where
 
     /// Run the replication loop until it ends, then stop reading the log.
     ///
-    /// `RaftCore` purges the logs that this task could read once the task has returned, see
+    /// Once `RaftCore` has closed the stream, it purges the logs that this task could read when the
+    /// task reports that it reads the log no more, or when the task has returned, see
     /// [`Notification::ReplicationStopped`]. A transport that polls the request stream on a task
     /// of its own may still poll it after the loop has ended. Dropping the payload under the stream
     /// state's lock waits for a read that the stream has started and leaves it nothing more to
@@ -408,7 +410,7 @@ where
         let fatal_error = Arc::new(C::mutex(None));
 
         // Dropping the only sender stops this session's request stream on every exit path.
-        let (_session_tx, session_rx) = C::watch_channel(());
+        let (session_tx, session_rx) = C::watch_channel(());
         let stream_context = StreamContext {
             session_rx,
             stream_state: self.stream_state.clone(),
@@ -421,14 +423,18 @@ where
         let rpc_timeout = Duration::from_millis(self.replication_context.config.heartbeat_interval);
         let option = RPCOption::new(rpc_timeout);
 
-        // Once RaftCore closes the stream, it runs no purge, and no command queued behind one,
-        // until this task has returned; see `RaftCore::lingering_replications`. So the close
-        // cancels a transport that is still opening the stream, as it cancels the wait for a
-        // response below.
+        // Once RaftCore closes the stream, the transport finishes the session while this task
+        // reports nothing more, see `Self::finish_closed_session()`.
         let mut cancel_rx = self.replication_context.cancel_rx.clone();
-        let opening = network.stream_append(req_strm, option);
-        let Some(resp_strm_res) = C::cancellable_by(opening, cancel_rx.changed()).await else {
-            tracing::info!("ReplicationCore: canceled while opening a stream");
+        let mut opening = network.stream_append(req_strm, option);
+        let Some(resp_strm_res) = C::cancellable_by(&mut opening, cancel_rx.changed()).await else {
+            tracing::info!("ReplicationCore: closed while opening a stream");
+            let rest = async move {
+                if let Ok(resp_strm) = opening.await {
+                    Self::drain(resp_strm).await;
+                }
+            };
+            self.finish_closed_session(session_tx, rest).await;
             return Err(ReplicationClosed::new("canceled"));
         };
         // A custom streaming transport may poll the request stream while establishing
@@ -439,7 +445,7 @@ where
             return Err(err);
         }
 
-        let resp_strm = match resp_strm_res {
+        let mut resp_strm = match resp_strm_res {
             Ok(resp_strm) => resp_strm,
             Err(rpc_err) => {
                 self.backoff_state.on_error(rpc_err.backoff_rank());
@@ -449,7 +455,14 @@ where
             }
         };
 
-        let (acked, continue_res) = self.handle_response_stream(resp_strm, inflight_queue.clone()).await;
+        let res = self.handle_response_stream(&mut resp_strm, inflight_queue.clone()).await;
+        let (acked, continue_res) = match res {
+            Ok(stopped) => stopped,
+            Err(closed) => {
+                self.finish_closed_session(session_tx, Self::drain(resp_strm)).await;
+                return Err(closed);
+            }
+        };
         if let Some(err) = Self::take_stream_fatal_error(&fatal_error).await {
             return Err(err);
         }
@@ -486,13 +499,61 @@ where
         fatal_error.take()
     }
 
+    /// Let the transport finish a session after RaftCore has closed the stream, and report nothing
+    /// more of it.
+    ///
+    /// `rest` polls what the transport has not finished: the future that opens the stream and then
+    /// the response stream, or the response stream alone. Dropping `session_tx` ends the request
+    /// stream, so the transport sends no new request, and `rest` runs until the transport has
+    /// answered or failed the requests in flight. Dropping them instead would make a transport
+    /// over HTTP/2 reset their streams, and a server closes the connection with `GOAWAY` once too
+    /// many reset streams wait for it, failing every request on it; see the cancellation rules of
+    /// [`NetStreamAppend::stream_append()`].
+    ///
+    /// RaftCore runs no purge, and no command queued behind one, while a task that it closed may
+    /// still read the log, see [`RaftCore::lingering_replications`]. So the task reports that it
+    /// reads the log no more without waiting for `rest`: once it has taken the stream state, which
+    /// waits for a log read that the request stream has started, and dropped the payload, as
+    /// [`Self::confirm_clear()`] does. `rest` runs meanwhile, because the transport may poll the
+    /// request stream from within it.
+    ///
+    /// [`RaftCore::lingering_replications`]: crate::core::RaftCore::lingering_replications
+    async fn finish_closed_session<F>(&mut self, session_tx: WatchSenderOf<C, ()>, rest: F)
+    where F: Future<Output = ()> {
+        drop(session_tx);
+
+        let stream_state = &self.stream_state;
+        let replication_context = &self.replication_context;
+        let stop_reading = async move {
+            {
+                let mut stream_state = stream_state.lock().await;
+                stream_state.payload = None;
+            }
+            replication_context.notify_stopped().await;
+        };
+        futures_util::future::join(stop_reading, rest).await;
+    }
+
+    /// Poll the responses of a session that RaftCore has closed until they end or fail, and
+    /// report none of them.
+    async fn drain(mut resp_strm: BoxStream<'_, Result<AppendResult<C>, RPCError<C>>>) {
+        while let Some(rpc_res) = resp_strm.next().await {
+            tracing::debug!("ReplicationCore: closed, ignore the response: {:?}", rpc_res);
+            if rpc_res.is_err() {
+                break;
+            }
+        }
+    }
+
     /// Consume the response stream, returning its greatest acknowledgement and stop reason.
+    ///
+    /// Returns `Err` once RaftCore closes the stream, and leaves the rest of `resp_strm` to the
+    /// caller.
     async fn handle_response_stream<'s>(
         &mut self,
-        resp_strm: BoxStream<'s, Result<AppendResult<C>, RPCError<C>>>,
+        resp_strm: &mut BoxStream<'s, Result<AppendResult<C>, RPCError<C>>>,
         inflight_queue: Arc<StdMutex<InflightAppendQueue<C>>>,
-    ) -> (Option<Option<LogIdOf<C>>>, Result<(), &'static str>) {
-        let mut resp_strm = std::pin::pin!(resp_strm);
+    ) -> Result<(Option<Option<LogIdOf<C>>>, Result<(), &'static str>), ReplicationClosed> {
         let mut cancel_rx = self.replication_context.cancel_rx.clone();
         let mut acked: Option<Option<LogIdOf<C>>> = None;
 
@@ -501,12 +562,12 @@ where
             let cancel = cancel_rx.changed();
             let rpc_res = C::cancellable_by(next_resp, cancel).await;
             let Some(rpc_res) = rpc_res else {
-                tracing::info!("ReplicationCore: canceled while waiting response");
-                return (acked, Err("canceled"));
+                tracing::info!("ReplicationCore: closed while waiting for a response");
+                return Err(ReplicationClosed::new("canceled"));
             };
 
             let Some(rpc_res) = rpc_res else {
-                return (acked, Ok(()));
+                return Ok((acked, Ok(())));
             };
 
             tracing::debug!("AppendEntries RPC response: {:?}", rpc_res);
@@ -516,7 +577,7 @@ where
                 Ok(stream_append_res) => stream_append_res,
                 Err(rpc_err) => {
                     self.send_progress_error(rpc_err, "stream-replication").await;
-                    return (acked, Err("RPCError"));
+                    return Ok((acked, Err("RPCError")));
                 }
             };
 
@@ -567,7 +628,7 @@ where
                         }
                     }
 
-                    return (acked, Err("AppendError"));
+                    return Ok((acked, Err("AppendError")));
                 }
             }
         }

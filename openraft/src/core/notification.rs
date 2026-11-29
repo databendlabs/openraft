@@ -114,11 +114,13 @@ where C: RaftTypeConfig
         target: C::NodeId,
     },
 
-    /// The replication task of the stream `stream_id` to `target`, which `RaftCore` closed, has
-    /// stopped, so it reads the log no more.
+    /// The replication task of the stream `stream_id` to `target`, which `RaftCore` closed, reads
+    /// the log no more.
     ///
-    /// Until then the task may still be reading, and no log is purged, see
-    /// [`RaftCore::lingering_replications`].
+    /// The task sends it once its request stream can read nothing more, without waiting for the
+    /// transport to finish the requests in flight. The task's join sends it again once the task
+    /// has returned, so it may arrive twice for a stream. Until it arrives, the task may still be
+    /// reading, and no log is purged, see [`RaftCore::lingering_replications`].
     ///
     /// [`RaftCore::lingering_replications`]: crate::core::RaftCore::lingering_replications
     ReplicationStopped { stream_id: StreamId, target: C::NodeId },

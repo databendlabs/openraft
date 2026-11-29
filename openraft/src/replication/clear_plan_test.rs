@@ -1,8 +1,8 @@
 //! A replication task confirms a clear only once it reads nothing more for the plan RaftCore
 //! dropped. RaftCore purges the logs the plan held back only after the confirmation. Likewise, a
-//! task whose stream RaftCore closed returns only once it reads nothing more, and RaftCore purges
-//! no log until it has returned. So a closed task does not wait for a transport that is still
-//! opening its stream.
+//! task whose stream RaftCore closed reports that it reads the log no more only once it reads
+//! nothing more, and RaftCore purges no log until then, or until the task has returned. The task
+//! reports it without waiting for the transport, which it lets finish the requests in flight.
 
 use std::fmt::Debug;
 use std::future::Future;
@@ -59,7 +59,6 @@ use crate::type_config::alias::JoinHandleOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::MpscReceiverOf;
 use crate::type_config::alias::MpscSenderOf;
-use crate::type_config::alias::OneshotSenderOf;
 use crate::type_config::alias::SnapshotOf;
 use crate::type_config::alias::VoteOf;
 use crate::type_config::alias::WatchReceiverOf;
@@ -147,7 +146,8 @@ enum Session {
 
 struct CapturedSession {
     upload: BoxStream<'static, AppendEntriesRequest<C>>,
-    close_response: OneshotSenderOf<C, ()>,
+    /// The responses the session yields. Dropping it ends the response stream.
+    responses: MpscSenderOf<C, Result<AppendResult<C>, RPCError<C>>>,
 }
 
 /// A transport that polls the request stream on a task of its own, as a gRPC client does, and
@@ -196,17 +196,20 @@ impl RaftNetworkV2<C> for PullingNetwork {
         } = &self.session
         {
             let fail_open = *fail_first_open && opened == 1;
-            let (close_response, closed) = C::oneshot();
+            let (responses, response_rx) = C::mpsc(4);
             let session = CapturedSession {
                 upload: Box::pin(input),
-                close_response,
+                responses,
             };
             return Box::pin(async move {
                 if sessions.send(session).await.is_err() || fail_open {
                     return Err(RPCError::Unreachable(Unreachable::from_string("stream open failed")));
                 }
 
-                let response = futures_util::stream::once(closed).filter_map(|_| futures_util::future::ready(None));
+                let response = futures_util::stream::unfold(response_rx, |mut response_rx| async move {
+                    let response = response_rx.recv().await?;
+                    Some((response, response_rx))
+                });
                 let response: BoxStream<'s, _> = Box::pin(response);
                 Ok(response)
             });
@@ -405,6 +408,21 @@ async fn expect_failed(notifications: &mut MpscReceiverOf<C, Notification<C>>, i
     );
 }
 
+/// Wait for the next notification, which must be the report that the closed stream to node 2
+/// reads the log no more.
+async fn expect_stopped(notifications: &mut MpscReceiverOf<C, Notification<C>>) {
+    let notification = C::timeout(TEST_TIMEOUT, notifications.recv()).await.unwrap().unwrap();
+    let stopped = match &notification {
+        Notification::ReplicationStopped { stream_id, target } => *stream_id == StreamId::new(1) && *target == 2,
+        _ => false,
+    };
+    assert!(
+        stopped,
+        "expect the report that the stream reads the log no more, got: {}",
+        notification
+    );
+}
+
 /// A read for a plan that RaftCore clears may still be running when the clear arrives. The
 /// replication task confirms the clear only once the read has returned and the stream session has
 /// ended, and it sends nothing the read returned.
@@ -548,9 +566,10 @@ fn unfinished_commit_probe_is_resumed() {
     });
 }
 
-/// When RaftCore closes the stream, a read that the transport started on a task of its own may
-/// still be running. The replication task returns only once that read has returned, and the stream
-/// reads nothing more, because RaftCore purges the logs the task might read once it has returned.
+/// When RaftCore closes the stream after a session has ended, a read that the transport started on
+/// a task of its own may still be running. The replication task returns only once that read has
+/// returned, and the stream reads nothing more, because RaftCore purges the logs the task might
+/// read once it has returned.
 #[test]
 fn closed_task_returns_once_a_running_read_returns() {
     C::run(async {
@@ -587,10 +606,11 @@ fn closed_task_returns_once_a_running_read_returns() {
 }
 
 /// RaftCore may close the stream while the transport is still opening it. The replication task
-/// returns without waiting for the transport, because RaftCore runs no purge, and no command queued
-/// behind it, until the task has returned.
+/// reports at once that it reads the log no more, because RaftCore runs no purge, and no command
+/// queued behind it, until then. It keeps polling the transport, which would reset the stream of a
+/// dropped open.
 #[test]
-fn closed_task_does_not_wait_for_a_stream_being_opened() {
+fn closed_task_releases_the_log_while_a_stream_is_being_opened() {
     C::run(async {
         let (mut h, _channels) = spawn_replication(true, false, Session::Hang);
         let plan = InflightId::new(1);
@@ -601,15 +621,88 @@ fn closed_task_does_not_wait_for_a_stream_being_opened() {
             C::timeout(TEST_TIMEOUT, h.opened.wait_until_ge(&1)).await.unwrap().unwrap();
         }
 
-        tracing::info!("--- RaftCore closes the stream: the task returns, and has read nothing");
+        tracing::info!("--- RaftCore closes the stream: the task releases the log, but keeps opening the stream");
         {
             drop(h.replicate_tx);
             drop(h.cancel_tx);
 
+            expect_stopped(&mut h.notifications).await;
+            assert_eq!(0, *h.reads.borrow_watched());
+
+            let res = C::timeout(Duration::from_millis(100), &mut h.join).await;
+            assert!(
+                res.is_err(),
+                "expect the task to wait for the transport, got: {:?}",
+                res
+            );
+        }
+    });
+}
+
+/// When RaftCore closes the stream, the replication task ends the request stream but reads the
+/// responses until the transport ends them, because a dropped request in flight resets its stream.
+/// It reports that it reads the log no more once the read that the transport started has returned,
+/// without waiting for the responses, and it reports none of them.
+#[test]
+fn closed_task_lets_the_transport_finish_its_requests() {
+    C::run(async {
+        let (sessions, mut captures) = C::mpsc(2);
+        let (mut h, _channels) = spawn_replication(true, false, Session::Capture {
+            sessions,
+            fail_first_open: false,
+        });
+
+        tracing::info!("--- a plan sends the entry at index 6, then the transport starts the read of the next one");
+        let (responses, pulling) = {
+            let plan = InflightId::new(1);
+            h.replicate_tx.send(Some(Replicate::new_logs_since(Some(log_id(1, 1, 5)), plan))).unwrap();
+            let CapturedSession { mut upload, responses } =
+                C::timeout(TEST_TIMEOUT, captures.recv()).await.unwrap().unwrap();
+
+            let request = C::timeout(TEST_TIMEOUT, upload.next()).await.unwrap().unwrap();
+            assert_eq!(vec![EntryOf::<C>::new_blank(log_id(1, 1, 6))], request.entries);
+
+            h.open_reads.send(false).unwrap();
+            let pulling = C::spawn(async move { upload.next().await.is_none() });
+            C::timeout(TEST_TIMEOUT, h.reads.wait_until_ge(&2)).await.unwrap().unwrap();
+            (responses, pulling)
+        };
+
+        tracing::info!("--- RaftCore closes the stream: the task reports nothing while the read runs");
+        {
+            drop(h.replicate_tx);
+            drop(h.cancel_tx);
+
+            let res = C::timeout(Duration::from_millis(100), h.notifications.recv()).await;
+            assert!(res.is_err(), "expect no report before the read returns");
+        }
+
+        tracing::info!("--- the read returns: the request stream ends, and the task releases the log");
+        {
+            h.open_reads.send(true).unwrap();
+            let ended = C::timeout(TEST_TIMEOUT, pulling).await.unwrap().unwrap();
+            assert!(
+                ended,
+                "expect the request stream to end instead of sending the entry read"
+            );
+
+            expect_stopped(&mut h.notifications).await;
+        }
+
+        tracing::info!("--- the task waits for the response to index 6, then returns and reports nothing more");
+        {
+            let res = C::timeout(Duration::from_millis(100), &mut h.join).await;
+            assert!(res.is_err(), "expect the task to wait for the response stream to end");
+
+            responses.send(Ok(Ok(Some(log_id(1, 1, 6))))).await.expect("the task keeps the response stream");
+            drop(responses);
+
             let res = C::timeout(TEST_TIMEOUT, h.join).await.unwrap();
             let closed = res.expect("the task returned without panicking");
             assert!(closed.is_err(), "expect the task to return because it was closed");
-            assert_eq!(0, *h.reads.borrow_watched());
+
+            let notification = C::timeout(TEST_TIMEOUT, h.notifications.recv()).await.unwrap();
+            assert!(notification.is_none(), "expect no report after the close");
         }
     });
 }
@@ -632,7 +725,7 @@ fn response_eof_releases_idle_upload() {
             let pending = session.upload.next().now_or_never();
             assert!(pending.is_none(), "the upload should wait for more logs");
 
-            drop(session.close_response);
+            drop(session.responses);
             let request = C::timeout(TEST_TIMEOUT, session.upload.next()).await.expect("EOF must release the upload");
             assert!(request.is_none(), "the upload should end at EOF");
         }

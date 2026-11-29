@@ -72,10 +72,11 @@ A cut node keeps running, but no Raft request crosses the cut and none gets a re
 blackholed network: its router holds each request to a peer without sending it, and its server
 holds each request from a peer without passing it on. The connections stay open, as they would
 through a real blackhole, since tonic sends no HTTP/2 keepalive pings by default. The admin calls
-are not cut. openraft keeps a held heartbeat or vote until the heal. A held request whose sender
-still waits at the heal goes on, as data that TCP sends again after a blackhole. While it is cut,
-node 1 campaigns again in each group it follows at every election timeout, so its held votes grow
-by one per peer and group each round, and all go out at the heal.
+are not cut. openraft keeps a held heartbeat, vote or AppendEntries request until the heal, also
+after the leader that sent it steps down. A held request whose sender still waits at the heal goes
+on, as data that TCP sends again after a blackhole. While it is cut, node 1 campaigns again in
+each group it follows at every election timeout, so its held votes grow by one per peer and group
+each round, and all go out at the heal.
 
 The driver and the nodes stamp the fault, the takeovers, the resume and the rejoins with
 `CLOCK_MONOTONIC`, which all processes on one host share.
@@ -138,7 +139,7 @@ and percentiles cover the samples of all nodes:
 | `appends/s`, `rpcs/s` | AppendEntries requests that the routers sent, and the gRPC calls that carried them. They are equal unless `--batch-heartbeats` sends several requests in one call. |
 | `votes/s` | Vote and PreVote requests |
 | `hb_rtt_p50_us`, `hb_rtt_p99_us`, `hb_rtt_max_us` | the round trip of each AppendEntries request without entries that got a reply, timed in the sending router from the arrival of the request |
-| `hb_failed` | those that got no reply: the transport failed them, or replication dropped them when its stream closed |
+| `hb_failed` | those that got no reply, because the transport failed them |
 | `ack_age_p50_ms`, `ack_age_p99_ms`, `ack_age_max_ms` | `now - heartbeat[follower]` on each leader, sampled every 100 ms. `degraded` leaves node 1 out. |
 | `quorum_age_max_ms` | the largest `now - last_quorum_acked` that the same samples saw. A leader refuses writes once this reaches `leader_lease`, 300 ms by default. |
 | `elections` | how far the highest term of each group grew, summed over the groups; 0 while every group keeps its leader |
