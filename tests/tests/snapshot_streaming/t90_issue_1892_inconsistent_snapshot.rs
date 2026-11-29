@@ -89,30 +89,32 @@ async fn startup_rejects_inverted_log_store() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A state machine applied at a log id greater than the log tail but at a smaller index, the
-/// state a crash between installing a snapshot and purging the log used to leave behind, is
-/// rejected at startup.
+/// A state machine whose applied log ID disagrees with the purge boundary at the same index
+/// contradicts committed history and is rejected at startup.
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
-async fn startup_rejects_inverted_applied_state() -> anyhow::Result<()> {
+async fn startup_rejects_conflicting_purge_boundary() -> anyhow::Result<()> {
     let (config, mut router) = single_node_cluster().await?;
     let _snapshot = higher_term_snapshot(&mut router).await?;
 
-    let Node { log_store, .. } = router.stop_node(NODE).await?;
-    let Node {
-        state_machine: helper_sm,
-        ..
-    } = router.stop_node(HELPER).await?;
+    tracing::info!("--- pair a log store purged through (0,0,0) with a state machine applied at (3,0,0)");
+    {
+        let Node { mut log_store, .. } = router.stop_node(NODE).await?;
+        log_store.purge(log_id(0, NODE, 0)).await?;
+        let Node {
+            state_machine: helper_sm,
+            ..
+        } = router.stop_node(HELPER).await?;
 
-    tracing::info!("--- pair the term-1 log store with the state machine applied at (3,0,0)");
-    let res = MemRaft::new(NODE, config, router.clone(), log_store, helper_sm).await;
+        let res = MemRaft::new(NODE, config, router.clone(), log_store, helper_sm).await;
 
-    let err = res.unwrap_err();
-    assert!(
-        err.to_string().contains("inverted log order"),
-        "startup must reject a state machine ahead of the log tail at a smaller index, got: {}",
-        err
-    );
+        let err = res.unwrap_err();
+        assert!(
+            err.to_string().contains("inverted log order"),
+            "startup must reject a state machine that disagrees with the purge boundary, got: {}",
+            err
+        );
+    }
     Ok(())
 }
 
