@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,15 +23,15 @@ use crate::storage::RaftStateMachine;
 use crate::storage::log_reader_ext::RaftLogReaderExt;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::CommittedLeaderIdOf;
-use crate::type_config::alias::LeaderIdOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::MembershipStateOf;
+use crate::type_config::alias::SmSnapshotOf;
 use crate::type_config::alias::StoredMembershipOf;
-use crate::type_config::alias::TermOf;
 use crate::type_config::alias::VoteOf;
 use crate::utime::Leased;
 use crate::vote::RaftLeaderId;
 use crate::vote::RaftVote;
+use crate::vote::raft_vote::RaftVoteExt;
 
 /// StorageHelper provides additional methods to access a [`RaftLogStorage`] and
 /// [`RaftStateMachine`] implementation.
@@ -60,8 +61,8 @@ where
     ///
     /// The new helper has no node ID. Membership inspection, such as [`Self::get_membership`] and
     /// [`Self::last_membership_in_log`], works without one. [`Self::get_initial_state`] needs it
-    /// when the log store has no saved vote, so set it with [`Self::with_id`] before recovering
-    /// the initial state.
+    /// to build a default vote, so set it with [`Self::with_id`] before recovering the initial
+    /// state.
     pub fn new(sto: &'a mut LS, sm: &'a mut SM) -> Self {
         Self {
             log_store: sto,
@@ -74,9 +75,7 @@ where
 
     /// Set the ID of this node.
     ///
-    /// [`Self::get_initial_state`] needs the ID when the log store has no saved vote, such as on
-    /// the first start of a node, because it then builds a default vote for this node. Without
-    /// the ID, that call panics. When a vote is saved, the ID only labels diagnostic output.
+    /// [`Self::get_initial_state`] uses the ID to build a default vote on first start.
     #[since(version = "0.10.0")]
     pub fn with_id(mut self, id: C::NodeId) -> Self {
         self.id_str = id.to_string();
@@ -99,18 +98,17 @@ where
     ///     .await?;
     /// ```
     ///
+    /// # Errors
+    ///
+    /// Returns a storage error if the saved vote does not cover the snapshot, applied state,
+    /// or committed logs to replay.
+    ///
     /// # Panics
     ///
-    /// Panics if the log store has no saved vote and no node ID was set with [`Self::with_id`],
-    /// because the default vote is built from this node's ID.
+    /// Panics if a default vote is needed and no node ID was set with [`Self::with_id`].
+    #[since(version = "0.10.3", change = "rejects a saved vote behind state to recover")]
     pub async fn get_initial_state(&mut self) -> Result<RaftState<C>, StorageError<C>> {
-        let mut log_reader = self.log_store.get_log_reader().await;
-        let vote = log_reader.read_vote().await.sto_read_vote()?;
-        // When absent, create a default value for this node.
-        let vote = vote.unwrap_or_else(|| {
-            let leader_id = LeaderIdOf::<C>::new(TermOf::<C>::default(), self.id.clone().unwrap());
-            VoteOf::<C>::from_leader_id(leader_id, false)
-        });
+        let saved_vote = self.log_store.get_log_reader().await.read_vote().await.sto_read_vote()?;
 
         let mut committed = self.log_store.read_committed().await.sto_read_logs()?;
 
@@ -122,7 +120,7 @@ where
 
         tracing::info!(
             "get_initial_state: vote: {}, last_purged_log_id: {}, last_applied: {}, committed: {}, last_log_id: {}",
-            vote,
+            saved_vote.display(),
             last_purged_log_id.display(),
             last_applied.display(),
             committed.display(),
@@ -140,14 +138,18 @@ where
             return Err(StorageError::read_logs(err));
         }
 
-        // `committed < last_applied` is possible: after a snapshot is installed, the new
-        // `committed` may not be saved yet.
-        if committed < last_applied {
-            committed = last_applied.clone();
-        }
+        let snapshot = self.state_machine.get_current_snapshot().await.sto_read_snapshot(None)?;
+        let snapshot_last_log_id = snapshot.as_ref().and_then(|s| s.meta.last_log_id.as_ref());
+
+        // The installing leader's vote flushes before snapshot installation, and the vote for
+        // appended logs flushes before they can be applied. Check both sources of applied state
+        // (and the replay endpoint) before changing either store.
+        let required_log_id = last_applied.as_ref().max(snapshot_last_log_id).max(committed.as_ref());
+        Self::validate_saved_vote(saved_vote.as_ref(), required_log_id)?;
+        let vote = saved_vote.unwrap_or_else(|| VoteOf::<C>::new_with_default_term(self.id.clone().unwrap()));
 
         // For transient state machines: install persistent snapshot to restore state efficiently.
-        self.restore_from_snapshot().await?;
+        self.restore_from_snapshot(snapshot, last_applied.as_ref()).await?;
         let (mut last_applied, _) = self.state_machine.applied_state().await.sto_read_sm()?;
 
         // The state machine must have applied every purged log: this node keeps no other copy of
@@ -161,6 +163,31 @@ where
                 start,
             ));
             return Err(StorageError::read_log_at_index(start, err));
+        }
+
+        // Reject a contradictory replay boundary before making any changes to the log.
+        if last_applied < committed && committed.next_index() <= last_applied.next_index() {
+            let err = C::err_from_string(format!(
+                "inverted log order: committed({}) is greater than last_applied({}) but not at a greater index; the store is corrupted",
+                committed.display(),
+                last_applied.display(),
+            ));
+            return Err(StorageError::read_logs(err));
+        }
+
+        // Reconcile the log store `(last_purged_log_id, last_log_id]` with `last_applied` before
+        // re-applying committed logs or discovering membership, similarly to installing a snapshot.
+        //
+        // Because log storage and state machine storage are separate, and `truncate_after` /
+        // `purge` need not be durable, a crash can leave the log store shorter than `last_applied`
+        // or still holding a conflicting uncommitted tail. Remove incompatible logs to form
+        // a consistent view without relying on the optional `committed` pointer.
+        self.reconcile_log_with_applied(&last_applied, &mut last_purged_log_id, &mut last_log_id).await?;
+
+        // `committed < last_applied` is possible: `save_committed` is optional and may lag behind
+        // an applied snapshot or be unimplemented.
+        if committed < last_applied {
+            committed = last_applied.clone();
         }
 
         // Re-apply log entries to recover SM to latest state.
@@ -181,43 +208,6 @@ where
         }
 
         let mem_state = self.get_membership().await?;
-
-        // Clean up dirty state: snapshot is installed, but logs are not cleaned.
-        //
-        // The same hole appears after a crash. Applying a log does not require this node to
-        // persist it first. It only requires the log to be committed, that is, persisted on a
-        // quorum, and that quorum need not include this node; see `docs::data::log_pointers`. So
-        // the state machine may apply a log and persist it in `apply()` before the local log store
-        // flushes it. A crash then loses the log from the log store but not from the state machine.
-        // After the restart, `last_log_id < last_applied`, and no snapshot covers `last_applied`.
-        //
-        // Either way, purge the logs up to `last_applied`, so that the log store resumes right
-        // after `last_applied` and the node can start. In the second case the purge goes past the
-        // last snapshot, so the snapshot is rebuilt below.
-        if last_log_id < last_applied {
-            // A genuine hole means `last_applied` is strictly ahead by index. An equal index means
-            // the state machine and log store contain different entries in the same slot; a smaller
-            // applied index leaves a conflicting log tail that purging cannot remove.
-            if last_log_id.next_index() >= last_applied.next_index() {
-                let err = C::err_from_string(format!(
-                    "inverted log order: last_applied({}) in the state machine is greater than last_log_id({}) in the log store but not at a greater index; the store is corrupted",
-                    last_applied.display(),
-                    last_log_id.display(),
-                ));
-                return Err(StorageError::read_logs(err));
-            }
-
-            tracing::info!(
-                "Clean the hole between last_log_id({}) and last_applied({}) by purging logs to {}",
-                last_log_id.display(),
-                last_applied.display(),
-                last_applied.display(),
-            );
-
-            self.log_store.purge(last_applied.clone().unwrap()).await.sto_write_logs()?;
-            last_log_id = last_applied.clone();
-            last_purged_log_id = last_applied.clone();
-        }
 
         tracing::info!(
             "load key log ids from ({},{}]",
@@ -253,11 +243,6 @@ where
         let now = C::now();
 
         Ok(RaftState {
-            // The initial value for `vote` is the minimal possible value.
-            // See: [Conditions for initialization][precondition]
-            //
-            // [precondition]: crate::docs::cluster_control::cluster_formation#preconditions-for-initialization
-            //
             // Storage does not keep the lease of the vote: `Engine::startup()` renews it when the
             // vote is committed.
             vote: Leased::new(now, Duration::default(), vote),
@@ -275,19 +260,46 @@ where
         })
     }
 
-    /// Restore state machine by installing snapshot if available and newer than last_applied.
-    ///
-    /// For transient state machines, this installs the last persistent snapshot to efficiently
-    /// restore the state machine to a recent position.
-    async fn restore_from_snapshot(&mut self) -> Result<(), StorageError<C>> {
-        let (last_applied, _) = self.state_machine.applied_state().await.sto_read_sm()?;
-        let snapshot = self.state_machine.get_current_snapshot().await.sto_read_snapshot(None)?;
+    /// The saved vote must cover the latest log ID that startup will recover.
+    fn validate_saved_vote(
+        saved_vote: Option<&VoteOf<C>>,
+        required_log_id: Option<&LogIdOf<C>>,
+    ) -> Result<(), StorageError<C>> {
+        let Some(log_id) = required_log_id else {
+            return Ok(());
+        };
 
+        let covers_log =
+            saved_vote.is_some_and(
+                |vote| match vote.leader_id().to_committed().cmp(log_id.committed_leader_id()) {
+                    Ordering::Less => false,
+                    Ordering::Equal => vote.is_committed(),
+                    Ordering::Greater => true,
+                },
+            );
+        if covers_log {
+            return Ok(());
+        }
+
+        let err = C::err_from_string(format!(
+            "saved vote({}) does not cover recovery log ID({})",
+            saved_vote.display(),
+            log_id,
+        ));
+        Err(StorageError::read_vote(err))
+    }
+
+    /// Restore a transient state machine if the persistent snapshot is newer than `last_applied`.
+    async fn restore_from_snapshot(
+        &mut self,
+        snapshot: Option<SmSnapshotOf<C, SM>>,
+        last_applied: Option<&LogIdOf<C>>,
+    ) -> Result<(), StorageError<C>> {
         let Some(snap) = snapshot else {
             return Ok(());
         };
 
-        if snap.meta.last_log_id > last_applied {
+        if snap.meta.last_log_id.as_ref() > last_applied {
             tracing::info!(
                 "Installing snapshot to restore transient state machine: snapshot_last_log_id: {}, last_applied: {}",
                 snap.meta.last_log_id.display(),
@@ -306,6 +318,102 @@ where
         }
 
         Ok(())
+    }
+
+    /// Reconcile the log store `(last_purged_log_id, last_log_id]` with the state machine's
+    /// `last_applied` position, removing logs that cannot form a consistent view with it.
+    ///
+    /// Mirrors snapshot installation at startup:
+    /// - If `last_purged_log_id == last_applied`, the log starts right after `last_applied` and is
+    ///   kept.
+    /// - If `last_purged_log_id != last_applied` at an index `>= last_applied.index()`, the purged
+    ///   history contradicts `last_applied`: fail fast with an inverted-log error.
+    /// - If `last_log_id < last_applied` and is strictly shorter by index, purge through
+    ///   `last_applied` to close the hole (e.g. a crash after snapshot install or state-machine
+    ///   apply before the log flushed or purged).
+    /// - If `last_applied.index()` falls inside `(last_purged_log_id, last_log_id]`:
+    ///   - If the entry at `last_applied.index()` matches `last_applied`, the log is compatible:
+    ///     keep it.
+    ///   - If the entry is missing or differs from `last_applied`, truncate after
+    ///     `last_purged_log_id` and purge through `last_applied`.
+    async fn reconcile_log_with_applied(
+        &mut self,
+        last_applied: &Option<LogIdOf<C>>,
+        last_purged_log_id: &mut Option<LogIdOf<C>>,
+        last_log_id: &mut Option<LogIdOf<C>>,
+    ) -> Result<(), StorageError<C>> {
+        let Some(applied) = last_applied else {
+            return Ok(());
+        };
+
+        if last_purged_log_id.next_index() >= last_applied.next_index() {
+            // `applied.index()` is at or before `last_purged_log_id`.
+            // `last_applied >= last_purged_log_id` was checked by the caller; a different purge
+            // point at or past `applied.index()` contradicts committed purged history.
+            return if last_purged_log_id.as_ref() == Some(applied) {
+                Ok(())
+            } else {
+                let err = C::err_from_string(format!(
+                    "inverted log order: last_applied({}) conflicts with last_purged_log_id({}); the store is corrupted",
+                    applied,
+                    last_purged_log_id.display(),
+                ));
+                Err(StorageError::read_logs(err))
+            };
+        }
+
+        if last_log_id.next_index() < last_applied.next_index() {
+            // `applied.index()` is past `last_log_id`.
+            if *last_log_id < *last_applied {
+                // Log is shorter than `last_applied`: purge through `last_applied` to close the
+                // hole.
+                tracing::info!(
+                    "Clean the hole between last_log_id({}) and last_applied({}) by purging logs to {}",
+                    last_log_id.display(),
+                    applied,
+                    applied,
+                );
+                self.log_store.purge(applied.clone()).await.sto_write_logs()?;
+                *last_log_id = Some(applied.clone());
+                *last_purged_log_id = Some(applied.clone());
+            }
+            // Otherwise `last_log_id >= last_applied` at a smaller index; nothing at
+            // `applied.index()` in the log to inspect.
+            Ok(())
+        } else {
+            // `applied.index()` lies inside `(last_purged_log_id, last_log_id]`. Check whether
+            // the log store agrees with `last_applied` at that index.
+            let local_at_applied = {
+                let mut log_reader = self.log_store.get_log_reader().await;
+                log_reader.try_get_log_entry(applied.index()).await?.map(|e| e.log_id())
+            };
+
+            if local_at_applied.as_ref() == Some(applied) {
+                Ok(())
+            } else {
+                // A newer leader can install a snapshot ending in an older term than the
+                // uncommitted entries it replaces. Only an exact match establishes compatibility.
+                tracing::warn!(
+                    "Recovering incompatible log tail at startup: last_purged_log_id: {}, \
+                     last_log_id: {}, entry_at_applied: {}, last_applied: {}; truncating after {} and purging through {}",
+                    last_purged_log_id.display(),
+                    last_log_id.display(),
+                    local_at_applied.display(),
+                    applied,
+                    last_purged_log_id.display(),
+                    applied,
+                );
+
+                // Truncate before purging so conflicting entries above `applied.index()`
+                // (including stale uncommitted memberships) are removed before
+                // `get_membership()` runs.
+                self.log_store.truncate_after(last_purged_log_id.clone()).await.sto_write_logs()?;
+                self.log_store.purge(applied.clone()).await.sto_write_logs()?;
+                *last_purged_log_id = Some(applied.clone());
+                *last_log_id = Some(applied.clone());
+                Ok(())
+            }
+        }
     }
 
     /// Read log entries from [`RaftLogReader`] in chunks and apply them to the state machine.
