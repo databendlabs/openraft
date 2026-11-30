@@ -528,15 +528,20 @@ where
     ///
     /// ### Recovering committed state on startup
     /// `new()` returns as soon as the node task is spawned, but the state machine may still lag the
-    /// state it had before a restart — see [`RaftLogStorage::save_committed`]. An
-    /// application that serves reads immediately (especially when `committed` is not persisted) may
-    /// then observe a reverted state. To prevent that, await
-    /// [`wait_for_recovery`](Self::wait_for_recovery) before serving reads:
+    /// state it had before a restart; see [`RaftLogStorage::save_committed`]. An ordinary
+    /// linearizable read does not observe this lag: it waits for its own apply barrier, through
+    /// [`ensure_linearizable`](Self::ensure_linearizable) or, on a follower, a [`Linearizer`] that
+    /// the leader issued for that read. An application that reads the local state machine without
+    /// such a barrier (especially when `committed` is not persisted) may observe a reverted state.
+    /// Before serving such reads, await [`wait_for_recovery`](Self::wait_for_recovery) once. It
+    /// recovers through a cluster commit that covers the durable log tail, so a follower can still
+    /// lack an entry that it applied but had not flushed before the restart; see the limitation in
+    /// that method.
     ///
     /// ```ignore
     /// let raft = Raft::new(id, config, network, log_store, sm).await?;
     /// raft.wait_for_recovery(Some(Duration::from_secs(5))).await?;
-    /// // The state machine has recovered at least its pre-restart committed state.
+    /// // The state machine has applied a cluster commit that covers its durable log tail.
     /// ```
     #[since(
         version = "0.10.2",
