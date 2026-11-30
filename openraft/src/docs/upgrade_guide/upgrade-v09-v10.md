@@ -884,7 +884,7 @@ These items still compile, with a deprecation warning:
 | `StorageIOError`, `StorageError::into_io()` | `StorageError` |
 | `LogFlushed`, `IOFlushed::log_io_completed()` | `IOFlushed`, `io_completed()` |
 | `LogId::leader_id()` | `committed_leader_id()` |
-| `Vote::commit()` | `to_committed()` |
+| `Vote::commit()` | `vote.committed = true`, which commits the same vote in place |
 | `Membership::learner_ids()` | `non_write_voter_ids()` |
 | `RaftState::committed()`, `RaftMetrics::committed`, `RaftDataMetrics::committed` | `local_committed`, or `cluster_committed` |
 | `RaftMetrics::millis_since_quorum_ack`, `RaftDataMetrics::millis_since_quorum_ack` | `last_quorum_acked` |

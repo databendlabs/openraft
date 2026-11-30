@@ -32,7 +32,17 @@ where LID: RaftLeaderId
     }
 }
 
-// Commit votes have a total order relation with all other votes
+// Votes compare by leader ID first, and `committed` decides only when leader IDs do not:
+// - Leader IDs that compare as less or greater decide the order; `committed` is ignored.
+// - Equal leader IDs: a committed vote is greater than an uncommitted one.
+// - Incomparable leader IDs, such as standard leader IDs of two nodes in one term: a committed vote
+//   is greater than an uncommitted one, and two votes with the same `committed` flag are
+//   incomparable.
+//
+// In a correct cluster, at most one of two incomparable leader IDs wins an election, so their
+// votes are never both committed. That is a protocol invariant, not a property of this
+// comparison: `RefVote::new` accepts any leader ID and flag, and two committed votes with
+// incomparable leader IDs compare as `None`.
 impl<'a, LID> PartialOrd for RefVote<'a, LID>
 where LID: RaftLeaderId
 {
@@ -41,8 +51,11 @@ where LID: RaftLeaderId
         match PartialOrd::partial_cmp(&self.leader_id, &other.leader_id) {
             Some(Ordering::Equal) => PartialOrd::partial_cmp(&self.committed, &other.committed),
             None => {
-                // If two leader_id are not comparable, they won't both be granted(committed).
-                // Therefore use `committed` to determine greatness to minimize election conflict.
+                // A committed vote is greater, to minimize election conflict: a node that voted
+                // for a candidate accepts the leader elected with an incomparable leader ID, and
+                // a node that has accepted that leader rejects the candidate.
+                // Matching flags stay incomparable, including two committed votes, which a
+                // correct election never produces.
                 match (self.committed, other.committed) {
                     (false, false) => None,
                     (true, false) => Some(Ordering::Greater),

@@ -7,9 +7,21 @@ use crate::vote::Vote;
 use crate::vote::leader_id::raft_leader_id::RaftLeaderIdExt;
 use crate::vote::ref_vote::RefVote;
 
-/// Represents a committed Vote that has been accepted by a quorum.
+/// A committed vote: a leader ID with an implicit `committed = true`.
 ///
-/// The inner `Vote`'s attribute `committed` is always set to `true`
+/// It stores only the leader ID. [`RaftVote::is_committed()`] always returns `true`, and
+/// [`into_vote()`](Self::into_vote) and [`into_internal_vote()`](Self::into_internal_vote) build a
+/// vote with `committed` set.
+///
+/// Neither [`new()`](Self::new) nor [`RaftVoteExt::to_committed()`] checks that a quorum granted
+/// the leader ID; the caller establishes it. A `CommittedVote` normally holds the vote of an
+/// elected leader, which [`Candidate::into_leader()`] commits, or a committed vote that a leader
+/// sent to this node. [`Engine::initialize()`] is the exception: it commits a default-term vote
+/// for this node without an election, and uses it to append the membership log at index 0.
+///
+/// [`RaftVoteExt::to_committed()`]: crate::vote::raft_vote::RaftVoteExt::to_committed
+/// [`Candidate::into_leader()`]: crate::proposer::Candidate::into_leader
+/// [`Engine::initialize()`]: crate::engine::Engine::initialize
 #[derive(Debug, Clone)]
 #[derive(PartialEq, Eq)]
 #[derive(PartialOrd)]
@@ -32,12 +44,29 @@ where
     }
 }
 
-/// The `CommittedVote` is totally ordered.
+/// Committed votes are ordered by their leader IDs.
 ///
-/// Because:
-/// - any two quorums have common elements,
-/// - and the `CommittedVote` is accepted by a quorum,
-/// - and a `Vote` is granted if it is greater than the old one.
+/// `cmp()` panics if the two leader IDs are incomparable, so the protocol must keep the committed
+/// votes it compares comparable. [`Candidate::new()`] picks the election rule from
+/// [`RaftLeaderId::TOTALLY_ORDERED`], and each rule keeps the votes of elected leaders comparable
+/// in its own way, as [election quorum](crate::docs::protocol::election_quorum) explains:
+///
+/// - Totally ordered leader IDs, such as advanced leader IDs, need no quorum overlap. A candidate
+///   wins with a read quorum alone, and two read quorums may share no voter: with read quorums
+///   `{1,2}` and `{3,4}`, nodes 1 and 4 can both win one term. Their advanced leader IDs still
+///   compare by `(term, node_id)`.
+/// - Standard leader IDs of one term and different nodes are incomparable. A candidate wins only
+///   with a vote set that is both a read quorum and a write quorum. Every read quorum intersects
+///   every write quorum, so any two winning vote sets share a voter. A voter grants only a vote
+///   that is at least the vote it holds, so it grants one standard leader ID per term, and at most
+///   one candidate wins a term.
+///
+/// The vote that [`Engine::initialize()`] commits has no quorum behind it, so neither rule covers
+/// it. It has the default term, and every elected leader has a greater term, so it compares less
+/// than the vote of every elected leader.
+///
+/// [`Candidate::new()`]: crate::proposer::Candidate::new
+/// [`Engine::initialize()`]: crate::engine::Engine::initialize
 #[allow(clippy::derive_ord_xor_partial_ord)]
 impl<LID> Ord for CommittedVote<LID>
 where LID: RaftLeaderId
