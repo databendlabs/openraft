@@ -10,6 +10,15 @@ Run `make verify-full` for isolated feature checks, full Clippy coverage, docume
 
 Before pushing a change to replication or the network path, also run `make verify-timing`. It runs the integration tests with a 30 ms network send delay and the deterministic simulations as CI does; they catch message-ordering bugs that `make verify` misses.
 
+## Use less disk space for local builds
+
+To use less disk space for a fresh local build, run
+`CARGO_PROFILE_DEV_DEBUG=line-tables-only make verify`. This keeps file and line
+numbers for backtraces but drops debug information for inspecting local
+variables. Omit the override when debugging interactively.
+
+This setting applies only to debug builds. Keep the release profile unchanged for benchmark comparisons.
+
 ## Code style
 
 Beyond `rustfmt`, OpenRaft follows the conventions in [`CLAUDE.md`](CLAUDE.md). The essentials are:
