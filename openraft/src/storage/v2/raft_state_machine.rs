@@ -81,8 +81,10 @@ where C: RaftTypeConfig
     /// - Deal with the business logic log.
     /// - Store membership config if `RaftEntry::get_membership()` returns `Some`.
     /// - Call [`ApplyResponder::send`](crate::storage::ApplyResponder::send) with the response
-    ///   after applying the entry. If this is not called,
-    ///   [`Raft::client_write`](crate::Raft::client_write) will never return.
+    ///   after applying the entry. Without it, [`Raft::client_write`](crate::Raft::client_write)
+    ///   waits as long as the responder is kept, and returns an error once the responder is
+    ///   dropped, without telling whether the entry was applied. See
+    ///   [`ApplyResponder`](crate::storage::ApplyResponder#missing-response).
     ///
     /// With relaxed reads
     /// ([`LinearizerOption::with_relaxed`](crate::raft::linearizable_read::LinearizerOption::with_relaxed)),
