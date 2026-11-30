@@ -139,10 +139,11 @@ pub(crate) trait RaftVoteExt: RaftVote {
         }
     }
 
-    /// Returns the leader ID as `CommittedLeaderId` if this vote is committed.
+    /// Returns the committed form of the leader ID if this vote is committed.
     ///
-    /// Returns `Some(CommittedLeaderId)` if the vote is committed and has a leader ID.
-    /// Returns `None` if the vote is not committed or has no leader ID.
+    /// Every vote has a leader ID, so the result depends only on the commitment flag:
+    /// a committed vote returns `Some(self.leader_id().to_committed())`,
+    /// and an uncommitted vote returns `None`.
     fn try_to_committed_leader_id(&self) -> Option<LeaderCommitted<Self::LeaderId>> {
         if self.is_committed() {
             Some(self.leader_id().to_committed())

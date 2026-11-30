@@ -6,9 +6,19 @@ use crate::vote::Vote;
 use crate::vote::leader_id::raft_leader_id::RaftLeaderIdExt;
 use crate::vote::ref_vote::RefVote;
 
-/// Represents a non-committed Vote that has **NOT** been granted by a quorum.
+/// A vote for a leader ID whose `committed` flag is always `false`.
 ///
-/// The inner `Vote`'s attribute `committed` is always set to `false`
+/// It stores only the leader ID. [`is_committed`](RaftVote::is_committed) returns `false`, and
+/// [`into_vote`](Self::into_vote) and [`into_internal_vote`](Self::into_internal_vote) build a
+/// vote with `committed = false`.
+///
+/// This type does not prove that no quorum granted the leader ID.
+/// [`to_non_committed`](crate::vote::raft_vote::RaftVoteExt::to_non_committed) builds it from
+/// any vote, committed or not, and callers use it to clear the commitment on purpose:
+/// - On startup, a former leader demotes its committed vote to this form in memory, without saving
+///   it, so that it restarts as a follower.
+/// - The Vote and Pre-Vote response handlers adopt a greater vote from a reply in this form, so
+///   that a committed vote in a reply cannot make this node a leader.
 #[derive(Debug, Clone)]
 #[derive(PartialEq, Eq)]
 #[derive(PartialOrd)]

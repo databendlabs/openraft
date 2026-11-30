@@ -83,7 +83,10 @@ where LID: RaftLeaderId
     }
 
     /// Mark this vote as committed (deprecated).
-    #[deprecated(note = "use `to_committed()` instead", since = "0.10.0")]
+    ///
+    /// Assign the public field instead: `vote.committed = true` marks the same
+    /// vote as committed and keeps its leader ID.
+    #[deprecated(note = "assign the public field instead: `vote.committed = true`", since = "0.10.0")]
     pub fn commit(&mut self) {
         self.committed = true
     }
