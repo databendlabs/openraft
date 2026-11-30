@@ -361,8 +361,8 @@ where
 
         let last_log_id = pre_candidate.last_log_id().cloned();
 
-        // Grant the Pre-Vote to itself. A single-voter cluster reaches a quorum at once and proceeds
-        // directly to a real election, without an unnecessary network round-trip.
+        // Grant the Pre-Vote to itself. A single-voter cluster reaches a quorum at once and
+        // proceeds directly to a real election, without an unnecessary network round-trip.
         let id = self.config.id.clone();
         let quorum_granted = self.pre_candidate.as_mut().unwrap().grant_by(&id);
         if quorum_granted {
@@ -582,8 +582,10 @@ where
         // 1. A node was a leader but its state reverted to a previous version
         // 2. The node restarts and begins election
         // 3. It receives a vote response containing its own previous leader vote
-        // 4. Without this protection, it would update to that committed vote and become leader again
-        // 5. However, it lacks the necessary logs, causing committed entries to be lost or inconsistent
+        // 4. Without this protection, it would update to that committed vote and become leader
+        //    again
+        // 5. However, it lacks the necessary logs, causing committed entries to be lost or
+        //    inconsistent
         //
         // By using the non-committed version, we prevent this reverted node from becoming leader
         // while still allowing proper vote updates for legitimate cases.
@@ -951,7 +953,8 @@ where
         // Generate Apply command
 
         if log_progress.submitted().map(|x| x.as_ref_vote()) == log_progress.accepted().map(|x| x.as_ref_vote()) {
-            // Only apply committed entries when submitted and accepted logs are from the same leader.
+            // Only apply committed entries when submitted and accepted logs are from the same
+            // leader.
             //
             // This ensures submitted logs won't be overridden by pending commands in the queue.
             //

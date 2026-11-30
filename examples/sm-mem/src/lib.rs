@@ -177,8 +177,8 @@ where
     async fn build_snapshot(&mut self) -> Result<SnapshotOf<C, Cursor<Vec<u8>>>, io::Error> {
         let mut inner = self.0.lock().await;
 
-        // The sessions go into the snapshot with the data: a node that installs it must still recognize a
-        // resent write.
+        // The sessions go into the snapshot with the data: a node that installs it must still
+        // recognize a resent write.
         let data =
             serde_json::to_vec(&inner.state_machine).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 

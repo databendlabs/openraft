@@ -19,20 +19,10 @@ pub(crate) mod io_state;
 mod log_state_reader;
 mod membership_state;
 
+use display_more::DisplayOptionExt;
 pub(crate) use io_state::IOState;
 #[allow(unused)]
 pub(crate) use io_state::io_id::IOId;
-
-#[cfg(test)]
-mod tests {
-    mod forward_to_leader_test;
-    mod is_initialized_test;
-    mod log_state_reader_test;
-    mod update_committed_test;
-    mod validate_test;
-}
-
-use display_more::DisplayOptionExt;
 pub(crate) use log_state_reader::LogStateReader;
 pub use membership_state::MembershipState;
 
@@ -554,4 +544,13 @@ where C: RaftTypeConfig
         self.last_inflight_id += 1;
         InflightId::new(self.last_inflight_id)
     }
+}
+
+#[cfg(test)]
+mod tests {
+    mod forward_to_leader_test;
+    mod is_initialized_test;
+    mod log_state_reader_test;
+    mod update_committed_test;
+    mod validate_test;
 }

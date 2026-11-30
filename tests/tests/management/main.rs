@@ -1,5 +1,3 @@
-#![cfg_attr(feature = "bt", feature(error_generic_member_access))]
-
 use tests::fixtures;
 
 // The number indicate the preferred running order for these case.

@@ -40,7 +40,8 @@ impl FailoverSummary {
         takeovers: &[pb::Takeovers],
         moved: usize,
     ) -> Self {
-        // A group may change its leader twice: the first takeover elects, the first commit is ready.
+        // A group may change its leader twice: the first takeover elects, the first commit is
+        // ready.
         let mut first_elected = BTreeMap::<u64, &pb::Takeover>::new();
         let mut first_ready = BTreeMap::<u64, u64>::new();
         for takeover in takeovers.iter().flat_map(|takeovers| &takeovers.takeovers) {

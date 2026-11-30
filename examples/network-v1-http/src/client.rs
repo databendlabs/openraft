@@ -42,7 +42,8 @@ impl<SD> Default for NetworkFactory<SD> {
 impl<C, SD> RaftNetworkFactory<C> for NetworkFactory<SD>
 where
     C: RaftTypeConfig<Node = NodeInfo>,
-    // RaftNetwork requires the snapshot to be a file-like object that can be seeked, read from, and written to.
+    // RaftNetwork requires the snapshot to be a file-like object that can be seeked, read from, and
+    // written to.
     SD: AsyncRead + AsyncWrite + AsyncSeek + Unpin + OptionalSend + 'static,
 {
     type Network = Adapter<C, Network<C>, SD>;
@@ -88,7 +89,8 @@ where C: RaftTypeConfig
 
         let resp = self.client.post(url.clone()).json(&req).timeout(option.soft_ttl()).send().await.map_err(|e| {
             if e.is_connect() {
-                // `Unreachable` informs the caller to backoff for a short while to avoid error log flush.
+                // `Unreachable` informs the caller to backoff for a short while to avoid error log
+                // flush.
                 RPCError::Unreachable(Unreachable::new(&e))
             } else {
                 RPCError::Network(NetworkError::new(&e))

@@ -92,8 +92,8 @@ async fn test_cluster_inner() -> Result<(), Box<dyn std::error::Error + Send + S
         TypeConfig::sleep(Duration::from_millis(500)).await;
     }
 
-    // --- 2. Add node 2 and 3 to the cluster as `Learner`, to let them start to receive log replication
-    // from the        leader.
+    // --- 2. Add node 2 and 3 to the cluster as `Learner`, to let them start to receive log
+    // replication from the        leader.
 
     println!("=== add-learner 2");
     leader

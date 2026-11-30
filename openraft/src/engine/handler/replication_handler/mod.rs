@@ -206,8 +206,8 @@ where
         target: C::NodeId,
         sending_time: SendStamp<InstantOf<C>>,
     ) {
-        // clock_progress and progress has the same structure but clock_progress does not store stream_id.
-        // Thus we need to check stream_id in progress to ensure the stream is correct.
+        // clock_progress and progress has the same structure but clock_progress does not store
+        // stream_id. Thus we need to check stream_id in progress to ensure the stream is correct.
 
         tracing::debug!("{}: target: {}, t: {}", func_name!(), &target, sending_time);
 

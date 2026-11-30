@@ -103,8 +103,8 @@ where
         let max_keep = self.config.max_in_snapshot_log_to_keep;
         let batch_size = self.config.purge_batch_size;
 
-        // The logs at `[purge_start, purge_end)` may be purged: those before are purged already, and
-        // the last `max_keep` logs in the snapshot are kept.
+        // The logs at `[purge_start, purge_end)` may be purged: those before are purged already,
+        // and the last `max_keep` logs in the snapshot are kept.
         let purge_start = st.last_purged_log_id().next_index();
         let purge_end = self.state.snapshot_meta.last_log_id.next_index().saturating_sub(max_keep);
         let eligible = purge_end.saturating_sub(purge_start);

@@ -113,6 +113,8 @@ async fn handle(server: Arc<Server>, req: Request<Incoming>) -> Result<Response<
     Ok(response)
 }
 
+// Either branch is returned directly as a response; boxing only the error adds an allocation.
+#[allow(clippy::result_large_err)]
 async fn handle_json_rpc(raft: &Raft, path: &str, body: Bytes) -> Result<Response<Full<Bytes>>, Response<Full<Bytes>>> {
     match path {
         "/append" => {

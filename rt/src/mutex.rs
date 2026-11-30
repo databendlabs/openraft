@@ -43,7 +43,6 @@ where T: OptionalSend + 'static
     /// The lock is exclusive in the same way as with [`lock()`](Self::lock), and the order of
     /// waiting callers again depends on the implementation. The default implementation acquires
     /// the lock through `lock()`.
-    #[must_use]
     fn lock_owned(self: Arc<Self>) -> impl Future<Output = OwnedGuard<Self, T>> + OptionalSend
     where Self: Sized {
         async move {

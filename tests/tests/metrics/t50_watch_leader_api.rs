@@ -216,8 +216,9 @@ async fn on_cluster_leader_change_api() -> Result<()> {
         let got = changes.get();
         // Expected:
         // 1. Initial: old=None, new=(term=1, node_id=0, committed=true)
-        // 2. New leader: old=(term=1, node_id=0, committed=true), new=(term=2, node_id=2, committed=false)
-        //    Note: committed=false because callback fires at leader change moment, before vote is committed
+        // 2. New leader: old=(term=1, node_id=0, committed=true), new=(term=2, node_id=2,
+        //    committed=false) Note: committed=false because callback fires at leader change moment,
+        //    before vote is committed
         let want = vec![(None, (1, 0, true)), (Some((1, 0, true)), (2, 2, false))];
         assert_eq!(got, want);
     }
@@ -241,7 +242,8 @@ async fn on_cluster_leader_change_api() -> Result<()> {
     tracing::info!("--- verify no new events after handle closed");
     {
         let got = changes.get();
-        // Should still be only 2 events - callback not invoked after close even though leader changed
+        // Should still be only 2 events - callback not invoked after close even though leader
+        // changed
         let want = vec![(None, (1, 0, true)), (Some((1, 0, true)), (2, 2, false))];
         assert_eq!(got, want);
     }

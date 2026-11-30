@@ -49,8 +49,8 @@ async fn client_write_ff_with_progress_responder() -> Result<()> {
     // First write returns None (no previous value)
     assert_eq!(None, response.response().0.as_deref());
 
-    // Test another write - pattern follows t10: write("foo", 11) with no responder, then write("foo",
-    // 12)
+    // Test another write - pattern follows t10: write("foo", 11) with no responder, then
+    // write("foo", 12)
     n0.client_write_ff(ClientRequest::make_request("foo", 11), None).await?;
     log_index += 1;
 

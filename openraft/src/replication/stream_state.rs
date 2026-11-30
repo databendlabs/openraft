@@ -453,7 +453,8 @@ where
 fn non_reversed_log_id_range<C>(prev: Option<LogIdOf<C>>, last: Option<LogIdOf<C>>) -> LogIdRange<C>
 where C: RaftTypeConfig {
     // `prev` is delivered through ReplicationCore's replication command channel, while `last` is
-    // observed through the io_submitted watch channel. The watch channel may not have caught up yet.
+    // observed through the io_submitted watch channel. The watch channel may not have caught up
+    // yet.
     let last = std::cmp::max(last, prev.clone());
     LogIdRange::new(prev, last)
 }

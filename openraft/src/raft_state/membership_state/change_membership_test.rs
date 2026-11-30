@@ -138,7 +138,8 @@ fn test_next_membership_returns_target_or_joint() -> anyhow::Result<()> {
     #[allow(clippy::redundant_closure)]
     let new_mem = |voter_ids, ns| Membership::<u64, ()>::new_with_defaults(voter_ids, ns);
 
-    // The result of `ReplaceAllVoters(voter_ids)` when `m` is the committed and effective membership.
+    // The result of `ReplaceAllVoters(voter_ids)` when `m` is the committed and effective
+    // membership.
     let next_step = |m: &Membership<u64, ()>, voter_ids, retain: bool| {
         let state = MembershipStateOf::<UTConfig>::new(effmem(3, 4, m.clone()), effmem(3, 4, m.clone()));
         state.next_membership::<_, anyerror::AnyError>(ChangeMembers::ReplaceAllVoters(voter_ids), retain)

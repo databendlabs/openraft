@@ -736,7 +736,7 @@ impl<Rt: AsyncRuntime> Suite<Rt> {
         let mut rx = rx.peekable();
         {
             let receive = rx.recv();
-            let mut receive = Box::pin(receive);
+            let mut receive = std::pin::pin!(receive);
             let polled = futures_util::poll!(receive.as_mut());
             assert_eq!(polled, Poll::Pending);
         }
@@ -782,7 +782,7 @@ impl<Rt: AsyncRuntime> Suite<Rt> {
         let mut rx = rx.peekable();
         {
             let peek = rx.peek();
-            let mut peek = Box::pin(peek);
+            let mut peek = std::pin::pin!(peek);
             let polled = futures_util::poll!(peek.as_mut());
             assert_eq!(polled, Poll::Pending);
         }
@@ -1630,7 +1630,7 @@ impl<Rt: AsyncRuntime> Suite<Rt> {
             static KEY: u32;
         }
         let fut = KEY.scope(1, async {});
-        let mut pinned = Box::pin(fut);
+        let mut pinned = std::pin::pin!(fut);
         assert_eq!(pinned.as_mut().take_value(), Some(1));
         assert_eq!(pinned.as_mut().take_value(), None);
     }

@@ -381,14 +381,14 @@ where C: RaftTypeConfig
                 // but the conflict of a request sent before the reset may arrive after the leader
                 // has sent a new probe, and it no longer reverts `matching`. For example:
                 //
-                // 1. With `matching = 5`, a heartbeat is sent and delayed. `matching` then advances to 8, the logs
-                //    up to 5 are purged, and the follower loses its log.
-                // 2. A commit update sent with `prev_log_id = 8` gets a conflict at 8. It resets `matching` to
-                //    `None`, lowers `searching_end` to 8, and drops the plan in flight. The leader later sends the
-                //    probe `(5, 13]`, above the purged logs.
-                // 3. The heartbeat gets a conflict at 5, which is not below `matching`. It lowers `searching_end`
-                //    to 5 and keeps the probe, whose `prev_log_id` is 5. Its own response, a conflict at 5, ends it
-                //    later.
+                // 1. With `matching = 5`, a heartbeat is sent and delayed. `matching` then advances
+                //    to 8, the logs up to 5 are purged, and the follower loses its log.
+                // 2. A commit update sent with `prev_log_id = 8` gets a conflict at 8. It resets
+                //    `matching` to `None`, lowers `searching_end` to 8, and drops the plan in
+                //    flight. The leader later sends the probe `(5, 13]`, above the purged logs.
+                // 3. The heartbeat gets a conflict at 5, which is not below `matching`. It lowers
+                //    `searching_end` to 5 and keeps the probe, whose `prev_log_id` is 5. Its own
+                //    response, a conflict at 5, ends it later.
                 //
                 // A conflict never raises `matching`, so the check below still holds after it.
                 validit::less_equal!(self.matching(), log_id_range.prev.as_ref());

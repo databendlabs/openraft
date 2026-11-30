@@ -627,8 +627,8 @@ where
             when
         );
 
-        // no inflight id means there is no payload is sent, and no one is waiting the response, no need to
-        // report.
+        // no inflight id means there is no payload is sent, and no one is waiting the response, no
+        // need to report.
         if self.inflight_id.is_none() {
             return;
         }

@@ -562,7 +562,7 @@ async fn next_read_error_follows_apply_success_async() -> anyhow::Result<()> {
         let sent = cmd_tx.send(cmd).await;
         assert!(sent.is_ok(), "the worker is running");
         wait_event(&events, "read [2,2]").await;
-        let mut response = Box::pin(resp_rx.recv());
+        let mut response = std::pin::pin!(resp_rx.recv());
         let polled = futures_util::poll!(response.as_mut());
         let pending = polled.is_pending();
         assert!(pending, "the later read error cannot overtake the held apply");

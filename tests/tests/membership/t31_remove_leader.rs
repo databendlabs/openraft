@@ -78,8 +78,8 @@ async fn remove_leader() -> Result<()> {
         tracing::debug!("--- expect log_index:{}", log_index);
 
         for id in [2, 3] {
-            // There may be a log conflict when running with `single-term-leader` feature flag enabled.
-            // Thus wait a little bit longer for this check
+            // There may be a log conflict when running with `single-term-leader` feature flag
+            // enabled. Thus wait a little bit longer for this check
             router
                 .wait_with_timeout(&id, Duration::from_millis(10_000))
                 .applied_index_at_least(

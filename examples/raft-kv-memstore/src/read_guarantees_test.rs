@@ -409,7 +409,8 @@ fn follower_read_after_a_leader_change_is_authorized_by_the_new_leader() {
         tracing::info!("Cut inbound Raft traffic to node 3, elect node 2, and write key=new through it");
         let newer = {
             block_node3.store(true, Ordering::Relaxed);
-            // Let leader 1's quorum-acknowledgement lease expire, so that it grants node 2 its vote.
+            // Let leader 1's quorum-acknowledgement lease expire, so that it grants node 2 its
+            // vote.
             tokio::time::sleep(Duration::from_millis(250)).await;
             node2.raft.trigger().elect(false).await.unwrap();
             // Node 2 admits writes once node 1 has acknowledged it, as committing its no-op shows.

@@ -66,7 +66,8 @@ async fn check_partial_success_clock_progress(quota: u64) -> Result<()> {
     {
         router.set_append_entries_quota(Some(quota));
 
-        // Fail the first eligible request so no earlier response in its stream can supply a timestamp.
+        // Fail the first eligible request so no earlier response in its stream can supply a
+        // timestamp.
         let discard_first_batch = AtomicBool::new(true);
         router
             .set_rpc_pre_hook(RpcKind::AppendEntries, move |call| {

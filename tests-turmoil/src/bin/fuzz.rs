@@ -1841,11 +1841,11 @@ fn run_single_iteration(
         // Crash a random voter and schedule its bounce after a downtime
         // window. Two flavors:
         //
-        // - Short outage (majority case): window straddles `election_timeout_max`, mixing "no re-election"
-        //   with "leader churn / quorum loss" on restart.
-        // - Long outage (rare, `long_outage_chance`): 5k-15k ticks, so the crashed node falls behind by
-        //   more than `replication_lag_threshold` and must receive a snapshot install instead of log
-        //   shipping when it rejoins.
+        // - Short outage (majority case): window straddles `election_timeout_max`, mixing "no
+        //   re-election" with "leader churn / quorum loss" on restart.
+        // - Long outage (rare, `long_outage_chance`): 5k-15k ticks, so the crashed node falls
+        //   behind by more than `replication_lag_threshold` and must receive a snapshot install
+        //   instead of log shipping when it rejoins.
         if st.steps > 0
             && st.steps.is_multiple_of(derived.chaos_interval)
             && chaos_rng.random_bool(derived.restart_chance)

@@ -88,7 +88,7 @@ async fn cached_reads_complete_while_the_core_is_parked() -> Result<()> {
                 (LinearizerOption::from(ReadPolicy::ReadIndex), false),
             ];
             for (option, cached) in cases {
-                let mut read = Box::pin(n0.get_local_read_linearizer(option));
+                let mut read = std::pin::pin!(n0.get_local_read_linearizer(option));
                 let polled = futures::poll!(read.as_mut());
                 if cached {
                     let Poll::Ready(result) = polled else {
@@ -107,22 +107,22 @@ async fn cached_reads_complete_while_the_core_is_parked() -> Result<()> {
             let after = router.get_rpc_count();
             assert_eq!(before, after);
 
-            let mut core_read = Box::pin(n0.get_read_linearizer(ReadPolicy::LeaseRead));
+            let mut core_read = std::pin::pin!(n0.get_read_linearizer(ReadPolicy::LeaseRead));
             let polled = futures::poll!(core_read.as_mut());
             let pending = polled.is_pending();
             assert!(pending, "the original read API must always wait for RaftCore");
-            let mut legacy_read = Box::pin(n0.get_read_log_id(ReadPolicy::LeaseRead));
+            let mut legacy_read = std::pin::pin!(n0.get_read_log_id(ReadPolicy::LeaseRead));
             let polled = futures::poll!(legacy_read.as_mut());
             let pending = polled.is_pending();
             assert!(pending, "the legacy read API must always wait for RaftCore");
-            let mut core_ready = Box::pin(n0.ensure_linearizable(ReadPolicy::LeaseRead));
+            let mut core_ready = std::pin::pin!(n0.ensure_linearizable(ReadPolicy::LeaseRead));
             let polled = futures::poll!(core_ready.as_mut());
             let pending = polled.is_pending();
             assert!(pending, "the original read-and-wait API must always use RaftCore");
 
             if enabled {
                 let linearizer = n0.get_local_read_linearizer(ReadPolicy::LeaseRead).await?;
-                let mut ready = Box::pin(linearizer.await_ready(&n0));
+                let mut ready = std::pin::pin!(linearizer.await_ready(&n0));
                 let polled = futures::poll!(ready.as_mut());
                 let Poll::Ready(result) = polled else {
                     panic!("known applied progress must also bypass the core");
@@ -191,7 +191,7 @@ async fn cached_quorum_reads_expire_and_refresh() -> Result<()> {
             LinearizerOption::new(Some(custom_age), false).with_wait_timeout(Duration::ZERO),
         ];
         for option in options {
-            let mut read = Box::pin(n0.get_local_read_linearizer(option));
+            let mut read = std::pin::pin!(n0.get_local_read_linearizer(option));
             let polled = futures::poll!(read.as_mut());
             let Poll::Ready(result) = polled else {
                 panic!("a fresh quorum lease must bypass the parked core");
@@ -215,7 +215,7 @@ async fn cached_quorum_reads_expire_and_refresh() -> Result<()> {
             LinearizerOption::new(Some(custom_age), false).with_wait_timeout(Duration::ZERO),
         ];
         for option in options {
-            let mut read = Box::pin(n0.get_local_read_linearizer(option));
+            let mut read = std::pin::pin!(n0.get_local_read_linearizer(option));
             let polled = futures::poll!(read.as_mut());
             let pending = polled.is_pending();
             assert!(pending, "an expired snapshot must wait for RaftCore");
@@ -407,7 +407,7 @@ async fn cached_boundary_precedes_write_reply_and_metrics() -> Result<()> {
         let linearizer = n0.get_local_read_linearizer(ReadPolicy::LeaseRead).await?;
         let boundary = linearizer.read_log_id();
         assert_eq!(&expected, boundary.log_id());
-        let mut ready = Box::pin(linearizer.try_await_ready(&n0, None));
+        let mut ready = std::pin::pin!(linearizer.try_await_ready(&n0, None));
         let polled = futures::poll!(ready.as_mut());
         let pending = polled.is_pending();
         assert!(pending, "the state machine has not applied the write");
@@ -435,7 +435,7 @@ async fn cached_boundary_precedes_write_reply_and_metrics() -> Result<()> {
         let metrics_rx = n0.metrics();
         let last_applied = metrics_rx.borrow_watched().last_applied;
         assert_eq!(Some(initial), last_applied);
-        let mut read = Box::pin(n0.get_local_read_linearizer(ReadPolicy::LeaseRead));
+        let mut read = std::pin::pin!(n0.get_local_read_linearizer(ReadPolicy::LeaseRead));
         let polled = futures::poll!(read.as_mut());
         let Poll::Ready(result) = polled else {
             panic!("the committed boundary must be published before the write reply");
@@ -644,7 +644,7 @@ async fn membership_rebuild_replaces_cached_quorum_requirements() -> Result<()> 
         n0.trigger().purge_log(expected.index()).await?;
         TypeConfig::timeout(WAIT_TIMEOUT, gate.entered()).await?;
         let option = LinearizerOption::new(Some(Duration::from_nanos(1)), false);
-        let mut read = Box::pin(n0.get_local_read_linearizer(option));
+        let mut read = std::pin::pin!(n0.get_local_read_linearizer(option));
         let polled = futures::poll!(read.as_mut());
         let Poll::Ready(result) = polled else {
             panic!("the restored self quorum must be served from the cache");
@@ -830,7 +830,7 @@ async fn panicked_core_invalidates_cached_self_quorum() -> Result<()> {
     );
     {
         let _confirmed = n0.get_read_linearizer(ReadPolicy::ReadIndex).await?;
-        let mut read = Box::pin(n0.get_local_read_linearizer(ReadPolicy::LeaseRead));
+        let mut read = std::pin::pin!(n0.get_local_read_linearizer(ReadPolicy::LeaseRead));
         let polled = futures::poll!(read.as_mut());
         let Poll::Ready(result) = polled else {
             panic!("a self-quorum read must use the cached snapshot");
@@ -916,7 +916,7 @@ async fn higher_vote_invalidates_cache_during_a_blocked_state_machine_send() -> 
         let actual = TypeConfig::timeout(WAIT_TIMEOUT, committed).await??;
         assert_eq!(expected, actual);
         TypeConfig::timeout(WAIT_TIMEOUT, gate.entered()).await?;
-        let mut read = Box::pin(n0.get_local_read_linearizer(ReadPolicy::LeaseRead));
+        let mut read = std::pin::pin!(n0.get_local_read_linearizer(ReadPolicy::LeaseRead));
         let polled = futures::poll!(read.as_mut());
         let Poll::Ready(result) = polled else {
             panic!("the current self-quorum snapshot must authorize a cached read");
@@ -924,7 +924,7 @@ async fn higher_vote_invalidates_cache_during_a_blocked_state_machine_send() -> 
         let linearizer = result?;
         let boundary = linearizer.read_log_id();
         assert_eq!(&expected, boundary.log_id());
-        let mut barrier = Box::pin(n0.with_raft_state(|_| ()));
+        let mut barrier = std::pin::pin!(n0.with_raft_state(|_| ()));
         let polled = futures::poll!(barrier.as_mut());
         let pending = polled.is_pending();
         assert!(pending, "the core cannot process API input during the blocked send");

@@ -114,8 +114,8 @@ where C: RaftTypeConfig
         self.log_progress.validate()?;
         self.apply_progress.validate()?;
 
-        // Disable this check, because IOId.log_id is None when a Vote request is just accepted(updated to
-        // non-None when appendEntries are received):
+        // Disable this check, because IOId.log_id is None when a Vote request is just
+        // accepted(updated to non-None when appendEntries are received):
         //
         // less_equal!(
         //     self.apply_progress.submitted(),

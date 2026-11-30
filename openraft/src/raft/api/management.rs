@@ -145,9 +145,9 @@ where C: RaftTypeConfig
         tracing::debug!("committed a joint config: {} {:?}", log_id, membership);
         tracing::debug!("the second step is to change to uniform config");
 
-        // The last membership config log ID is changed because we have proposed a new membership config
-        // log. Therefore, we need to remove the previous membership log ID precondition and add a new
-        // precondition.
+        // The last membership config log ID is changed because we have proposed a new membership
+        // config log. Therefore, we need to remove the previous membership log ID precondition and
+        // add a new precondition.
         // For the same reason, LastLogId is changed and its precondition must be removed.
         let preconditions = preconditions
             .into_iter()
@@ -256,7 +256,8 @@ where C: RaftTypeConfig
 
         // Use the membership entry that adds this learner as the minimum index. Once leader
         // metrics reach it, the membership change has been processed and replication has been
-        // set up, so checking replication status will not mistake stale metrics for learner removal.
+        // set up, so checking replication status will not mistake stale metrics for learner
+        // removal.
         //
         // The leader sends no log to a target without `NodeRole::ReceiveLogs`, such as a re-added
         // voter that only votes, so the wait also ends once the target lacks this role.

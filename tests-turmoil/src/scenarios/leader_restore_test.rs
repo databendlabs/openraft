@@ -54,7 +54,8 @@ fn leader_restart_preserves_entry_identity(restore: bool) {
         .max_message_latency(Duration::from_millis(5))
         .rng_seed(SEED)
         .build();
-    // Heartbeats keep the leader lease that every write requires. Timer-driven elections are disabled.
+    // Heartbeats keep the leader lease that every write requires. Timer-driven elections are
+    // disabled.
     let config = Arc::new(openraft::Config {
         enable_elect: false,
         enable_leader_restore: Some(restore),

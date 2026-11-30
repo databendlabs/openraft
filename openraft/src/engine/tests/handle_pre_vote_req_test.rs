@@ -125,7 +125,8 @@ fn test_handle_pre_vote_req_granted_without_mutation() -> anyhow::Result<()> {
     let mut eng = eng();
     let vote_before = *eng.state.vote_ref();
 
-    // Lease expired (default), the candidate's vote >= local vote and its log is up to date → grant.
+    // Lease expired (default), the candidate's vote >= local vote and its log is up to date →
+    // grant.
     let resp = eng.handle_pre_vote_req(VoteRequest {
         vote: Vote::new(3, 0),
         last_log_id: Some(log_id(1, 1, 1)),

@@ -1034,16 +1034,17 @@ where
         } else {
             // Wait for the initialization log to be flushed, not applied.
             //
-            // Because committing a log entry requires a leader, the first leader may or may not be able to
-            // established, for example, there are already other nodes in the cluster with more logs.
+            // Because committing a log entry requires a leader, the first leader may or may not be
+            // able to established, for example, there are already other nodes in the cluster with
+            // more logs.
             //
             // Thus, initialization should never wait for to apply of the initialization log.
             //
-            // When adding new learners after initialization, we should not wait for the log to be applied.
-            // But this introduces an issue, if the client send a change membership at once after
-            // initialization, it may receive an UncommittedLeaderLog error:
-            // `"UncommittedLeaderLog": { "committed": null, "leader_log_id": { "leader_id": { "term": 1,
-            //             "node_id": 0 }, "index": 1 } }`
+            // When adding new learners after initialization, we should not wait for the log to be
+            // applied. But this introduces an issue, if the client send a change membership at once
+            // after initialization, it may receive an UncommittedLeaderLog error:
+            // `"UncommittedLeaderLog": { "committed": null, "leader_log_id": { "leader_id": {
+            // "term": 1,             "node_id": 0 }, "index": 1 } }`
 
             // Wait for the generated IO to be flushed before respond.
             let accepted = self.engine.state.io_state().log_progress.accepted().cloned();
@@ -1073,7 +1074,7 @@ where
     /// Reset the backoff of the replication streams to `to`, or of every stream if `to` is empty.
     pub(crate) fn trigger_reset_backoff(&mut self, to: BatchOf<C, C::NodeId>) {
         if to.is_empty() {
-            for (_node_id, repl_handle) in self.replications.iter() {
+            for repl_handle in self.replications.values() {
                 repl_handle.reset_backoff();
             }
             return;
@@ -1106,9 +1107,9 @@ where
         {
             tracing::debug!("snapshot policy triggered at: {}", at);
             // Only record the attempt if a build was actually queued. A trigger dropped because a
-            // build is already in flight must not advance `snapshot_tried_at`; otherwise the phantom
-            // attempt suppresses `should_snapshot` and the snapshot never re-arms once the in-flight
-            // build completes. See https://github.com/databendlabs/openraft/issues/1829
+            // build is already in flight must not advance `snapshot_tried_at`; otherwise the
+            // phantom attempt suppresses `should_snapshot` and the snapshot never re-arms once the
+            // in-flight build completes. See https://github.com/databendlabs/openraft/issues/1829
             if self.trigger_snapshot() {
                 self.core_state.snapshot_tried_at = Some(at);
             }
@@ -1484,7 +1485,8 @@ where
     async fn runtime_loop(&mut self) -> Result<Infallible, Fatal<C>> {
         let mut busy_since = self.runtime_stats.begin_core_busy();
 
-        // Ratio control the ratio of number of RaftMsg to process to number of Notification to process.
+        // Ratio control the ratio of number of RaftMsg to process to number of Notification to
+        // process.
         let mut balancer = Balancer::new(10_000);
 
         loop {
@@ -1503,8 +1505,8 @@ where
                 self.engine.state.log_progress()
             );
 
-            // In each loop, it does not have to check rx_control and flush metrics for every RaftMsg
-            // processed.
+            // In each loop, it does not have to check rx_control and flush metrics for every
+            // RaftMsg processed.
             // In each loop, the first step is blocking waiting for any message from any channel.
             // Then if there is any message, process as many as possible to maximize throughput.
 
@@ -3062,7 +3064,8 @@ where
         loop {
             let selected = C::select3(self.rx_control.changed(), send.as_mut(), self.notifications.recv()).await;
             match selected {
-                // A wake-up: the top of the main loop, reached after this round, reads the switches.
+                // A wake-up: the top of the main loop, reached after this round, reads the
+                // switches.
                 Select3::First(Ok(())) => {}
                 Select3::First(Err(_)) | Select3::Third(None) => return Err(Fatal::Stopped),
                 Select3::Second(Ok(())) => return Ok(()),

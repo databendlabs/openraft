@@ -338,7 +338,8 @@ where C: RaftTypeConfig<Node = NodeInfo>
             .await
             .map_err(|e| {
                 if e.is_connect() {
-                    // `Unreachable` informs the caller to backoff for a short while to avoid error log flush.
+                    // `Unreachable` informs the caller to backoff for a short while to avoid error
+                    // log flush.
                     RPCError::Unreachable(Unreachable::new(&e))
                 } else {
                     RPCError::Network(NetworkError::new(&e))

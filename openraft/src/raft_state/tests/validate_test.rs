@@ -12,8 +12,8 @@ fn log_id(term: u64, index: u64) -> LogIdOf<UTConfig> {
 
 #[test]
 fn test_raft_state_validate_snapshot_is_none() -> anyhow::Result<()> {
-    // Some app does not persist snapshot, when restarted, purged is not None but snapshot_last_log_id
-    // is None. This is a valid state and should not emit error.
+    // Some app does not persist snapshot, when restarted, purged is not None but
+    // snapshot_last_log_id is None. This is a valid state and should not emit error.
     //
     // Last-per-leader: purged at 1, leader 3's logs at 2-4
 

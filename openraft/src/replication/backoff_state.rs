@@ -173,14 +173,14 @@ mod tests {
     fn on_success_clears_backoff_without_external_reconcile() {
         let mut state = BackoffState::new();
 
-        // 1. Errors accumulate and backoff is enabled (via reconcile at the top of the main loop before a
-        //    stream session starts).
+        // 1. Errors accumulate and backoff is enabled (via reconcile at the top of the main loop
+        //    before a stream session starts).
         state.on_error(100);
         state.reconcile(make_test_backoff);
         assert!(state.is_enabled(), "precondition: backoff is enabled");
 
-        // 2. A successful response is received inside the stream session — the only signal that reaches the
-        //    backoff state during the session is on_success.
+        // 2. A successful response is received inside the stream session — the only signal that
+        //    reaches the backoff state during the session is on_success.
         state.on_success();
 
         assert_eq!(state.rank(), 0, "rank must be reset on success");

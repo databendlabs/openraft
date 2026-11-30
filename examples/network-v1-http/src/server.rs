@@ -96,6 +96,8 @@ where
     Ok(response)
 }
 
+// Either branch is returned directly as a response; boxing only the error adds an allocation.
+#[allow(clippy::result_large_err)]
 async fn handle_raft_rpc<C, SM>(
     raft: Arc<openraft::Raft<C, SM>>,
     path: &str,

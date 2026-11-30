@@ -52,11 +52,11 @@ async fn trigger_snapshot_twice_at_same_last_applied() -> anyhow::Result<()> {
     // The duplicate build must complete before we probe liveness. There is no
     // deterministic signal available for this:
     //
-    // - `build_snapshot` in the SM worker spawns the build into its own task (`core/sm/worker.rs`), so
-    //   a subsequent `Apply` command is not ordered after it — a client write can be applied before
-    //   build #2 finishes.
-    // - The `snapshot` metric is the last included log id; build #2 targets the same log id as build
-    //   #1, so the metric never changes.
+    // - `build_snapshot` in the SM worker spawns the build into its own task (`core/sm/worker.rs`),
+    //   so a subsequent `Apply` command is not ordered after it — a client write can be applied
+    //   before build #2 finishes.
+    // - The `snapshot` metric is the last included log id; build #2 targets the same log id as
+    //   build #1, so the metric never changes.
     // - `building_snapshot` is engine-internal and not surfaced via metrics.
     //
     // Sleep a generous window for build #2 to complete and raft_core to
