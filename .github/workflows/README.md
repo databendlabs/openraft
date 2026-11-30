@@ -29,7 +29,7 @@ Thus full runs cannot deadlock on their own nested checks or have those checks
 replaced by a pending main-push run. Detection is normally within one schedule
 interval plus CI runtime; GitHub schedules may be delayed.
 
-Routine CI runs 24 test/check jobs, with no planning job. Full runs run 77 jobs,
+Routine CI runs 24 test/check jobs, with no planning job. Full runs run 78 jobs,
 those 24 included, plus one small planning job. Other workflows are unchanged:
 `jepsen.yml` still runs its full scenarios on pushes to `main`, and checks
 Jepsen-specific PR changes before merging.
@@ -38,9 +38,10 @@ Jepsen-specific PR changes before merging.
 
 Keep only the fast suite's checks required for merging. The daily-only jobs
 (`test-release-build` / `Build`, `openraft-test-bench`, `bench-minimal`,
-`rt-monoio`, `rt-compio`, `wasm`, `metrics-otel`, `examples`, and `jepsen-app` /
-`jepsen app`, including matrix variants) must not be required by branch
-protection or rulesets. They do not run on PRs and are not pre-merge coverage.
+`bench-durable-rocks`, `rt-monoio`, `rt-compio`, `wasm`, `metrics-otel`,
+`examples`, and `jepsen-app` / `jepsen app`, including matrix variants) must
+not be required by branch protection or rulesets. They do not run on PRs and
+are not pre-merge coverage.
 Neither `Full CI plan` nor the former `CI plan` should be required: fast checks
 no longer depend on a plan. The fast job names are unchanged for PRs; full-run
 checks called through `fast` have a caller prefix and should not be required.

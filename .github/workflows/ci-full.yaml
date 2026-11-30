@@ -141,6 +141,42 @@ jobs:
           RUST_LOG: debug
           RUST_BACKTRACE: full
 
+  # bench-minimal builds benchmarks/durable with default features only, which
+  # leave out its RocksDB backend (`--features rocks`). This job runs the make
+  # target that tests and lints the crate with all features. It links the
+  # system librocksdb as the examples job does, with the same Ubuntu 24.04 pin,
+  # so RocksDB is not compiled from source.
+  bench-durable-rocks:
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ROCKSDB_LIB_DIR: /usr/lib/x86_64-linux-gnu
+      ROCKSDB_INCLUDE_DIR: /usr/include
+
+    steps:
+      - name: Setup | Checkout
+        uses: actions/checkout@v4
+
+      # Without `toolchain`, the action installs the nightly pinned in
+      # `rust-toolchain`.
+      - name: Setup | Toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          components: clippy
+          # benchmarks/durable is excluded from the root workspace, so the
+          # default cache misses its target dir. Cache its own workspace.
+          cache-workspaces: benchmarks/durable
+
+      - name: Install system RocksDB
+        run: sudo apt-get update && sudo apt-get install -y librocksdb-dev
+
+      - name: Test and Clippy with all features
+        run: make verify-bench-durable-rocks
+        env:
+          RUST_BACKTRACE: full
+
   # Test external crate.
   rt-monoio:
     needs: plan
