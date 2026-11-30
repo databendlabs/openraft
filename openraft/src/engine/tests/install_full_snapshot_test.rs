@@ -156,7 +156,10 @@ fn test_handle_install_full_snapshot_no_conflict() -> anyhow::Result<()> {
                 },
                 LogIOId::new(Vote::new(4, 1).to_committed(), Some(log_id(4, 1, 6)))
             )),
-            Command::PurgeLog { upto: log_id(4, 1, 6) },
+            Command::PurgeLog {
+                upto: log_id(4, 1, 6),
+                past_last_log: false
+            },
             Command::Respond {
                 when: Some(Condition::Snapshot::<UTConfig> {
                     log_id: log_id(4, 1, 6)

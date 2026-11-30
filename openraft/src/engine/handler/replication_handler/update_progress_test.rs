@@ -141,7 +141,10 @@ fn test_update_progress_resets_the_operation_of_the_error() {
 
         assert_eq!(Inflight::None, entry_of_3(&eng).data.inflight);
         assert_eq!(
-            vec![Command::PurgeLog { upto: log_id(2, 2, 5) }],
+            vec![Command::PurgeLog {
+                upto: log_id(2, 2, 5),
+                past_last_log: false
+            }],
             eng.output.take_commands()
         );
     }

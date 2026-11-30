@@ -161,7 +161,13 @@ fn commands() -> Vec<(Command<C>, CommandName)> {
             },
             CommandName::SendPreVote,
         ),
-        (Command::PurgeLog { upto: log_id(1, 0, 1) }, CommandName::PurgeLog),
+        (
+            Command::PurgeLog {
+                upto: log_id(1, 0, 1),
+                past_last_log: false,
+            },
+            CommandName::PurgeLog,
+        ),
         (
             Command::TruncateLog {
                 after: Some(log_id(1, 0, 1)),

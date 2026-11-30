@@ -312,7 +312,10 @@ fn test_install_snapshot_not_conflict() -> anyhow::Result<()> {
                 },
                 LogIOId::new(Vote::new(4, 1).to_committed(), Some(log_id(4, 1, 6))),
             )),
-            Command::PurgeLog { upto: log_id(4, 1, 6) },
+            Command::PurgeLog {
+                upto: log_id(4, 1, 6),
+                past_last_log: false
+            },
         ],
         eng.output.take_commands()
     );
@@ -417,7 +420,10 @@ fn test_install_snapshot_resets_purged_effective_without_truncating() -> anyhow:
                 },
                 LogIOId::new(Vote::new(5, 1).to_committed(), Some(log_id(5, 1, 9)))
             )),
-            Command::PurgeLog { upto: log_id(5, 1, 9) },
+            Command::PurgeLog {
+                upto: log_id(5, 1, 9),
+                past_last_log: false
+            },
         ],
         eng.output.take_commands()
     );
@@ -502,7 +508,10 @@ fn test_install_snapshot_conflict() -> anyhow::Result<()> {
                 },
                 LogIOId::new(Vote::new(5, 1).to_committed(), Some(log_id(5, 1, 6)))
             )),
-            Command::PurgeLog { upto: log_id(5, 1, 6) },
+            Command::PurgeLog {
+                upto: log_id(5, 1, 6),
+                past_last_log: true
+            },
         ],
         eng.output.take_commands()
     );
@@ -568,7 +577,8 @@ fn test_install_snapshot_advance_last_log_id() -> anyhow::Result<()> {
                 LogIOId::new(Vote::new(100, 1).to_committed(), Some(log_id(100, 1, 100)))
             )),
             Command::PurgeLog {
-                upto: log_id(100, 1, 100)
+                upto: log_id(100, 1, 100),
+                past_last_log: true,
             },
         ],
         eng.output.take_commands()
