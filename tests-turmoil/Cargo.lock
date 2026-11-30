@@ -644,7 +644,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "openraft"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "anyerror",
  "backoff-series",
@@ -670,7 +670,7 @@ dependencies = [
 
 [[package]]
 name = "openraft-macros"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -680,7 +680,7 @@ dependencies = [
 
 [[package]]
 name = "openraft-membership"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "display-more",
  "openraft",
@@ -693,7 +693,7 @@ dependencies = [
 
 [[package]]
 name = "openraft-rt"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "futures-channel",
  "futures-util",
@@ -704,7 +704,7 @@ dependencies = [
 
 [[package]]
 name = "openraft-rt-tokio"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "futures-util",
  "openraft-rt",

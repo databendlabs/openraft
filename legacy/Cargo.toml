@@ -15,8 +15,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-openraft = { path = "../openraft", version = "0.10.1", default-features = false }
-openraft-macros = { path = "../macros", version = "0.10.1" }
+openraft = { path = "../openraft", version = "0.10.2", default-features = false }
+openraft-macros = { path = "../macros", version = "0.10.2" }
 
 anyerror = { workspace = true }
 derive_more = { workspace = true }
@@ -32,7 +32,7 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 log-mem = { path = "../examples/log-mem" }
-openraft = { path = "../openraft", version = "0.10.1", default-features = false, features = ["tokio-rt"] }
+openraft = { path = "../openraft", version = "0.10.2", default-features = false, features = ["tokio-rt"] }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["fs"] }
