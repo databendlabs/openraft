@@ -37,6 +37,8 @@ pub use openraft_rt::watch;
 pub use openraft_rt_tokio::TokioInstant;
 
 #[cfg(test)]
+pub(crate) mod hook_mpsc;
+#[cfg(test)]
 pub(crate) mod hook_runtime;
 #[cfg(test)]
 pub(crate) mod hook_watch;
