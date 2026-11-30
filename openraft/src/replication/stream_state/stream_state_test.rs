@@ -620,3 +620,56 @@ fn session_end_interrupts_backoff() {
         assert_eq!(vec![(6, 21)], state.reads().await);
     });
 }
+
+/// A read ends at most `max_payload_entries` past its start, and at the end of the range when the
+/// cap reaches beyond it, even when the cap is `u64::MAX` and the sum would overflow.
+#[test]
+fn read_log_entries_caps_the_end_without_overflow() {
+    UTConfig::<()>::run(async {
+        let id = InflightId::new(1);
+        let prev = Some(log_id(1, 1, 5));
+        let payload = Payload::LogsSince { prev };
+
+        for (max_payload_entries, want_end) in [(u64::MAX, 9), (2, 8), (3, 9)] {
+            tracing::info!(
+                max_payload_entries,
+                want_end,
+                "--- read the range (5, 8], which leaves the entries 6 to 8"
+            );
+            {
+                let (mut state, _replicate_tx, _cancel_tx, _channels) = new_stream(payload.clone(), Some(id), Some(id));
+                state.replication_context.config = Arc::new(Config {
+                    max_payload_entries,
+                    ..Default::default()
+                });
+                let (_session_tx, session_rx) = UTConfig::<()>::watch_channel(false);
+                state.session_rx = session_rx;
+
+                let range = LogIdRange::new(prev, Some(log_id(1, 1, 8)));
+                let (entries, read) = state.read_log_entries(range).await.unwrap().unwrap();
+
+                assert_eq!(vec![(6, want_end)], state.reads().await);
+                assert_eq!(vec![EntryOf::<UTConfig>::new_blank(log_id(1, 1, 6))], entries);
+                assert_eq!(LogIdRange::new(prev, Some(log_id(1, 1, 6))), read);
+            }
+        }
+
+        tracing::info!("--- with the cap at u64::MAX, an empty range (5, 5] is a heartbeat that reads nothing");
+        {
+            let (mut state, _replicate_tx, _cancel_tx, _channels) = new_stream(payload, Some(id), Some(id));
+            state.replication_context.config = Arc::new(Config {
+                max_payload_entries: u64::MAX,
+                ..Default::default()
+            });
+            let (_session_tx, session_rx) = UTConfig::<()>::watch_channel(false);
+            state.session_rx = session_rx;
+
+            let range = LogIdRange::new(prev, prev);
+            let (entries, read) = state.read_log_entries(range).await.unwrap().unwrap();
+
+            assert!(state.reads().await.is_empty());
+            assert!(entries.is_empty());
+            assert_eq!(LogIdRange::new(prev, prev), read);
+        }
+    });
+}

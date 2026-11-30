@@ -386,8 +386,11 @@ where
             return Ok(Some((vec![], r)));
         }
 
+        // `Config::validate()` accepts any nonzero cap, up to `u64::MAX`: saturate, so that a cap
+        // beyond the entries left ends the batch at `end`.
         let max_entries = self.replication_context.config.max_payload_entries;
-        let end = std::cmp::min(end, start + max_entries);
+        let capped_end = start.saturating_add(max_entries);
+        let end = std::cmp::min(end, capped_end);
 
         // A stream whose session has ended does not take the lock again.
         let log_reader = self.log_reader.clone();
