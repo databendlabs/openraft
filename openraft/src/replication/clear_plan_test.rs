@@ -392,6 +392,7 @@ fn spawn_replication_with_config(
         network,
         log,
         event_watcher,
+        backoff_reset_tx.clone(),
         backoff_reset_rx,
         tracing::Span::none(),
     );

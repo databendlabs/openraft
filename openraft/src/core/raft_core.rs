@@ -1276,7 +1276,7 @@ where
         let event_watcher = self.new_event_watcher(replicate_rx);
 
         let (mut replication_handle, replication_context) =
-            self.new_replication(leader_vote, prog, replicate_tx, backoff_reset_tx);
+            self.new_replication(leader_vote, prog, replicate_tx, backoff_reset_tx.clone());
 
         let join_handle = ReplicationCore::<C, NF, LS>::spawn(
             replication_context,
@@ -1284,6 +1284,7 @@ where
             network,
             self.log_store.get_log_reader().await,
             event_watcher,
+            backoff_reset_tx,
             backoff_reset_rx,
             tracing::span!(parent: &self.span, Level::DEBUG, "replication", id=display(&self.id), target=display(&prog.progress.id)),
         );
