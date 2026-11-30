@@ -1272,11 +1272,12 @@ where
 
         let (replicate_tx, replicate_rx) = C::watch_channel(None);
         let (backoff_reset_tx, backoff_reset_rx) = C::watch_channel(());
+        let backoff_reset_tx = Arc::new(std::sync::Mutex::new(backoff_reset_tx));
 
         let event_watcher = self.new_event_watcher(replicate_rx);
 
         let (mut replication_handle, replication_context) =
-            self.new_replication(leader_vote, prog, replicate_tx, backoff_reset_tx);
+            self.new_replication(leader_vote, prog, replicate_tx, backoff_reset_tx.clone());
 
         let join_handle = ReplicationCore::<C, NF, LS>::spawn(
             replication_context,
@@ -1284,6 +1285,7 @@ where
             network,
             self.log_store.get_log_reader().await,
             event_watcher,
+            backoff_reset_tx,
             backoff_reset_rx,
             tracing::span!(parent: &self.span, Level::DEBUG, "replication", id=display(&self.id), target=display(&prog.progress.id)),
         );
@@ -1298,7 +1300,7 @@ where
         leader_vote: CommittedVoteOf<C>,
         prog: &TargetProgress<C>,
         replicate_tx: WatchSenderOf<C, Option<Replicate<C>>>,
-        backoff_reset_tx: WatchSenderOf<C, ()>,
+        backoff_reset_tx: Arc<std::sync::Mutex<WatchSenderOf<C, ()>>>,
     ) -> (ReplicationHandle<C>, ReplicationContext<C>) {
         let (cancel_tx, cancel_rx) = C::watch_channel(());
 

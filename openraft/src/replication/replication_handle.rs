@@ -1,3 +1,6 @@
+use std::sync::Arc;
+use std::sync::Mutex;
+
 use rt::WatchSender;
 
 use crate::RaftTypeConfig;
@@ -35,7 +38,10 @@ where C: RaftTypeConfig
     pub(crate) cancel_tx: WatchSenderOf<C, ()>,
 
     /// Sender for the backoff reset signal; sending on it ends the active backoff of replication.
-    pub(crate) backoff_reset_tx: WatchSenderOf<C, ()>,
+    ///
+    /// Shared with [`BackoffState`](crate::replication::backoff_state::BackoffState) so both
+    /// external resets and successful replication responses wake any waiting backoff sleep.
+    pub(crate) backoff_reset_tx: Arc<Mutex<WatchSenderOf<C, ()>>>,
 
     /// The spawn handle of the `ReplicationCore` task.
     pub(crate) join_handle: Option<JoinHandleOf<C, Result<(), ReplicationClosed>>>,
@@ -52,7 +58,7 @@ where C: RaftTypeConfig
         node: C::Node,
         replicate_tx: WatchSenderOf<C, Option<Replicate<C>>>,
         cancel_tx: WatchSenderOf<C, ()>,
-        backoff_reset_tx: WatchSenderOf<C, ()>,
+        backoff_reset_tx: Arc<Mutex<WatchSenderOf<C, ()>>>,
     ) -> Self {
         Self {
             stream_id,
@@ -67,7 +73,7 @@ where C: RaftTypeConfig
 
     /// Signal the replication task to end its active backoff.
     pub(crate) fn reset_backoff(&self) {
-        let send_res = self.backoff_reset_tx.send(());
+        let send_res = self.backoff_reset_tx.lock().unwrap().send(());
         if send_res.is_err() {
             tracing::warn!(
                 "Failed to reset backoff for replication stream {}: channel closed",

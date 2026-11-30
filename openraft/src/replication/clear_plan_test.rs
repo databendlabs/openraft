@@ -322,7 +322,7 @@ struct Harness {
     join: JoinHandleOf<C, Result<(), ReplicationClosed>>,
     /// Dropping it closes the stream, as RaftCore does.
     cancel_tx: WatchSenderOf<C, ()>,
-    backoff_reset_tx: WatchSenderOf<C, ()>,
+    backoff_reset_tx: Arc<std::sync::Mutex<WatchSenderOf<C, ()>>>,
 }
 
 /// Spawn a replication task to node 2, whose log is submitted through index 20 and matches it
@@ -347,6 +347,7 @@ fn spawn_replication_with_config(
     let (io_tx, io_rx) = C::watch_channel(submitted);
     let (cancel_tx, cancel_rx) = C::watch_channel(());
     let (backoff_reset_tx, backoff_reset_rx) = C::watch_channel(());
+    let backoff_reset_tx = Arc::new(std::sync::Mutex::new(backoff_reset_tx));
     let (probe_tx, quorum_loss_probe_rx) = C::watch_channel(None);
     let (tx_notify, notifications) = C::mpsc(16);
     let (reads_tx, reads) = C::watch_channel(0);
@@ -392,6 +393,7 @@ fn spawn_replication_with_config(
         network,
         log,
         event_watcher,
+        backoff_reset_tx.clone(),
         backoff_reset_rx,
         tracing::Span::none(),
     );

@@ -139,7 +139,7 @@ where
     /// [`BackoffState::consumer`](crate::replication::backoff_state::BackoffState::consumer).
     /// See [issue #1723](https://github.com/databendlabs/openraft/issues/1723) for the
     /// invariant these two pieces must maintain together.
-    backoff_state: BackoffState,
+    backoff_state: BackoffState<C>,
 }
 
 impl<C, N, LS> ReplicationCore<C, N, LS>
@@ -159,6 +159,7 @@ where
         network: N::Network,
         log_reader: LS::LogReader,
         event_watcher: EventWatcher<C>,
+        backoff_reset_tx: Arc<StdMutex<WatchSenderOf<C, ()>>>,
         backoff_reset_rx: WatchReceiverOf<C, ()>,
         span: tracing::Span,
     ) -> JoinHandleOf<C, Result<(), ReplicationClosed>> {
@@ -178,7 +179,7 @@ where
             event_watcher,
             network: Some(network),
             remote_matched,
-            backoff_state: BackoffState::new(),
+            backoff_state: BackoffState::new(backoff_reset_tx),
             next_action: None,
         };
 

@@ -146,10 +146,11 @@ fn probe_stops_after_storage_limited_prefix() {
                 let (_committed_tx, committed_rx) = UTConfig::<()>::watch_channel(None);
                 let (_io_tx, io_rx) = UTConfig::<()>::watch_channel(IOId::new_log_io(vote.clone(), range.last));
                 let (cancel_tx, cancel_rx) = UTConfig::<()>::watch_channel(());
-                let (_backoff_reset_tx, backoff_reset_rx) = UTConfig::<()>::watch_channel(());
+                let (backoff_reset_tx, backoff_reset_rx) = UTConfig::<()>::watch_channel(());
                 let (_probe_tx, quorum_loss_probe_rx) = UTConfig::<()>::watch_channel(None);
                 let (tx_notify, _rx_notify) = UTConfig::<()>::mpsc(1);
-                let backoff_consumer = BackoffState::new().consumer(backoff_reset_rx, cancel_rx.clone());
+                let _backoff_state = BackoffState::<UTConfig>::new(Arc::new(StdMutex::new(backoff_reset_tx)));
+                let backoff_consumer = _backoff_state.consumer(backoff_reset_rx, cancel_rx.clone());
 
                 let state = StreamState::<UTConfig, PrefixStore> {
                     session_rx: ended_session(),
@@ -238,12 +239,13 @@ fn stale_stream_does_not_mix_votes_and_later_commits() {
                 let (io_tx, io_rx) = UTConfig::<()>::watch_channel(accepted);
                 let (cancel_tx, cancel_rx) = UTConfig::<()>::watch_channel(());
                 let mut cancel_tx = Some(cancel_tx);
-                let (_backoff_reset_tx, backoff_reset_rx) = UTConfig::<()>::watch_channel(());
+                let (backoff_reset_tx, backoff_reset_rx) = UTConfig::<()>::watch_channel(());
                 let (_probe_tx, quorum_loss_probe_rx) = UTConfig::<()>::watch_channel(None);
                 let (tx_notify, _rx_notify) = UTConfig::<()>::mpsc(1);
                 let (paused_tx, paused_rx) = mpsc::channel();
                 let (resume_tx, resume_rx) = mpsc::channel();
-                let backoff_consumer = BackoffState::new().consumer(backoff_reset_rx, cancel_rx.clone());
+                let _backoff_state = BackoffState::<UTConfig>::new(Arc::new(StdMutex::new(backoff_reset_tx)));
+                let backoff_consumer = _backoff_state.consumer(backoff_reset_rx, cancel_rx.clone());
 
                 let state = StreamState::<UTConfig, PrefixStore> {
                     session_rx: ended_session(),
@@ -307,7 +309,7 @@ fn stale_stream_does_not_mix_votes_and_later_commits() {
                         (cancel_tx, io_tx, committed_tx)
                     }
                 });
-                let channels = (_replicate_tx, _backoff_reset_tx, _probe_tx, _rx_notify);
+                let channels = (_replicate_tx, _backoff_state, _probe_tx, _rx_notify);
                 (state, publisher, channels)
             };
 
@@ -364,7 +366,8 @@ fn new_stream(
     let (backoff_reset_tx, backoff_reset_rx) = UTConfig::<()>::watch_channel(());
     let (probe_tx, quorum_loss_probe_rx) = UTConfig::<()>::watch_channel(None);
     let (tx_notify, rx_notify) = UTConfig::<()>::mpsc(1);
-    let backoff_consumer = BackoffState::new().consumer(backoff_reset_rx, cancel_rx.clone());
+    let backoff_state = BackoffState::<UTConfig>::new(Arc::new(StdMutex::new(backoff_reset_tx)));
+    let backoff_consumer = backoff_state.consumer(backoff_reset_rx, cancel_rx.clone());
 
     let state = StreamState::<UTConfig, PrefixStore> {
         session_rx: ended_session(),
@@ -399,7 +402,7 @@ fn new_stream(
         after_leader_check: None,
     };
 
-    let channels = (committed_tx, io_tx, backoff_reset_tx, probe_tx, rx_notify);
+    let channels = (committed_tx, io_tx, backoff_state, probe_tx, rx_notify);
     (state, replicate_tx, cancel_tx, channels)
 }
 
@@ -601,7 +604,12 @@ fn session_end_interrupts_backoff() {
         let (mut state, _replicate_tx, _cancel_tx, _channels) = new_stream(payload, Some(id), Some(id));
         let (session_tx, session_rx) = UTConfig::<()>::watch_channel(false);
         state.session_rx = session_rx;
-        *state.backoff_consumer.inner.lock().unwrap() = Some(Backoff::new(std::iter::repeat(Duration::from_secs(60))));
+        let (reset_tx, reset_rx) = UTConfig::<()>::watch_channel(());
+        let mut backoff_state = BackoffState::<UTConfig>::new(Arc::new(StdMutex::new(reset_tx)));
+        backoff_state.on_error(100);
+        backoff_state.reconcile(|| Backoff::new(std::iter::repeat(Duration::from_secs(60))));
+        let (_backoff_cancel_tx, backoff_cancel_rx) = UTConfig::<()>::watch_channel(());
+        state.backoff_consumer = backoff_state.consumer(reset_rx, backoff_cancel_rx);
 
         tracing::info!("--- end the session while the generated request waits for retry backoff");
         {
