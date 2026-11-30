@@ -58,8 +58,12 @@ where
 
         let upto = purge_upto.unwrap().clone();
 
+        // Decide the kind before `accept_purge()`, which moves the last log up to `upto` when the
+        // purge goes past it.
+        let past_last_log = upto.index() >= st.last_log_id().next_index();
+
         st.accept_purge(&upto);
-        self.output.push_command(Command::PurgeLog { upto });
+        self.output.push_command(Command::PurgeLog { upto, past_last_log });
     }
 
     /// Update the next log id to purge up to, if more logs can be purged, according to the

@@ -257,11 +257,11 @@ where
     /// A closed task finishes the read it is running and then reads nothing more, which it reports
     /// with [`Notification::ReplicationStopped`] before it lets the transport finish the requests
     /// in flight. Its join reports it again once the task has returned, for a task that returned
-    /// or panicked without reporting it. Until the list is empty, a [`Command::PurgeLog`] waits at
-    /// the front of the command queue, as it waits for the snapshot that covers the logs to purge,
-    /// so that a task never reads a log that the purge removed. The list does not belong to the
-    /// leader's state: a node that stops leading drops that state before it closes its streams, and
-    /// their tasks may still read when it purges as a follower.
+    /// or panicked without reporting it. Until the list is empty, a [`Command::PurgeLog`] waits, as
+    /// it waits for the snapshot that covers the logs to purge, so that a task never reads a log
+    /// that the purge removed. The list does not belong to the leader's state: a node that stops
+    /// leading drops that state before it closes its streams, and their tasks may still read when
+    /// it purges as a follower.
     pub(crate) lingering_replications: Vec<StreamId>,
 
     pub(crate) heartbeat_handle: HeartbeatWorkersHandle<C>,
@@ -1372,6 +1372,14 @@ where
                 break;
             };
 
+            // Purges run in the order they were created, so before a purge, run the postponed
+            // purges that are ready. If one still waits, `run_command()` holds this purge back as
+            // well: a later purge has a greater `upto`, so it waits for at least the same snapshot
+            // and the same closed replication tasks.
+            if matches!(cmd, Command::PurgeLog { .. }) {
+                self.run_postponed_commands().await?;
+            }
+
             let res = self.run_command(cmd).await?;
 
             let Some(cmd) = res else {
@@ -1405,8 +1413,31 @@ where
             break;
         }
 
+        // The commands of the main queue may have met the condition of a postponed command, so
+        // retry the postponed commands once per run.
+        self.run_postponed_commands().await?;
+
         // Progress driven commands run at last because some command may generate progress changes.
         self.run_progress_driven_command().await?;
+
+        Ok(())
+    }
+
+    /// Run the commands of [`EngineOutput::postponed_commands`] in order, until one whose condition
+    /// is not met yet.
+    ///
+    /// The commands behind that one keep waiting, which delays no other command.
+    ///
+    /// [`EngineOutput::postponed_commands`]: crate::engine::EngineOutput::postponed_commands
+    async fn run_postponed_commands(&mut self) -> Result<(), Fatal<C>> {
+        while let Some(cmd) = self.engine.output.pop_postponed_command() {
+            if let Some(cmd) = self.run_command(cmd).await? {
+                self.engine.output.prepend_postponed_command(cmd);
+                break;
+            }
+
+            self.flush_notifications().await?;
+        }
 
         Ok(())
     }
@@ -3084,7 +3115,7 @@ where
                 entries,
             } => self.run_append_entries(committed_vote, entries).await?,
             Command::SaveVote { vote } => self.run_save_vote(vote).await?,
-            Command::PurgeLog { upto } => self.run_purge_log(upto).await?,
+            Command::PurgeLog { upto, .. } => self.run_purge_log(upto).await?,
             Command::TruncateLog { after } => self.run_truncate_log(after).await?,
             Command::SendVote { vote_req } => {
                 self.spawn_parallel_vote_requests(&vote_req, VoteRequestKind::Vote).await;

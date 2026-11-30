@@ -19,6 +19,14 @@ where
     /// Command queue that needs to be executed by `RaftRuntime`.
     pub(crate) commands: VecDeque<Command<C, SM>>,
 
+    /// Commands that wait for a condition without holding back the commands behind them.
+    ///
+    /// [`Self::postpone_command()`] puts a command here only if no later command depends on it
+    /// running first: currently a [`Command::PurgeLog`] that stays inside the stored log. The
+    /// commands here run in the order they were put here, each once its condition is met, and may
+    /// wait indefinitely.
+    pub(crate) postponed_commands: VecDeque<Command<C, SM>>,
+
     /// Pending responds waiting for IO conditions to be met before sending.
     pub(crate) pending_responds: PendingResponds<C>,
 }
@@ -33,6 +41,7 @@ where
     fn default() -> Self {
         Self {
             commands: VecDeque::new(),
+            postponed_commands: VecDeque::new(),
             pending_responds: PendingResponds::default(),
         }
     }
@@ -64,10 +73,15 @@ where
     ///
     /// Returns Ok if the cmd is put to a pending queue, means it is not put back, and other
     /// commands in the main queue can still be processed.
+    ///
+    /// A [`Command::PurgeLog`] inside the stored log goes to the back of
+    /// [`Self::postponed_commands`]. A purge past the last log goes back to the front of the main
+    /// queue: the log writes behind it continue the log after it.
     pub(crate) fn postpone_command(&mut self, cmd: Command<C, SM>) -> Result<(), &'static str> {
         tracing::debug!("postpone command: {:?}", cmd);
 
         // For Respond command, put them to separate queue in order not to block other commands.
+        // A purge inside the stored log goes to the postponed queue for the same reason.
         // For other commands, put them back to the front of the command queue.
         match cmd {
             Command::Respond { when, resp } => {
@@ -92,11 +106,29 @@ where
                 Ok(())
             }
 
+            Command::PurgeLog {
+                past_last_log: false, ..
+            } => {
+                self.postponed_commands.push_back(cmd);
+                Ok(())
+            }
+
             _ => {
                 self.commands.push_front(cmd);
                 Err("Put back to the front of command queue")
             }
         }
+    }
+
+    /// Pop the first command of [`Self::postponed_commands`].
+    pub(crate) fn pop_postponed_command(&mut self) -> Option<Command<C, SM>> {
+        self.postponed_commands.pop_front()
+    }
+
+    /// Put a command back to the front of [`Self::postponed_commands`], as
+    /// [`Self::prepend_command()`] does for the main queue.
+    pub(crate) fn prepend_postponed_command(&mut self, cmd: Command<C, SM>) {
+        self.postponed_commands.push_front(cmd)
     }
 
     /// Pop the first command to run from the queue.
@@ -152,7 +184,9 @@ mod tests {
     use crate::engine::Engine;
     use crate::engine::testing::UTConfig;
     use crate::engine::testing::UTLeaderId;
+    use crate::engine::testing::log_id;
     use crate::impls::Vote;
+    use crate::raft_state::IOState;
     use crate::testing::blank_ent;
     use crate::vote::raft_vote::RaftVoteExt;
 
@@ -163,6 +197,20 @@ mod tests {
         }
     }
 
+    fn purge(index: u64, past_last_log: bool) -> Command<UTConfig> {
+        Command::PurgeLog {
+            upto: log_id(1, 0, index),
+            past_last_log,
+        }
+    }
+
+    /// Pop the first command of the main queue and postpone it, as RaftCore does with a command
+    /// that cannot run yet.
+    fn pop_and_postpone(output: &mut EngineOutput<UTConfig>) -> Result<(), &'static str> {
+        let cmd = output.pop_command().unwrap();
+        output.postpone_command(cmd)
+    }
+
     #[test]
     fn test_new_engine_holds_no_queue_buffers() {
         let engine = Engine::<UTConfig>::testing_default(0);
@@ -171,12 +219,93 @@ mod tests {
 
         let capacities = [
             output.commands.capacity(),
+            output.postponed_commands.capacity(),
             pending.on_log_io.capacity(),
             pending.on_log_flush.capacity(),
             pending.on_apply.capacity(),
             pending.on_snapshot.capacity(),
         ];
-        assert_eq!([0; 5], capacities);
+        assert_eq!([0; 6], capacities);
+    }
+
+    #[test]
+    fn test_waiting_purge_inside_the_log_lets_later_commands_run() {
+        let mut output: EngineOutput<UTConfig> = EngineOutput::default();
+        output.push_command(purge(3, false));
+        output.push_command(append(4));
+
+        assert_eq!(Ok(()), pop_and_postpone(&mut output));
+
+        assert_eq!(Some(append(4)), output.pop_command());
+        assert_eq!(
+            vec![purge(3, false)],
+            output.postponed_commands.drain(..).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn test_waiting_purge_past_the_last_log_holds_later_commands() {
+        let mut output: EngineOutput<UTConfig> = EngineOutput::default();
+        output.push_command(purge(3, true));
+        output.push_command(append(4));
+
+        assert!(pop_and_postpone(&mut output).is_err());
+
+        assert_eq!(vec![purge(3, true), append(4)], output.take_commands());
+        assert!(output.postponed_commands.is_empty());
+    }
+
+    #[test]
+    fn test_postponed_purges_keep_their_order() {
+        let mut output: EngineOutput<UTConfig> = EngineOutput::default();
+        output.push_command(purge(3, false));
+        output.push_command(purge(5, false));
+        output.push_command(purge(7, true));
+        output.push_command(append(8));
+
+        // The two purges inside the log are postponed in order; the purge past the last log stays
+        // at the front of the main queue.
+        assert_eq!(Ok(()), pop_and_postpone(&mut output));
+        assert_eq!(Ok(()), pop_and_postpone(&mut output));
+        assert!(pop_and_postpone(&mut output).is_err());
+
+        // A postponed purge that still waits goes back first.
+        let first = output.pop_postponed_command().unwrap();
+        output.prepend_postponed_command(first);
+
+        let postponed = output.postponed_commands.drain(..).collect::<Vec<_>>();
+        assert_eq!(vec![purge(3, false), purge(5, false)], postponed);
+        assert_eq!(vec![purge(7, true), append(8)], output.take_commands());
+    }
+
+    /// RaftCore keeps purges in the order they were created by running the ready postponed purges
+    /// before a purge of the main queue. That needs no further check, because a later purge, which
+    /// has a greater `upto`, is never ready while an earlier one waits for its snapshot.
+    #[test]
+    fn test_later_purge_waits_while_an_earlier_purge_waits() {
+        let earlier = purge(3, false).condition().unwrap();
+        let later = purge(5, true).condition().unwrap();
+
+        let met = (0..=6)
+            .map(|index| {
+                // A snapshot covers only applied logs.
+                let snapshot = (index > 0).then(|| log_id(1, 0, index));
+                let vote = Vote::<UTLeaderId>::new(1, 0);
+                let io_state = IOState::<UTConfig>::new("0", &vote, snapshot, snapshot, None);
+                (earlier.is_met(&io_state), later.is_met(&io_state))
+            })
+            .collect::<Vec<_>>();
+
+        let expected = vec![
+            (false, false),
+            (false, false),
+            (false, false),
+            (true, false),
+            (true, false),
+            (true, true),
+            (true, true),
+        ];
+        assert_eq!(expected, met);
     }
 
     #[test]
