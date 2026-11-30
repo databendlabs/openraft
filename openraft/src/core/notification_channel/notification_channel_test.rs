@@ -76,6 +76,9 @@ fn empty_channel_admits_buffered_notifications_in_order() {
 
 /// When reception wins repeatedly, the pending send keeps its notification and its place among
 /// the senders waiting for capacity, and delivers the notification exactly once.
+///
+/// A sender that starts waiting after the pending send must stay behind it. This catches a pending
+/// send that gives up its place in the queue and joins the queue again at its tail.
 #[test]
 fn pending_send_survives_received_notifications() {
     let mut notifications = new_notifications(1);
@@ -98,6 +101,12 @@ fn pending_send_survives_received_notifications() {
     let mut send = std::pin::pin!(notifications.send_pending());
     let mut steps = vec![];
     steps.push(poll_flush(&mut notifications, send.as_mut()));
+
+    // A later producer starts waiting for capacity after the buffered send.
+    let mut later = std::pin::pin!(sender.send(tick(13)));
+    let sent = later.as_mut().now_or_never();
+    assert!(sent.is_none(), "the channel is full");
+
     for producer in producers.iter_mut() {
         // The receiver freed a slot for this producer, ahead of the buffered send.
         steps.push(poll_flush(&mut notifications, send.as_mut()));
@@ -117,8 +126,17 @@ fn pending_send_survives_received_notifications() {
     ];
     assert_eq!(want, steps);
 
+    let sent = later.as_mut().now_or_never();
+    assert!(sent.is_none(), "tick 1 takes the slot first");
+
     let received = drain_channel(&mut notifications);
     assert_eq!(vec![1], received);
+
+    let sent = later.as_mut().now_or_never();
+    assert!(matches!(sent, Some(Ok(()))), "tick 1 freed a slot for it");
+
+    let received = drain_channel(&mut notifications);
+    assert_eq!(vec![13], received);
 }
 
 #[test]

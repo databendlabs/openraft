@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use tokio::sync::oneshot::error::TryRecvError;
+
 use super::*;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
@@ -34,6 +36,22 @@ fn push_read(queue: &mut PendingReadQueue<C>, read_log_id: &ReadLogId<C>, spec: 
     let linearizer = Linearizer::new(spec.node_id, *read_log_id.log_id(), None, None);
     let pending_read = PendingRead::new(spec.deadline, linearizer, tx);
     queue.push(stamp(spec.min_quorum_acked_at), pending_read);
+    rx
+}
+
+/// Queue a read whose threshold is the complete `min_quorum_acked_at` stamp, heartbeat round
+/// included.
+fn push_stamped_read(
+    queue: &mut PendingReadQueue<C>,
+    read_log_id: &ReadLogId<C>,
+    min_quorum_acked_at: SendStamp<InstantOf<C>>,
+    deadline: InstantOf<C>,
+    node_id: u64,
+) -> ReadRx {
+    let (tx, rx) = C::oneshot();
+    let linearizer = Linearizer::new(node_id, *read_log_id.log_id(), None, None);
+    let pending_read = PendingRead::new(deadline, linearizer, tx);
+    queue.push(min_quorum_acked_at, pending_read);
     rx
 }
 
@@ -325,4 +343,76 @@ fn test_satisfied_takes_precedence_over_expired() {
 
     assert_linearizer(&mut rx, 1, &read_log_id);
     assert!(queue.is_empty());
+}
+
+/// Stamps that share a timestamp are ordered by heartbeat round: a heartbeat of a later round
+/// answers a read queued at the same time, and an acknowledgement of the read's own round does not.
+#[test]
+fn test_drain_satisfied_orders_equal_times_by_heartbeat_round() {
+    let mut queue = PendingReadQueue::<C>::default();
+    let now = C::now();
+    let deadline = now + Duration::from_secs(1);
+    let read_log_id1 = ReadLogId::from_log_id(log_id(1, 1, 1));
+    let read_log_id2 = ReadLogId::from_log_id(log_id(1, 1, 2));
+    let read_log_id3 = ReadLogId::from_log_id(log_id(1, 1, 3));
+
+    tracing::info!("queue a round-2 read before two round-1 reads, all at one timestamp");
+    let mut rx1 = push_stamped_read(&mut queue, &read_log_id1, SendStamp::new(now, 2), deadline, 1);
+    let mut rx2 = push_stamped_read(&mut queue, &read_log_id2, SendStamp::new(now, 1), deadline, 2);
+    let mut rx3 = push_stamped_read(&mut queue, &read_log_id3, SendStamp::new(now, 1), deadline, 3);
+
+    tracing::info!("an acknowledgement of round 1 does not exceed the round-1 thresholds");
+    {
+        queue.drain_satisfied(SendStamp::new(now, 1), None);
+        for rx in [&mut rx1, &mut rx2, &mut rx3] {
+            assert_eq!(Some(TryRecvError::Empty), rx.try_recv().err());
+        }
+        assert_eq!(Some(deadline), queue.earliest_deadline());
+    }
+
+    tracing::info!("round 2 at the same time answers both round-1 reads and keeps the round-2 read");
+    {
+        queue.drain_satisfied(SendStamp::new(now, 2), None);
+        assert_linearizer(&mut rx2, 2, &read_log_id2);
+        assert_linearizer(&mut rx3, 3, &read_log_id3);
+        assert_eq!(Some(TryRecvError::Empty), rx1.try_recv().err());
+        assert_eq!(Some(deadline), queue.earliest_deadline());
+    }
+
+    tracing::info!("round 3 at the same time answers the round-2 read");
+    {
+        queue.drain_satisfied(SendStamp::new(now, 3), None);
+        assert_linearizer(&mut rx1, 1, &read_log_id1);
+        assert_eq!(None, queue.earliest_deadline());
+        assert!(queue.is_empty());
+    }
+}
+
+/// The timestamp decides before the heartbeat round: no round at an earlier time answers a later
+/// read, and a later time answers it even at round 0.
+#[test]
+fn test_drain_satisfied_orders_by_time_before_heartbeat_round() {
+    let mut queue = PendingReadQueue::<C>::default();
+    let now = C::now();
+    let deadline = now + Duration::from_secs(1);
+    let read_at = now + Duration::from_millis(10);
+    let read_log_id = ReadLogId::from_log_id(log_id(1, 1, 1));
+
+    tracing::info!("queue a round-0 read at a time after `now`");
+    let mut rx = push_stamped_read(&mut queue, &read_log_id, SendStamp::new(read_at, 0), deadline, 1);
+
+    tracing::info!("the highest round at `now` leaves the read pending");
+    {
+        queue.drain_satisfied(SendStamp::new(now, u64::MAX), None);
+        assert_eq!(Some(TryRecvError::Empty), rx.try_recv().err());
+        assert_eq!(Some(deadline), queue.earliest_deadline());
+    }
+
+    tracing::info!("round 0 at a time after the read's threshold answers it");
+    {
+        queue.drain_satisfied(SendStamp::new(read_at + CLOCK_ADVANCE, 0), None);
+        assert_linearizer(&mut rx, 1, &read_log_id);
+        assert_eq!(None, queue.earliest_deadline());
+        assert!(queue.is_empty());
+    }
 }
