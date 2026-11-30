@@ -7,6 +7,7 @@ use crate::impls::BoxedErrorSource;
 
 /// Error variants related to configuration.
 #[since]
+#[since(version = "0.10.3", change = "added zero append-entries timeout error")]
 #[since(version = "0.10.2", change = "added zero heartbeat interval error")]
 #[since(version = "0.10.2", change = "added zero snapshot log threshold error")]
 #[since(version = "0.10.2", change = "added zero snapshot chunk size error")]
@@ -98,6 +99,11 @@ pub enum ConfigError {
     #[since(version = "0.10.2")]
     #[error("heartbeat_interval must be > 0; use enable_heartbeat to turn heartbeats off")]
     HeartbeatIntervalIs0,
+
+    /// The `append_entries_timeout` configuration must be greater than 0.
+    #[since(version = "0.10.3")]
+    #[error("append_entries_timeout must be > 0")]
+    AppendEntriesTimeoutIs0,
 
     /// Heartbeat suppression must not delay a heartbeat past a follower's election timeout.
     #[since(version = "0.10.1", change = "the bound no longer adds a tick interval")]

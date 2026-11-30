@@ -212,6 +212,89 @@ fn test_heartbeat_interval_must_be_positive() {
 }
 
 #[test]
+fn test_append_entries_timeout() {
+    use std::time::Duration;
+
+    // When unset, `append_entries_timeout()` falls back to `heartbeat_interval`.
+    let config = Config::default().validate().unwrap();
+    assert_eq!(None, config.append_entries_timeout);
+    assert_eq!(Duration::from_millis(50), config.append_entries_timeout());
+
+    let config = Config {
+        heartbeat_interval: 500,
+        election_timeout_min: 1500,
+        election_timeout_max: 3000,
+        ..Default::default()
+    }
+    .validate()
+    .unwrap();
+    assert_eq!(Duration::from_millis(500), config.append_entries_timeout());
+
+    // An explicit timeout may exceed both `heartbeat_interval` and `election_timeout_max`.
+    let config = Config {
+        append_entries_timeout: Some(Duration::from_secs(2)),
+        ..Default::default()
+    }
+    .validate()
+    .unwrap();
+    assert_eq!(Some(Duration::from_secs(2)), config.append_entries_timeout);
+    assert_eq!(Duration::from_secs(2), config.append_entries_timeout());
+
+    // Any positive duration is valid; zero is rejected.
+    let config = Config {
+        append_entries_timeout: Some(Duration::from_nanos(1)),
+        ..Default::default()
+    }
+    .validate()
+    .unwrap();
+    assert_eq!(Duration::from_nanos(1), config.append_entries_timeout());
+
+    let config = Config {
+        append_entries_timeout: Some(Duration::ZERO),
+        ..Default::default()
+    };
+    assert_eq!(Err(ConfigError::AppendEntriesTimeoutIs0), config.validate().map(|_| ()));
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn test_append_entries_timeout_serde() -> anyhow::Result<()> {
+    use std::time::Duration;
+
+    // Serializes as a duration string in JSON and round-trips.
+    let config = Config {
+        append_entries_timeout: Some(Duration::from_secs(5)),
+        ..Default::default()
+    };
+    let mut value = serde_json::to_value(&config)?;
+    assert_eq!(serde_json::json!("5s"), value["append_entries_timeout"]);
+    let decoded: Config = serde_json::from_value(value.clone())?;
+    assert_eq!(Some(Duration::from_secs(5)), decoded.append_entries_timeout);
+
+    // Accepts duration strings with whitespace and units such as "100 ms".
+    value["append_entries_timeout"] = serde_json::json!("100 ms");
+    let decoded: Config = serde_json::from_value(value.clone())?;
+    assert_eq!(Some(Duration::from_millis(100)), decoded.append_entries_timeout);
+
+    // Also accepts standard Duration objects.
+    value["append_entries_timeout"] = serde_json::json!({ "secs": 1, "nanos": 500_000_000 });
+    let decoded: Config = serde_json::from_value(value.clone())?;
+    assert_eq!(Some(Duration::from_millis(1500)), decoded.append_entries_timeout);
+
+    // Omitting the field defaults to None.
+    value.as_object_mut().unwrap().remove("append_entries_timeout");
+    let decoded: Config = serde_json::from_value(value)?;
+    assert_eq!(None, decoded.append_entries_timeout);
+
+    // Round-trips through binary (non-human-readable) bincode.
+    let encoded = bincode::serialize(&config)?;
+    let decoded: Config = bincode::deserialize(&encoded)?;
+    assert_eq!(Some(Duration::from_secs(5)), decoded.append_entries_timeout);
+
+    Ok(())
+}
+
+#[test]
 fn test_snapshot_logs_since_last_must_be_positive() {
     let config = Config {
         snapshot_policy: SnapshotPolicy::LogsSinceLast(0),
@@ -425,6 +508,8 @@ fn test_v09_config_deserializes() -> anyhow::Result<()> {
 
     let config: Config = serde_json::from_str(v09)?;
 
+    assert_eq!(None, config.append_entries_timeout);
+    assert_eq!(std::time::Duration::from_millis(50), config.append_entries_timeout());
     assert_eq!(None, config.api_batch_capacity);
     assert_eq!(4096, config.api_batch_capacity());
     assert_eq!(None, config.api_batch_linger_ms);

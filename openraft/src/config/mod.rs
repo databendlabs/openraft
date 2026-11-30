@@ -38,6 +38,8 @@
 
 #[allow(clippy::module_inception)]
 mod config;
+#[cfg(any(feature = "clap", feature = "serde", test))]
+mod duration;
 mod error;
 #[cfg(feature = "clap")]
 mod parser;

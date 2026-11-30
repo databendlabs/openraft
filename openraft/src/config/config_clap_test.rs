@@ -468,3 +468,26 @@ fn test_config_heartbeat_interval() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn test_config_append_entries_timeout() -> anyhow::Result<()> {
+    let config = Config::build(&["foo"])?;
+    assert_eq!(None, config.append_entries_timeout);
+    assert_eq!(Duration::from_millis(50), config.append_entries_timeout());
+
+    let config = Config::build(&["foo", "--append-entries-timeout=5s"])?;
+    assert_eq!(Some(Duration::from_secs(5)), config.append_entries_timeout);
+    assert_eq!(Duration::from_secs(5), config.append_entries_timeout());
+
+    let config = Config::build(&["foo", "--append-entries-timeout", "100 ms"])?;
+    assert_eq!(Some(Duration::from_millis(100)), config.append_entries_timeout);
+    assert_eq!(Duration::from_millis(100), config.append_entries_timeout());
+
+    let zero = Config::build(&["foo", "--append-entries-timeout=0ms"]);
+    assert_eq!(Err(ConfigError::AppendEntriesTimeoutIs0), zero.map(|_| ()));
+
+    let invalid = Config::build(&["foo", "--append-entries-timeout=250"]);
+    assert!(matches!(invalid, Err(ConfigError::ParseError { .. })));
+
+    Ok(())
+}
