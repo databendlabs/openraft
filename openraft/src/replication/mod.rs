@@ -139,7 +139,7 @@ where
     /// [`BackoffState::consumer`](crate::replication::backoff_state::BackoffState::consumer).
     /// See [issue #1723](https://github.com/databendlabs/openraft/issues/1723) for the
     /// invariant these two pieces must maintain together.
-    backoff_state: BackoffState,
+    backoff_state: BackoffState<C>,
 }
 
 impl<C, N, LS> ReplicationCore<C, N, LS>
