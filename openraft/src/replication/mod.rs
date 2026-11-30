@@ -139,7 +139,7 @@ where
     /// [`BackoffState::consumer`](crate::replication::backoff_state::BackoffState::consumer).
     /// See [issue #1723](https://github.com/databendlabs/openraft/issues/1723) for the
     /// invariant these two pieces must maintain together.
-    backoff_state: BackoffState,
+    backoff_state: BackoffState<C>,
 }
 
 impl<C, N, LS> ReplicationCore<C, N, LS>
@@ -159,7 +159,6 @@ where
         network: N::Network,
         log_reader: LS::LogReader,
         event_watcher: EventWatcher<C>,
-        backoff_reset_rx: WatchReceiverOf<C, ()>,
         span: tracing::Span,
     ) -> JoinHandleOf<C, Result<(), ReplicationClosed>> {
         tracing::debug!(
@@ -168,6 +167,9 @@ where
             replication_context.target,
             remote_matched.display()
         );
+
+        let backoff_reset_tx = replication_context.backoff_reset_tx.clone();
+        let backoff_reset_rx = backoff_reset_tx.subscribe();
 
         let this = Self {
             replication_context,
@@ -178,7 +180,7 @@ where
             event_watcher,
             network: Some(network),
             remote_matched,
-            backoff_state: BackoffState::new(),
+            backoff_state: BackoffState::new(backoff_reset_tx),
             next_action: None,
         };
 
@@ -267,7 +269,7 @@ where
     /// lock of `log_reader`, and checks under the lock, before and after the read, that its
     /// session has not ended. So once this has taken the lock, no read runs or can start: RaftCore
     /// may purge any log, see [`Self::confirm_clear()`] and [`Notification::ReplicationStopped`].
-    async fn wait_for_reads(&self) {
+    async fn wait_for_reads(&mut self) {
         drop(self.log_reader.lock().await);
     }
 

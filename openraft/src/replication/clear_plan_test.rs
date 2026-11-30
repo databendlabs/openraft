@@ -346,7 +346,7 @@ fn spawn_replication_with_config(
     let submitted = IOId::new_log_io(vote.clone(), Some(log_id(1, 1, 20)));
     let (io_tx, io_rx) = C::watch_channel(submitted);
     let (cancel_tx, cancel_rx) = C::watch_channel(());
-    let (backoff_reset_tx, backoff_reset_rx) = C::watch_channel(());
+    let (backoff_reset_tx, _) = C::watch_channel(());
     let (probe_tx, quorum_loss_probe_rx) = C::watch_channel(None);
     let (tx_notify, notifications) = C::mpsc(16);
     let (reads_tx, reads) = C::watch_channel(0);
@@ -364,6 +364,7 @@ fn spawn_replication_with_config(
         config: Arc::new(config),
         tx_notify,
         cancel_rx,
+        backoff_reset_tx: backoff_reset_tx.clone(),
         replicate_batch: SharedReplicateBatch::new(),
         quorum_loss_probe_rx,
     };
@@ -392,7 +393,6 @@ fn spawn_replication_with_config(
         network,
         log,
         event_watcher,
-        backoff_reset_rx,
         tracing::Span::none(),
     );
 
