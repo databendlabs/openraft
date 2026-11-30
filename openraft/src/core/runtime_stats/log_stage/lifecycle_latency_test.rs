@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+#[cfg(feature = "runtime-stats")]
+use crate::core::runtime_stats::log_stage::LogStageHistograms;
 use crate::core::runtime_stats::log_stage::LogStages;
 use crate::core::stage::Stage;
 use crate::engine::testing::UTConfig;
@@ -20,6 +22,29 @@ fn record_all(latency: &mut LS, right_boundary: u64, times: [InstantOf<C>; 6]) {
     latency.persisted(right_boundary, times[3]);
     latency.committed(right_boundary, times[4]);
     latency.applied(right_boundary, times[5]);
+}
+
+/// Assert that `latency` computes the histograms that the given segments give, built here from the
+/// intervals alone.
+///
+/// Each item of `segments` is a segment's entry count and its intervals in microseconds:
+/// proposed→received, received→submitted, submitted→persisted, persisted→committed,
+/// committed→applied, and proposed→applied.
+#[cfg(feature = "runtime-stats")]
+#[track_caller]
+fn assert_histograms(latency: &LS, segments: &[(u64, [u64; 6])]) {
+    let mut want = LogStageHistograms::new();
+    for &(n, [received, submitted, persisted, committed, applied, end_to_end]) in segments {
+        want.proposed_to_received.record_n(received, n);
+        want.received_to_submitted.record_n(submitted, n);
+        want.submitted_to_persisted.record_n(persisted, n);
+        want.persisted_to_committed.record_n(committed, n);
+        want.committed_to_applied.record_n(applied, n);
+        want.proposed_to_applied.record_n(end_to_end, n);
+    }
+
+    let got = latency.compute_histograms();
+    assert!(want == got, "want:\n{want}got:\n{got}");
 }
 
 #[test]
@@ -108,26 +133,43 @@ fn test_segment_iter_misaligned_boundaries() {
     assert_eq!(segments[2].values[Stage::Received.index()], t(11));
 }
 
+/// Stages that record batches of different sizes evict different boundaries. The observation
+/// starts at the greatest boundary evicted, so a smaller one evicted later does not bring back the
+/// logs that an earlier eviction discarded.
 #[test]
 fn test_segment_iter_different_begin() {
     let base = C::now();
-    let t = |ms: u64| instant_at(base, ms);
+    // A distinct timestamp for each stage and batch, increasing in stage order.
+    let at = |stage: Stage, right: u64| instant_at(base, 100 * stage.index() as u64 + right);
 
     let mut latency = LS::new(2, 0);
 
-    let t1 = [t(1); 6];
-    let t2 = [t(2); 6];
-    let t3 = [t(3); 6];
-    record_all(&mut latency, 10, t1);
-    record_all(&mut latency, 20, t2);
-    record_all(&mut latency, 30, t3);
+    // Batches of five logs: the first three stages evict 5, 10, 15, then 20.
+    for right in [5, 10, 15, 20, 25, 30] {
+        latency.proposed(right, at(Stage::Proposed, right));
+        latency.received(right, at(Stage::Received, right));
+        latency.submitted(right, at(Stage::Submitted, right));
+    }
+    // Batches of ten logs: the last three stages evict only 10.
+    for right in [10, 20, 30] {
+        latency.persisted(right, at(Stage::Persisted, right));
+        latency.committed(right, at(Stage::Committed, right));
+        latency.applied(right, at(Stage::Applied, right));
+    }
 
-    let segments: Vec<_> = latency.segments().collect();
-    assert_eq!(segments.len(), 2);
-    assert_eq!(segments[0].range, 10..20);
-    assert_eq!(segments[0].values[Stage::Proposed.index()], t(2));
-    assert_eq!(segments[1].range, 20..30);
-    assert_eq!(segments[1].values[Stage::Proposed.index()], t(3));
+    // The first three stages come from their batch ending at `right`, the last three from their
+    // batch ending at 30.
+    let values = |right: u64| {
+        [
+            at(Stage::Proposed, right),
+            at(Stage::Received, right),
+            at(Stage::Submitted, right),
+            at(Stage::Persisted, 30),
+            at(Stage::Committed, 30),
+            at(Stage::Applied, 30),
+        ]
+    };
+    assert_eq!(vec![(20..25, values(25)), (25..30, values(30))], segments_of(&latency));
 }
 
 #[test]
@@ -434,9 +476,12 @@ fn test_exclude_keeps_the_observed_prefix_and_the_queued_suffix() {
 
     let suffix = [queued[0], queued[0], queued[0], queued[1], done[0], done[1]];
     assert_eq!(vec![(0..5, t1), (21..24, suffix)], segments_of(&latency));
-    // Without the feature the histograms record nothing.
+    // Without the feature the histograms record nothing. The excluded logs record no sample.
     #[cfg(feature = "runtime-stats")]
-    assert_eq!(5 + 3, latency.compute_histograms().proposed_to_applied.total());
+    assert_histograms(&latency, &[
+        (5, [1_000, 1_000, 1_000, 1_000, 1_000, 5_000]),
+        (3, [0, 0, 1_000, 9_000, 1_000, 11_000]),
+    ]);
 }
 
 /// A node that installs a snapshot before it observes any log starts the observation after the
@@ -483,4 +528,66 @@ fn test_exclude_merges_and_stays_bounded() {
         segments_of(&latency),
         "a third range forgets the history before 2..6"
     );
+}
+
+/// Each histogram records the interval between its own two stages, in microseconds, once for each
+/// log that a segment covers.
+#[cfg(feature = "runtime-stats")]
+#[test]
+fn test_compute_histograms_records_each_interval_per_log() {
+    let base = C::now();
+    let at = |micros: u64| base + Duration::from_micros(micros);
+    let mut latency = LS::new(10, 0);
+
+    record_all(&mut latency, 2, [0, 2, 5, 10, 17, 28].map(at));
+    record_all(&mut latency, 5, [100, 104, 110, 118, 130, 147].map(at));
+
+    assert_histograms(&latency, &[(2, [2, 3, 5, 7, 11, 28]), (3, [4, 6, 8, 12, 17, 47])]);
+}
+
+/// A follower observes its logs from their submission on: the proposal and receipt backfilled from
+/// the submission record zero intervals, and the proposed→applied interval starts at the
+/// submission.
+#[cfg(feature = "runtime-stats")]
+#[test]
+fn test_compute_histograms_of_backfilled_stages_are_zero() {
+    let base = C::now();
+    let at = |micros: u64| base + Duration::from_micros(micros);
+    let mut latency = LS::new(10, 0);
+
+    latency.submitted(3, at(10));
+    latency.persisted(3, at(15));
+    latency.committed(3, at(21));
+    latency.applied(3, at(30));
+
+    assert_histograms(&latency, &[(3, [0, 0, 5, 6, 9, 20])]);
+}
+
+/// A stage recorded before the stage preceding it, here a submission at 1µs after a receipt at 4µs,
+/// records a zero interval. Every other interval is still measured between its own two stages, so
+/// proposed→applied is not the sum of the steps.
+#[cfg(feature = "runtime-stats")]
+#[test]
+fn test_compute_histograms_saturates_a_reversed_interval_to_zero() {
+    let base = C::now();
+    let at = |micros: u64| base + Duration::from_micros(micros);
+    let mut latency = LS::new(10, 0);
+
+    record_all(&mut latency, 1, [0, 4, 1, 3, 5, 6].map(at));
+
+    assert_histograms(&latency, &[(1, [4, 0, 2, 2, 1, 6])]);
+}
+
+/// A histogram records an interval in whole microseconds, dropping the fraction rather than
+/// rounding it.
+#[cfg(feature = "runtime-stats")]
+#[test]
+fn test_compute_histograms_truncates_to_whole_microseconds() {
+    let base = C::now();
+    let at = |nanos: u64| base + Duration::from_nanos(nanos);
+    let mut latency = LS::new(10, 0);
+
+    record_all(&mut latency, 1, [0, 1_900, 4_700, 5_500, 7_200, 7_900].map(at));
+
+    assert_histograms(&latency, &[(1, [1, 2, 0, 1, 0, 7])]);
 }
