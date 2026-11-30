@@ -63,9 +63,9 @@ dependencies = [
 
 [[package]]
 name = "anyerror"
-version = "0.1.13"
+version = "0.1.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "71add24cc141a1e8326f249b74c41cfd217aeb2a67c9c6cf9134d175469afd49"
+checksum = "048b0637d8284a32a368190259b060cf72ced34103b7ded49d233799f7a59272"
 dependencies = [
  "serde",
 ]

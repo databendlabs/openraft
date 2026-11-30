@@ -16,7 +16,7 @@ repository = "https://github.com/databendlabs/openraft"
 
 
 [workspace.dependencies]
-anyerror           = { version = "0.1.10" }
+anyerror           = { version = "0.1.14" }
 anyhow             = { version = "1.0.63" }
 backoff-series     = { version = "0.1.1" }
 clap               = { version = "4.1.11", features = ["derive", "env"] }
