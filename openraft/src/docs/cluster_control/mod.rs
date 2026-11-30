@@ -16,6 +16,10 @@ pub mod node_lifecycle {
     #![doc = include_str!("node-lifecycle.md")]
 }
 
+pub mod cluster_recovery {
+    #![doc = include_str!("cluster-recovery.md")]
+}
+
 pub mod monitoring_maintenance {
     #![doc = include_str!("monitoring-maintenance.md")]
 }

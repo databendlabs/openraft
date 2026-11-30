@@ -18,6 +18,7 @@ To maintain an Openraft cluster, e.g., add or remove nodes, refer to
   - [`grid_membership`](https://docs.rs/openraft-membership/latest/openraft_membership/docs/grid/index.html) explains how to choose the voter grid of `GridMembership`;
   - [`explicit_membership`](https://docs.rs/openraft-membership/latest/openraft_membership/docs/explicit/index.html) explains how to list the quorums of `ExplicitMembership`;
   - [`node lifecycle`](`crate::docs::cluster_control::node_lifecycle`) describes the transition of a node's state;
+  - [`cluster_recovery`](`crate::docs::cluster_control::cluster_recovery`) describes how to replace a failed node and how to recover after a quorum is permanently lost;
 
 When upgrading an Openraft application, consult:
 - [`upgrade_guide`](crate::docs::upgrade_guide) :

@@ -61,6 +61,12 @@ See: [`node_lifecycle`]
 
 Handle node addition (learner → voter promotion), removal, and failure scenarios.
 
+### Node Replacement and Quorum Loss
+
+See: [`cluster_recovery`]
+
+Choose between first bootstrap, replacing a failed node, and recovering after a quorum is permanently lost, and follow the procedure for each.
+
 ### Monitoring and Maintenance
 
 See: [`monitoring_maintenance`]
@@ -91,4 +97,5 @@ Keep a voter from campaigning, hand over leadership and check that it moved, and
 [`provided_memberships`]: https://docs.rs/openraft-membership/latest/openraft_membership/docs/index.html
 [`election_quorum`]: `crate::docs::protocol::election_quorum`
 [`node_lifecycle`]: `crate::docs::cluster_control::node_lifecycle`
+[`cluster_recovery`]: `crate::docs::cluster_control::cluster_recovery`
 [`monitoring_maintenance`]: `crate::docs::cluster_control::monitoring_maintenance`
