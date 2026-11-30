@@ -82,7 +82,10 @@ fn test_purge_log_same_leader_as_prev_last_purged() -> anyhow::Result<()> {
     assert_eq!(Some(&log_id(4, 1, 6)), lh.state.last_log_id());
 
     assert_eq!(
-        vec![Command::PurgeLog { upto: log_id(2, 1, 3) }],
+        vec![Command::PurgeLog {
+            upto: log_id(2, 1, 3),
+            can_postpone: true,
+        }],
         lh.output.take_commands()
     );
 
@@ -106,7 +109,10 @@ fn test_purge_log_to_last_key_log() -> anyhow::Result<()> {
     assert_eq!(Some(&log_id(4, 1, 6)), lh.state.last_log_id());
 
     assert_eq!(
-        vec![Command::PurgeLog { upto: log_id(2, 1, 4) }],
+        vec![Command::PurgeLog {
+            upto: log_id(2, 1, 4),
+            can_postpone: true,
+        }],
         lh.output.take_commands()
     );
 
@@ -130,7 +136,10 @@ fn test_purge_log_go_pass_last_key_log() -> anyhow::Result<()> {
     assert_eq!(Some(&log_id(4, 1, 6)), lh.state.last_log_id());
 
     assert_eq!(
-        vec![Command::PurgeLog { upto: log_id(4, 1, 5) }],
+        vec![Command::PurgeLog {
+            upto: log_id(4, 1, 5),
+            can_postpone: true,
+        }],
         lh.output.take_commands()
     );
 
@@ -140,7 +149,7 @@ fn test_purge_log_go_pass_last_key_log() -> anyhow::Result<()> {
 #[test]
 fn test_purge_log_to_last_log_id() -> anyhow::Result<()> {
     // Setup: purged at 2, leader 2 at 3-4, leader 4 at 5-6
-    // Purge to 6 (at last log)
+    // Purge to 6 (at last log): the purge stays inside the stored log
     let mut eng = eng();
 
     let mut lh = eng.log_handler();
@@ -155,7 +164,10 @@ fn test_purge_log_to_last_log_id() -> anyhow::Result<()> {
     assert_eq!(Some(&log_id(4, 1, 6)), lh.state.last_log_id());
 
     assert_eq!(
-        vec![Command::PurgeLog { upto: log_id(4, 1, 6) }],
+        vec![Command::PurgeLog {
+            upto: log_id(4, 1, 6),
+            can_postpone: true,
+        }],
         lh.output.take_commands()
     );
 
@@ -165,7 +177,7 @@ fn test_purge_log_to_last_log_id() -> anyhow::Result<()> {
 #[test]
 fn test_purge_log_go_pass_last_log_id() -> anyhow::Result<()> {
     // Setup: purged at 2, leader 2 at 3-4, leader 4 at 5-6
-    // Purge to 7 (beyond last log)
+    // Purge to 7 (beyond last log): the log writes behind the purge must wait for it
     let mut eng = eng();
 
     let mut lh = eng.log_handler();
@@ -180,7 +192,10 @@ fn test_purge_log_go_pass_last_log_id() -> anyhow::Result<()> {
     assert_eq!(Some(&log_id(4, 1, 7)), lh.state.last_log_id());
 
     assert_eq!(
-        vec![Command::PurgeLog { upto: log_id(4, 1, 7) }],
+        vec![Command::PurgeLog {
+            upto: log_id(4, 1, 7),
+            can_postpone: false,
+        }],
         lh.output.take_commands()
     );
 
@@ -205,7 +220,10 @@ fn test_purge_log_to_higher_leader_lgo() -> anyhow::Result<()> {
     assert_eq!(Some(&log_id(5, 1, 7)), lh.state.last_log_id());
 
     assert_eq!(
-        vec![Command::PurgeLog { upto: log_id(5, 1, 7) }],
+        vec![Command::PurgeLog {
+            upto: log_id(5, 1, 7),
+            can_postpone: false,
+        }],
         lh.output.take_commands()
     );
 
@@ -270,7 +288,10 @@ fn test_schedule_policy_based_purge() -> anyhow::Result<()> {
     lh.purge_log();
 
     assert_eq!(
-        vec![Command::PurgeLog { upto: log_id(2, 1, 4) }],
+        vec![Command::PurgeLog {
+            upto: log_id(2, 1, 4),
+            can_postpone: true,
+        }],
         lh.output.take_commands()
     );
 

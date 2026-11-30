@@ -170,12 +170,31 @@ where
 
     /// Purge log from the beginning to `upto`, inclusive.
     ///
-    /// It runs once the snapshot covers `upto`, and once no replication task that RaftCore closed
-    /// may still read the log; until then it waits at the front of the queue. See
-    /// [`RaftCore::lingering_replications`].
+    /// Runs once the snapshot covers `upto` and no closed replication task may still read the log
+    /// (see [`RaftCore::lingering_replications`]).
+    ///
+    /// When waiting, a purge with `can_postpone: true` moves to
+    /// [`EngineOutput::postponed_commands`] so later commands can proceed; a purge with
+    /// `can_postpone: false` stays at the front of the main queue so later log writes wait for it.
     ///
     /// [`RaftCore::lingering_replications`]: crate::core::RaftCore::lingering_replications
-    PurgeLog { upto: LogIdOf<C> },
+    /// [`EngineOutput::postponed_commands`]: crate::engine::EngineOutput::postponed_commands
+    PurgeLog {
+        upto: LogIdOf<C>,
+
+        /// Whether this purge can move to [`EngineOutput::postponed_commands`] when not yet ready.
+        ///
+        /// `true` when `upto` is within the stored log: later appends continue from the existing
+        /// last log entry, so running them before this purge leaves no hole.
+        ///
+        /// `false` when `upto` is past the last log (for example, when a follower installs a
+        /// snapshot beyond its local log): later appends continue after `upto` and would leave a
+        /// hole in [`RaftLogStorage`] if they ran first.
+        ///
+        /// [`EngineOutput::postponed_commands`]: crate::engine::EngineOutput::postponed_commands
+        /// [`RaftLogStorage`]: crate::storage::RaftLogStorage
+        can_postpone: bool,
+    },
 
     /// Delete logs that have conflicted with the leader from a follower/learner after log id
     /// `after`, exclusive.
@@ -284,7 +303,9 @@ where
             Command::SaveVote { vote } => write!(f, "SaveVote: {}", vote),
             Command::SendVote { vote_req } => write!(f, "SendVote: {}", vote_req),
             Command::SendPreVote { vote_req } => write!(f, "SendPreVote: {}", vote_req),
-            Command::PurgeLog { upto } => write!(f, "PurgeLog: upto: {}", upto),
+            Command::PurgeLog { upto, can_postpone } => {
+                write!(f, "PurgeLog: upto: {}, can_postpone: {}", upto, can_postpone)
+            }
             Command::TruncateLog { after } => write!(f, "TruncateLog: after: {}", after.display()),
             Command::StateMachine { command } => write!(f, "StateMachine: command: {}", command),
             Command::Respond { when, resp } => write!(f, "Respond: when: {}, resp: {}", when.display(), resp),
@@ -325,7 +346,7 @@ where
             (Command::SaveVote { vote },                       Command::SaveVote { vote: b })                                        => vote == b,
             (Command::SendVote { vote_req },                   Command::SendVote { vote_req: b }, )                                  => vote_req == b,
             (Command::SendPreVote { vote_req },                Command::SendPreVote { vote_req: b }, )                               => vote_req == b,
-            (Command::PurgeLog { upto },                       Command::PurgeLog { upto: b })                                        => upto == b,
+            (Command::PurgeLog { upto, can_postpone },         Command::PurgeLog { upto: b, can_postpone: pb })                      => upto == b && can_postpone == pb,
             (Command::TruncateLog { after },                   Command::TruncateLog { after: b }, )                                  => after == b,
             (Command::Respond { when, resp: send },            Command::Respond { when: b_when, resp: b })                           => send == b && when == b_when,
             (Command::StateMachine { command },                Command::StateMachine { command: b })                                 => command == b,
@@ -436,7 +457,7 @@ where
             Command::SaveVote { .. }                  => None,
             Command::TruncateLog { .. }               => None,
 
-            Command::PurgeLog { upto }                => Some(Condition::Snapshot { log_id: upto.clone() }),
+            Command::PurgeLog { upto, .. }            => Some(Condition::Snapshot { log_id: upto.clone() }),
 
             Command::ReplicateCommitted { .. }        => None,
             Command::BroadcastHeartbeat { .. }        => None,
