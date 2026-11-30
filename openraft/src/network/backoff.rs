@@ -1,4 +1,7 @@
+use std::iter::Peekable;
 use std::time::Duration;
+
+use openraft_macros::since;
 
 use crate::OptionalSend;
 use crate::base::BoxIterator;
@@ -13,7 +16,7 @@ use crate::base::BoxIterator;
 ///
 /// Every policy of [`Config::backoff`](crate::Config::backoff) is infinite.
 pub struct Backoff {
-    inner: BoxIterator<'static, Duration>,
+    inner: Peekable<BoxIterator<'static, Duration>>,
 }
 
 impl Backoff {
@@ -21,7 +24,14 @@ impl Backoff {
     ///
     /// `iter` should be infinite: see [`Backoff`] for what happens after it ends.
     pub fn new(iter: impl Iterator<Item = Duration> + OptionalSend + 'static) -> Self {
-        Self { inner: Box::new(iter) }
+        let iter: BoxIterator<'static, Duration> = Box::new(iter);
+        Self { inner: iter.peekable() }
+    }
+
+    /// Return a reference to the next delay without advancing the iterator.
+    #[since(version = "0.10.3")]
+    pub fn peek(&mut self) -> Option<&Duration> {
+        self.inner.peek()
     }
 }
 

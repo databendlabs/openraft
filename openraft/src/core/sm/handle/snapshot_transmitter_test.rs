@@ -104,6 +104,7 @@ fn cancel_snapshot_acquisition_before_delivery_or_response() {
                 cmd_tx: cmd_tx.downgrade(),
             };
             let (cancel_tx, cancel_rx) = C::watch_channel(());
+            let (backoff_reset_tx, _) = C::watch_channel(());
             let (_probe_tx, quorum_loss_probe_rx) = C::watch_channel(None);
             let (tx_notify, mut rx_notify) = C::mpsc(1);
             let vote = VoteOf::<C>::new(1, 0);
@@ -115,6 +116,7 @@ fn cancel_snapshot_acquisition_before_delivery_or_response() {
                 config: Arc::new(Config::default()),
                 tx_notify,
                 cancel_rx,
+                backoff_reset_tx,
                 replicate_batch: SharedReplicateBatch::new(),
                 quorum_loss_probe_rx,
             };
@@ -261,6 +263,7 @@ fn spawn_transmitter(
         cmd_tx: cmd_tx.downgrade(),
     };
     let (cancel_tx, cancel_rx) = C::watch_channel(());
+    let (backoff_reset_tx, _) = C::watch_channel(());
     let (probe_tx, quorum_loss_probe_rx) = C::watch_channel(None);
     let (tx_notify, rx_notify) = C::mpsc(8);
     let context = ReplicationContext {
@@ -271,6 +274,7 @@ fn spawn_transmitter(
         config: Arc::new(Config::default()),
         tx_notify,
         cancel_rx,
+        backoff_reset_tx,
         replicate_batch: SharedReplicateBatch::new(),
         quorum_loss_probe_rx,
     };
