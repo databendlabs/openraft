@@ -158,6 +158,7 @@ struct CapturedSession {
     /// The responses the session yields, one at a time: a send waits until the replication task has
     /// taken the response before it. Dropping it ends the response stream.
     responses: MpscSenderOf<C, Result<AppendResult<C>, RPCError<C>>>,
+    option: RPCOption,
 }
 
 /// A transport that polls the request stream on a task of its own, as a gRPC client does, and
@@ -217,6 +218,7 @@ impl RaftNetworkV2<C> for PullingNetwork {
             let session = CapturedSession {
                 upload: Box::pin(input),
                 responses,
+                option,
             };
             return Box::pin(async move {
                 if sessions.send(session).await.is_err() || fail_open {
@@ -692,8 +694,9 @@ fn closed_task_lets_the_transport_finish_its_requests() {
         let (responses, pulling) = {
             let plan = InflightId::new(1);
             h.replicate_tx.send(Some(Replicate::new_logs_since(Some(log_id(1, 1, 5)), plan))).unwrap();
-            let CapturedSession { mut upload, responses } =
-                C::timeout(TEST_TIMEOUT, captures.recv()).await.unwrap().unwrap();
+            let CapturedSession {
+                mut upload, responses, ..
+            } = C::timeout(TEST_TIMEOUT, captures.recv()).await.unwrap().unwrap();
 
             let request = C::timeout(TEST_TIMEOUT, upload.next()).await.unwrap().unwrap();
             assert_eq!(vec![EntryOf::<C>::new_blank(log_id(1, 1, 6))], request.entries);
@@ -845,8 +848,9 @@ fn kept_upload_of_an_ended_session_does_not_block_the_next_one() {
         let mut kept = {
             let idle = Replicate::new_logs_since(Some(log_id(1, 1, 20)), InflightId::new(1));
             h.replicate_tx.send(Some(idle)).unwrap();
-            let CapturedSession { mut upload, responses } =
-                C::timeout(TEST_TIMEOUT, captures.recv()).await.unwrap().unwrap();
+            let CapturedSession {
+                mut upload, responses, ..
+            } = C::timeout(TEST_TIMEOUT, captures.recv()).await.unwrap().unwrap();
             let pending = upload.next().now_or_never();
             assert!(pending.is_none(), "the upload should wait for more logs");
 
@@ -898,5 +902,36 @@ fn failed_session_discards_a_running_read_result() {
             "the completed read belongs to an ended session"
         );
         assert_eq!(*h.reads.borrow_watched(), 1);
+    });
+}
+
+/// `stream_append` receives `Config::append_entries_timeout()` as its `RPCOption::hard_ttl()`,
+/// falling back to `heartbeat_interval` when `append_entries_timeout` is unset.
+#[test]
+fn stream_append_uses_append_entries_timeout() {
+    C::run(async {
+        for (append_entries_timeout, expected_ms) in [(None, 50), (Some(2500), 2500)] {
+            let (sessions, mut captures) = C::mpsc(1);
+            let config = Config {
+                heartbeat_interval: 50,
+                append_entries_timeout,
+                ..Default::default()
+            };
+            let (h, _channels) = spawn_replication_with_config(
+                true,
+                false,
+                Session::Capture {
+                    sessions,
+                    fail_first_open: false,
+                },
+                config,
+            );
+
+            let plan = Replicate::new_logs_since(Some(log_id(1, 1, 5)), InflightId::new(1));
+            h.replicate_tx.send(Some(plan)).unwrap();
+
+            let captured = C::timeout(TEST_TIMEOUT, captures.recv()).await.unwrap().unwrap();
+            assert_eq!(Duration::from_millis(expected_ms), captured.option.hard_ttl());
+        }
     });
 }

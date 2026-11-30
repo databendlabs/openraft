@@ -212,6 +212,49 @@ fn test_heartbeat_interval_must_be_positive() {
 }
 
 #[test]
+fn test_append_entries_timeout() {
+    // When unset, `append_entries_timeout()` falls back to `heartbeat_interval`.
+    let config = Config::default().validate().unwrap();
+    assert_eq!(None, config.append_entries_timeout);
+    assert_eq!(std::time::Duration::from_millis(50), config.append_entries_timeout());
+
+    let config = Config {
+        heartbeat_interval: 500,
+        election_timeout_min: 1500,
+        election_timeout_max: 3000,
+        ..Default::default()
+    }
+    .validate()
+    .unwrap();
+    assert_eq!(std::time::Duration::from_millis(500), config.append_entries_timeout());
+
+    // An explicit timeout may exceed both `heartbeat_interval` and `election_timeout_max`.
+    let config = Config {
+        append_entries_timeout: Some(2000),
+        ..Default::default()
+    }
+    .validate()
+    .unwrap();
+    assert_eq!(Some(2000), config.append_entries_timeout);
+    assert_eq!(std::time::Duration::from_millis(2000), config.append_entries_timeout());
+
+    // 1 ms is the smallest valid explicit timeout; 0 is rejected.
+    let config = Config {
+        append_entries_timeout: Some(1),
+        ..Default::default()
+    }
+    .validate()
+    .unwrap();
+    assert_eq!(std::time::Duration::from_millis(1), config.append_entries_timeout());
+
+    let config = Config {
+        append_entries_timeout: Some(0),
+        ..Default::default()
+    };
+    assert_eq!(Err(ConfigError::AppendEntriesTimeoutIs0), config.validate().map(|_| ()));
+}
+
+#[test]
 fn test_snapshot_logs_since_last_must_be_positive() {
     let config = Config {
         snapshot_policy: SnapshotPolicy::LogsSinceLast(0),
@@ -425,6 +468,8 @@ fn test_v09_config_deserializes() -> anyhow::Result<()> {
 
     let config: Config = serde_json::from_str(v09)?;
 
+    assert_eq!(None, config.append_entries_timeout);
+    assert_eq!(std::time::Duration::from_millis(50), config.append_entries_timeout());
     assert_eq!(None, config.api_batch_capacity);
     assert_eq!(4096, config.api_batch_capacity());
     assert_eq!(None, config.api_batch_linger_ms);
