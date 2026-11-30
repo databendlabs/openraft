@@ -24,6 +24,7 @@ use crate::type_config::alias::CommittedVoteOf;
 use crate::type_config::alias::InstantOf;
 use crate::type_config::alias::MpscSenderOf;
 use crate::type_config::alias::WatchReceiverOf;
+use crate::type_config::alias::WatchSenderOf;
 use crate::vote::raft_vote::RaftVote;
 
 /// Shared context for replication tasks.
@@ -59,6 +60,13 @@ where C: RaftTypeConfig
     ///
     /// When the sender is dropped, this signals that replication should stop.
     pub(crate) cancel_rx: WatchReceiverOf<C, ()>,
+
+    /// Watch channel sender for resetting replication backoff.
+    ///
+    /// Shared with [`ReplicationHandle`](crate::replication::replication_handle::ReplicationHandle)
+    /// so external resets and successful responses signal the same channel. `ReplicationCore`
+    /// subscribes to it via [`WatchSender::subscribe`](rt::WatchSender::subscribe).
+    pub(crate) backoff_reset_tx: WatchSenderOf<C, ()>,
 
     /// Shared histogram for recording replication batch sizes.
     pub(crate) replicate_batch: SharedReplicateBatch,
@@ -148,7 +156,7 @@ where C: RaftTypeConfig
     /// Report a storage failure to [`RaftCore`].
     ///
     /// [`RaftCore`]: crate::core::RaftCore
-    pub(crate) async fn notify_storage_error(&self, error: StorageError<C>) {
+    pub(crate) async fn notify_storage_error(&mut self, error: StorageError<C>) {
         self.tx_notify.send(Notification::StorageError { error }).await.ok();
     }
 
@@ -156,7 +164,7 @@ where C: RaftTypeConfig
     /// dropped, answering the clear request `inflight_id`.
     ///
     /// [`RaftCore`]: crate::core::RaftCore
-    pub(crate) async fn notify_cleared(&self, inflight_id: InflightId) {
+    pub(crate) async fn notify_cleared(&mut self, inflight_id: InflightId) {
         self.tx_notify
             .send(Notification::ReplicateCleared {
                 stream_id: self.stream_id,
@@ -171,7 +179,7 @@ where C: RaftTypeConfig
     /// more.
     ///
     /// [`RaftCore`]: crate::core::RaftCore
-    pub(crate) async fn notify_stopped(&self) {
+    pub(crate) async fn notify_stopped(&mut self) {
         let stopped = Notification::ReplicationStopped {
             stream_id: self.stream_id,
             target: self.target.clone(),
@@ -184,7 +192,7 @@ where C: RaftTypeConfig
     /// Any successful exchange with the target also proves the leader is still reachable, so this
     /// doubles as a heartbeat acknowledgement. A replication request belongs to no heartbeat round,
     /// so its stamp has round `0`.
-    pub(crate) async fn notify_heartbeat_progress(&self, sending_time: InstantOf<C>) {
+    pub(crate) async fn notify_heartbeat_progress(&mut self, sending_time: InstantOf<C>) {
         self.tx_notify
             .send(Notification::HeartbeatProgress {
                 stream_id: self.stream_id,
@@ -202,7 +210,7 @@ where C: RaftTypeConfig
     ///
     /// [`RaftCore`]: crate::core::RaftCore
     pub(crate) async fn notify_progress(
-        &self,
+        &mut self,
         result: Result<ReplicationResult<C>, String>,
         inflight_id: Option<InflightId>,
         hint: Option<ConflictHint<C>>,

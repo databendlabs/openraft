@@ -12,14 +12,18 @@
 //! until the session ends (see
 //! [issue #1723](https://github.com/databendlabs/openraft/issues/1723)).
 
+use std::iter::Peekable;
 use std::sync::Arc;
 use std::sync::Mutex;
+
+use rt::WatchSender;
 
 use crate::RaftTypeConfig;
 use crate::errors::RPCError;
 use crate::network::Backoff;
 use crate::replication::backoff_consumer::BackoffConsumer;
 use crate::type_config::alias::WatchReceiverOf;
+use crate::type_config::alias::WatchSenderOf;
 
 /// Error-rank threshold above which backoff is enabled.
 const BACKOFF_RANK_THRESHOLD: u64 = 20;
@@ -28,29 +32,37 @@ const BACKOFF_RANK_THRESHOLD: u64 = 20;
 /// replication session.
 ///
 /// Owned by `ReplicationCore`. The request-stream generator receives a
-/// [`BackoffConsumer`] that samples delays and handles resets.
-pub(crate) struct BackoffState {
+/// [`BackoffConsumer`] that peeks the next delay before sleeping and advances the
+/// iterator only once the sleep completes, waking on `reset_rx` for both external
+/// resets and [`Self::on_success`].
+pub(crate) struct BackoffState<C>
+where C: RaftTypeConfig
+{
     rank: u64,
-    inner: Arc<Mutex<Option<Backoff>>>,
+    inner: Arc<Mutex<Option<Peekable<Backoff>>>>,
+    /// Shared with [`ReplicationHandle`](crate::replication::replication_handle::ReplicationHandle)
+    /// so both external resets and [`Self::on_success`] wake any waiting [`BackoffConsumer`]
+    /// through the same `reset_rx` channel.
+    reset_tx: WatchSenderOf<C, ()>,
 }
 
-impl BackoffState {
-    pub(crate) fn new() -> Self {
+impl<C> BackoffState<C>
+where C: RaftTypeConfig
+{
+    pub(crate) fn new(reset_tx: WatchSenderOf<C, ()>) -> Self {
         Self {
             rank: 0,
             inner: Arc::new(Mutex::new(None)),
+            reset_tx,
         }
     }
 
     /// Returns a consumer handle for sampling delays and handling resets or cancellation.
-    pub(crate) fn consumer<C>(
+    pub(crate) fn consumer(
         &self,
         reset_rx: WatchReceiverOf<C, ()>,
         cancel_rx: WatchReceiverOf<C, ()>,
-    ) -> BackoffConsumer<C>
-    where
-        C: RaftTypeConfig,
-    {
+    ) -> BackoffConsumer<C> {
         BackoffConsumer {
             inner: self.inner.clone(),
             reset_rx,
@@ -58,11 +70,14 @@ impl BackoffState {
         }
     }
 
-    /// Called when a replication RPC succeeds: clears both `rank` and `inner`.
+    /// Called when a replication RPC succeeds: clears `rank` and `inner` and signals `reset_tx`
+    /// to wake any waiting [`BackoffConsumer`].
     ///
-    /// Clearing `inner` here is critical — the outer main loop cannot run while a
-    /// stream session is active, so this is the only opportunity to drop the stale
-    /// [`Backoff`] before the next RPC in the same session reads it.
+    /// Clearing `inner` and signaling `reset_tx` here is critical — a pipelined request stream
+    /// may already be sleeping on the next backoff delay while the first request is in flight,
+    /// and the outer main loop cannot run while a stream session is active (see
+    /// [issue #1723](https://github.com/databendlabs/openraft/issues/1723) and
+    /// [issue #2558](https://github.com/databendlabs/openraft/issues/2558)).
     ///
     /// Fast path: `rank == 0` implies `inner` is already `None`, so we skip the
     /// lock on the common hot path of successive successes.
@@ -72,6 +87,7 @@ impl BackoffState {
         }
         self.rank = 0;
         *self.inner.lock().unwrap() = None;
+        self.reset_tx.send(()).ok();
     }
 
     /// Called when a replication RPC fails; `weight` is the error's backoff rank.
@@ -81,8 +97,7 @@ impl BackoffState {
 
     /// Dispatches to [`Self::on_success`] or [`Self::on_error`] based on the RPC
     /// outcome, extracting the error weight from [`RPCError::backoff_rank`].
-    pub(crate) fn observe<T, C>(&mut self, result: &Result<T, RPCError<C>>)
-    where C: RaftTypeConfig {
+    pub(crate) fn observe<T>(&mut self, result: &Result<T, RPCError<C>>) {
         match result {
             Ok(_) => self.on_success(),
             Err(e) => self.on_error(e.backoff_rank()),
@@ -96,7 +111,7 @@ impl BackoffState {
         let mut inner = self.inner.lock().unwrap();
         if self.rank > BACKOFF_RANK_THRESHOLD {
             if inner.is_none() {
-                *inner = Some(backoff_factory());
+                *inner = Some(backoff_factory().peekable());
             }
         } else {
             *inner = None;
@@ -119,14 +134,21 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::engine::testing::UTConfig;
+    use crate::type_config::TypeConfigExt;
 
     fn make_test_backoff() -> Backoff {
         Backoff::new(std::iter::repeat(Duration::from_millis(200)))
     }
 
+    fn new_state() -> (BackoffState<UTConfig>, WatchReceiverOf<UTConfig, ()>) {
+        let (reset_tx, reset_rx) = UTConfig::<()>::watch_channel(());
+        (BackoffState::new(reset_tx), reset_rx)
+    }
+
     #[test]
     fn on_error_accumulates_rank_and_reconcile_enables_backoff() {
-        let mut state = BackoffState::new();
+        let (mut state, _reset_rx) = new_state();
 
         tracing::info!("Keep backoff disabled from rank 0 through rank 20");
         {
@@ -171,7 +193,7 @@ mod tests {
     /// reconciliation step.**
     #[test]
     fn on_success_clears_backoff_without_external_reconcile() {
-        let mut state = BackoffState::new();
+        let (mut state, _reset_rx) = new_state();
 
         // 1. Errors accumulate and backoff is enabled (via reconcile at the top of the main loop
         //    before a stream session starts).
@@ -195,10 +217,9 @@ mod tests {
     /// variant, using [`RPCError::backoff_rank`] to determine the error weight.
     #[test]
     fn observe_dispatches_to_on_success_or_on_error() {
-        use crate::engine::testing::UTConfig;
         use crate::errors::Unreachable;
 
-        let mut state = BackoffState::new();
+        let (mut state, _reset_rx) = new_state();
 
         // Err arm: accumulates rank using the error's `backoff_rank` (100 for Unreachable).
         let err: Result<(), RPCError<UTConfig>> = Err(RPCError::Unreachable(Unreachable::<UTConfig>::from_string("x")));

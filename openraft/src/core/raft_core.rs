@@ -1271,12 +1271,10 @@ where
         };
 
         let (replicate_tx, replicate_rx) = C::watch_channel(None);
-        let (backoff_reset_tx, backoff_reset_rx) = C::watch_channel(());
 
         let event_watcher = self.new_event_watcher(replicate_rx);
 
-        let (mut replication_handle, replication_context) =
-            self.new_replication(leader_vote, prog, replicate_tx, backoff_reset_tx);
+        let (mut replication_handle, replication_context) = self.new_replication(leader_vote, prog, replicate_tx);
 
         let join_handle = ReplicationCore::<C, NF, LS>::spawn(
             replication_context,
@@ -1284,7 +1282,6 @@ where
             network,
             self.log_store.get_log_reader().await,
             event_watcher,
-            backoff_reset_rx,
             tracing::span!(parent: &self.span, Level::DEBUG, "replication", id=display(&self.id), target=display(&prog.progress.id)),
         );
 
@@ -1298,11 +1295,11 @@ where
         leader_vote: CommittedVoteOf<C>,
         prog: &TargetProgress<C>,
         replicate_tx: WatchSenderOf<C, Option<Replicate<C>>>,
-        backoff_reset_tx: WatchSenderOf<C, ()>,
     ) -> (ReplicationHandle<C>, ReplicationContext<C>) {
         let (cancel_tx, cancel_rx) = C::watch_channel(());
+        let (backoff_reset_tx, _) = C::watch_channel(());
 
-        let context = self.new_replication_context(leader_vote, prog, cancel_rx);
+        let context = self.new_replication_context(leader_vote, prog, cancel_rx, backoff_reset_tx.clone());
 
         let handle = ReplicationHandle::new(
             prog.progress.data.stream_id,
@@ -1320,6 +1317,7 @@ where
         leader_vote: CommittedVoteOf<C>,
         prog: &TargetProgress<C>,
         cancel_rx: WatchReceiverOf<C, ()>,
+        backoff_reset_tx: WatchSenderOf<C, ()>,
     ) -> ReplicationContext<C> {
         let id = self.id.clone();
 
@@ -1331,6 +1329,7 @@ where
             config: self.config.clone(),
             tx_notify: self.notifications.sender(),
             cancel_rx,
+            backoff_reset_tx,
             replicate_batch: self.shared_replicate_batch.clone(),
             quorum_loss_probe_rx: self.quorum_loss_probe_tx.subscribe(),
         }
@@ -2673,6 +2672,7 @@ where
         target: C::NodeId,
     ) -> (ReplicationContext<C>, WatchSenderOf<C, ()>) {
         let (cancel_tx, cancel_rx) = C::watch_channel(());
+        let (backoff_reset_tx, _) = C::watch_channel(());
         let ctx = ReplicationContext {
             id: self.id.clone(),
             target,
@@ -2681,6 +2681,7 @@ where
             config: self.config.clone(),
             tx_notify: self.notifications.sender(),
             cancel_rx,
+            backoff_reset_tx,
             replicate_batch: self.shared_replicate_batch.clone(),
             quorum_loss_probe_rx: self.quorum_loss_probe_tx.subscribe(),
         };
