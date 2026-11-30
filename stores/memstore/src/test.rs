@@ -1,12 +1,21 @@
+use std::io;
+use std::io::Cursor;
 use std::sync::Arc;
 
 use openraft::StorageError;
+use openraft::alias::SnapshotMetaOf;
+use openraft::storage::RaftSnapshotBuilder;
+use openraft::storage::RaftStateMachine;
+use openraft::testing::blank_ent;
 use openraft::testing::log::StoreBuilder;
 use openraft::testing::log::Suite;
+use openraft::testing::log_id;
 use openraft::type_config::TypeConfigExt;
 
+use crate::BlockOperation;
 use crate::MemLogStore;
 use crate::MemStateMachine;
+use crate::MemStoreStateMachine;
 use crate::TypeConfig;
 
 struct MemStoreBuilder {}
@@ -22,5 +31,116 @@ impl StoreBuilder<TypeConfig, Arc<MemLogStore>, Arc<MemStateMachine>, ()> for Me
 pub fn test_mem_store() {
     TypeConfig::run(async {
         Suite::test_all(MemStoreBuilder {}).await.unwrap();
+    });
+}
+
+/// Build the metadata and data of a snapshot whose state has applied the logs through `index`.
+fn snapshot_at(index: u64, status: &str) -> (SnapshotMetaOf<TypeConfig>, Vec<u8>) {
+    let last_log_id = Some(log_id::<TypeConfig>(1, 0, index));
+
+    let mut state = MemStoreStateMachine {
+        last_applied_log: last_log_id,
+        ..Default::default()
+    };
+    state.client_status.insert("client".to_string(), status.to_string());
+
+    let meta = SnapshotMetaOf::<TypeConfig> {
+        last_log_id,
+        last_membership: state.last_membership.clone(),
+    };
+    (meta, serde_json::to_vec(&state).unwrap())
+}
+
+/// A build that publishes after a newer snapshot is installed keeps the installed snapshot
+/// selected.
+#[test]
+fn test_build_snapshot_after_newer_install_keeps_installed_snapshot() {
+    TypeConfig::run(async {
+        let (_log_store, mut sm) = crate::new_mem_store();
+        let (meta_10, data_10) = snapshot_at(10, "at-10");
+        let (meta_20, data_20) = snapshot_at(20, "at-20");
+
+        tracing::info!("--- install snapshot 10, the state the held build serializes");
+        {
+            sm.install_snapshot(&meta_10, Cursor::new(data_10.clone())).await.unwrap();
+        }
+
+        tracing::info!("--- build through 10, and hold it before it publishes");
+        let gate = sm.block.pause(BlockOperation::PublishSnapshot);
+        let build = {
+            let mut builder = sm.try_create_snapshot_builder(true).await.unwrap();
+            let build = TypeConfig::spawn(async move { builder.build_snapshot().await });
+            gate.entered().await;
+            build
+        };
+
+        tracing::info!("--- install snapshot 20 while the build through 10 is held");
+        {
+            sm.install_snapshot(&meta_20, Cursor::new(data_20.clone())).await.unwrap();
+
+            let current = sm.get_current_snapshot().await.unwrap().unwrap();
+            assert_eq!(meta_20, current.meta);
+            assert_eq!(data_20, current.snapshot.into_inner());
+        }
+
+        tracing::info!("--- release the build through 10: snapshot 20 stays selected");
+        {
+            gate.release();
+
+            let built = build.await.unwrap().unwrap();
+            assert_eq!(meta_10, built.meta);
+            assert_eq!(data_10, built.snapshot.into_inner());
+
+            let current = sm.get_current_snapshot().await.unwrap().unwrap();
+            assert_eq!(meta_20, current.meta);
+            assert_eq!(data_20, current.snapshot.into_inner());
+
+            let state = sm.get_state_machine().await;
+            let installed: serde_json::Value = serde_json::from_slice(&data_20).unwrap();
+            assert_eq!(installed, serde_json::to_value(&state).unwrap());
+        }
+    });
+}
+
+/// A build that publishes before an installation replaces an older selected snapshot, and a
+/// newer installation then replaces the built one.
+#[test]
+fn test_build_snapshot_before_install() {
+    TypeConfig::run(async {
+        let (_log_store, mut sm) = crate::new_mem_store();
+        let (meta_10, data_10) = snapshot_at(10, "at-10");
+        let (meta_20, data_20) = snapshot_at(20, "at-20");
+
+        tracing::info!("--- install snapshot 10, then apply the logs through 15");
+        {
+            sm.install_snapshot(&meta_10, Cursor::new(data_10)).await.unwrap();
+
+            let entries = (11..=15).map(|index| Ok::<_, io::Error>((blank_ent::<TypeConfig>(1, 0, index), None)));
+            sm.apply(futures::stream::iter(entries)).await.unwrap();
+        }
+
+        tracing::info!("--- build through 15: it replaces snapshot 10");
+        {
+            let mut builder = sm.try_create_snapshot_builder(true).await.unwrap();
+            let built = builder.build_snapshot().await.unwrap();
+            assert_eq!(Some(log_id::<TypeConfig>(1, 0, 15)), built.meta.last_log_id);
+
+            let current = sm.get_current_snapshot().await.unwrap().unwrap();
+            assert_eq!(built.meta, current.meta);
+            assert_eq!(built.snapshot.into_inner(), current.snapshot.into_inner());
+        }
+
+        tracing::info!("--- install snapshot 20: it replaces the snapshot built through 15");
+        {
+            sm.install_snapshot(&meta_20, Cursor::new(data_20.clone())).await.unwrap();
+
+            let current = sm.get_current_snapshot().await.unwrap().unwrap();
+            assert_eq!(meta_20, current.meta);
+            assert_eq!(data_20, current.snapshot.into_inner());
+
+            let state = sm.get_state_machine().await;
+            let installed: serde_json::Value = serde_json::from_slice(&data_20).unwrap();
+            assert_eq!(installed, serde_json::to_value(&state).unwrap());
+        }
     });
 }

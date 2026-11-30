@@ -1,0 +1,161 @@
+use std::io;
+use std::sync::Arc;
+use std::sync::Mutex as StdMutex;
+
+use futures::channel::oneshot;
+use openraft::AsyncRuntime;
+use openraft::RaftSnapshotBuilder;
+use openraft::RaftTypeConfig;
+use openraft::storage::RaftStateMachine;
+use openraft::testing::blank_ent;
+use openraft::type_config::TypeConfigExt;
+
+use super::StateMachineStore;
+use crate::TypeConfig;
+use crate::protobuf as pb;
+use crate::typ::LogId;
+use crate::typ::SnapshotMeta;
+use crate::typ::StoredMembership;
+
+/// Holds the next build at the point after it captures the state machine and before it publishes
+/// its snapshot, so that a test can install a snapshot between the two.
+#[derive(Debug, Default)]
+pub(super) struct PublishGate {
+    armed: StdMutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
+}
+
+impl PublishGate {
+    /// Arm the gate for the next build.
+    ///
+    /// The returned receiver resolves once the build waits at the gate. Sending on the returned
+    /// sender, or dropping it, releases the build.
+    fn arm(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        *self.armed.lock().unwrap() = Some((entered_tx, release_rx));
+        (entered_rx, release_tx)
+    }
+
+    /// Wait for the release if the gate is armed, otherwise return at once.
+    pub(super) async fn wait(&self) {
+        let armed = self.armed.lock().unwrap().take();
+        if let Some((entered, release)) = armed {
+            entered.send(()).ok();
+            release.await.ok();
+        }
+    }
+}
+
+/// Build the metadata and protobuf data of a snapshot whose state has applied the logs through
+/// `index`.
+fn snapshot_at(index: u64, value: &str) -> (SnapshotMeta, Vec<u8>) {
+    let last_log_id = LogId::new(1, index);
+
+    let state = pb::StateMachineData {
+        last_applied: Some(last_log_id.into()),
+        data: [("key".to_string(), value.to_string())].into(),
+        last_membership_log_id: None,
+        last_membership: None,
+    };
+
+    let meta = SnapshotMeta {
+        last_log_id: Some(last_log_id),
+        last_membership: StoredMembership::default(),
+    };
+    (meta, prost::Message::encode_to_vec(&state))
+}
+
+/// A build that publishes after a newer snapshot is installed keeps the installed snapshot
+/// selected, on one runtime worker, as the example binary runs, and on two.
+#[test]
+fn test_build_snapshot_after_newer_install_keeps_installed_snapshot() {
+    for workers in [1, 2] {
+        let mut rt = <TypeConfig as RaftTypeConfig>::AsyncRuntime::new(workers);
+        rt.block_on(async {
+            let mut sm = Arc::new(StateMachineStore::default());
+            let (meta_10, data_10) = snapshot_at(10, "at-10");
+            let (meta_20, data_20) = snapshot_at(20, "at-20");
+
+            tracing::info!(workers, "--- install snapshot 10, the state the held build captures");
+            {
+                sm.install_snapshot(&meta_10, data_10.clone()).await.unwrap();
+            }
+
+            tracing::info!(workers, "--- build through 10, and hold it before it publishes");
+            let (build, release) = {
+                let (entered, release) = sm.publish_gate.arm();
+                let mut builder = sm.get_snapshot_builder().await;
+                let build = TypeConfig::spawn(async move { builder.build_snapshot().await });
+                entered.await.unwrap();
+                (build, release)
+            };
+
+            tracing::info!(workers, "--- install snapshot 20 while the build through 10 is held");
+            {
+                sm.install_snapshot(&meta_20, data_20.clone()).await.unwrap();
+
+                let current = sm.get_current_snapshot().await.unwrap().unwrap();
+                assert_eq!(meta_20, current.meta);
+                assert_eq!(data_20, current.snapshot);
+            }
+
+            tracing::info!(workers, "--- release the build through 10: snapshot 20 stays selected");
+            {
+                release.send(()).unwrap();
+
+                let built = build.await.unwrap().unwrap();
+                assert_eq!(meta_10, built.meta);
+                assert_eq!(data_10, built.snapshot);
+
+                let current = sm.get_current_snapshot().await.unwrap().unwrap();
+                assert_eq!(meta_20, current.meta);
+                assert_eq!(data_20, current.snapshot);
+
+                let installed: pb::StateMachineData = prost::Message::decode(data_20.as_slice()).unwrap();
+                assert_eq!(installed, *sm.state_machine.lock().await);
+            }
+        });
+    }
+}
+
+/// A build that publishes before an installation replaces an older selected snapshot, and a
+/// newer installation then replaces the built one.
+#[test]
+fn test_build_snapshot_before_install() {
+    TypeConfig::run(async {
+        let mut sm = Arc::new(StateMachineStore::default());
+        let (meta_10, data_10) = snapshot_at(10, "at-10");
+        let (meta_20, data_20) = snapshot_at(20, "at-20");
+
+        tracing::info!("--- install snapshot 10, then apply the logs through 15");
+        {
+            sm.install_snapshot(&meta_10, data_10).await.unwrap();
+
+            let entries = (11..=15).map(|index| Ok::<_, io::Error>((blank_ent::<TypeConfig>(1, 0, index), None)));
+            sm.apply(futures::stream::iter(entries)).await.unwrap();
+        }
+
+        tracing::info!("--- build through 15: it replaces snapshot 10");
+        {
+            let mut builder = sm.get_snapshot_builder().await;
+            let built = builder.build_snapshot().await.unwrap();
+            assert_eq!(Some(LogId::new(1, 15)), built.meta.last_log_id);
+
+            let current = sm.get_current_snapshot().await.unwrap().unwrap();
+            assert_eq!(built.meta, current.meta);
+            assert_eq!(built.snapshot, current.snapshot);
+        }
+
+        tracing::info!("--- install snapshot 20: it replaces the snapshot built through 15");
+        {
+            sm.install_snapshot(&meta_20, data_20.clone()).await.unwrap();
+
+            let current = sm.get_current_snapshot().await.unwrap().unwrap();
+            assert_eq!(meta_20, current.meta);
+            assert_eq!(data_20, current.snapshot);
+
+            let installed: pb::StateMachineData = prost::Message::decode(data_20.as_slice()).unwrap();
+            assert_eq!(installed, *sm.state_machine.lock().await);
+        }
+    });
+}
