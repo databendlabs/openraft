@@ -161,6 +161,7 @@ where
         run_test(builder, Self::get_initial_state_conflict_at_same_index).await?;
         run_test(builder, Self::get_initial_state_log_ids).await?;
         run_test(builder, Self::get_initial_state_re_apply_committed).await?;
+        run_test(builder, Self::get_initial_state_re_apply_committed_at_max_index).await?;
         run_test(builder, Self::save_vote).await?;
         run_test(builder, Self::get_log_entries).await?;
         run_test(builder, Self::limited_get_log_entries).await?;
@@ -945,7 +946,7 @@ where
         Ok(())
     }
 
-    /// Test if committed logs are re-applied.
+    /// Test if committed logs are re-applied, in chunks of at most 64 entries.
     pub async fn get_initial_state_re_apply_committed(mut store: LS, mut sm: SM) -> Result<(), io::Error> {
         Self::default_vote(&mut store).await?;
 
@@ -967,18 +968,131 @@ where
             return Ok(());
         }
 
-        let initial = StorageHelper::new(&mut store, &mut sm).with_id(NODE_ID.into()).get_initial_state().await?;
+        tracing::info!("--- re-apply committed logs [3, 5) in one partial chunk");
+        {
+            let initial = StorageHelper::new(&mut store, &mut sm).with_id(NODE_ID.into()).get_initial_state().await?;
 
-        assert_eq!(
-            Some(&log_id_0::<C>(1, 4)),
-            initial.io_applied(),
-            "last_applied is updated"
+            assert_eq!(
+                Some(&log_id_0::<C>(1, 4)),
+                initial.io_applied(),
+                "last_applied is updated"
+            );
+            assert_eq!(
+                Some(log_id_0::<C>(1, 4)),
+                sm.applied_state().await?.0,
+                "last_applied is updated"
+            );
+            assert_eq!(Some(&log_id_0::<C>(1, 5)), initial.last_log_id());
+            assert_eq!(Some(&log_id_0::<C>(1, 1)), initial.last_purged_log_id());
+        }
+
+        tracing::info!("--- re-apply committed logs [5, 76): a full chunk of 64 entries, then a partial chunk of 7");
+        {
+            // The membership log at 72 is in the partial chunk; the one at 78 is not committed.
+            let entries = (6..=80).map(|index| match index {
+                72 => membership_ent_0::<C>(1, index, btreeset! {1,2,3}),
+                78 => membership_ent_0::<C>(1, index, btreeset! {4,5,6}),
+                _ => blank_ent_0::<C>(1, index),
+            });
+            append(&mut store, entries.collect::<Vec<_>>()).await?;
+            store.save_committed(Some(log_id_0::<C>(1, 75))).await?;
+
+            let initial = StorageHelper::new(&mut store, &mut sm).with_id(NODE_ID.into()).get_initial_state().await?;
+
+            assert_eq!(
+                Some(&log_id_0::<C>(1, 75)),
+                initial.io_applied(),
+                "last_applied is updated"
+            );
+            assert_eq!(
+                Some(log_id_0::<C>(1, 75)),
+                sm.applied_state().await?.0,
+                "every committed log is applied, and no other"
+            );
+            assert_eq!(Some(&log_id_0::<C>(1, 80)), initial.last_log_id());
+            assert_eq!(Some(&log_id_0::<C>(1, 1)), initial.last_purged_log_id());
+
+            let committed = StoredMembershipOf::<C>::new(Some(log_id_0::<C>(1, 72)), voters::<C>(btreeset! {1,2,3}));
+            let effective = StoredMembershipOf::<C>::new(Some(log_id_0::<C>(1, 78)), voters::<C>(btreeset! {4,5,6}));
+            assert_eq!(
+                &committed,
+                initial.membership_state.committed().as_ref(),
+                "the membership log in the partial chunk is applied"
+            );
+            assert_eq!(&effective, initial.membership_state.effective().as_ref());
+        }
+
+        Ok(())
+    }
+
+    /// Test re-applying the committed log at index `u64::MAX - 1`, the greatest one whose
+    /// successor is a valid exclusive end.
+    ///
+    /// The replay range `[u64::MAX - 1, u64::MAX)` is shorter than a chunk, and the end of a full
+    /// chunk from its start exceeds `u64::MAX`: the chunk must end where the range ends.
+    #[since(version = "0.10.3")]
+    pub async fn get_initial_state_re_apply_committed_at_max_index(mut store: LS, mut sm: SM) -> Result<(), io::Error> {
+        let last = u64::MAX - 1;
+        let applied = last - 1;
+
+        Self::default_vote(&mut store).await?;
+
+        tracing::info!(
+            "--- the state machine, its snapshot and the purged logs end at {}; the committed log {} is retained",
+            applied,
+            last
         );
-        assert_eq!(
-            Some(log_id_0::<C>(1, 4)),
-            sm.applied_state().await?.0,
-            "last_applied is updated"
-        );
+        {
+            append(&mut store, [
+                membership_ent_0::<C>(1, applied, btreeset! {1,2,3}),
+                membership_ent_0::<C>(1, last, btreeset! {4,5,6}),
+            ])
+            .await?;
+            store.purge(log_id_0::<C>(1, applied)).await?;
+
+            apply(&mut sm, [membership_ent_0::<C>(1, applied, btreeset! {1,2,3})]).await?;
+            sm.try_create_snapshot_builder(true).await.unwrap().build_snapshot().await?;
+
+            store.save_committed(Some(log_id_0::<C>(1, last))).await?;
+            let got = store.read_committed().await?;
+            if got.is_none() {
+                tracing::info!(
+                    "This implementation does not store committed log id, skip test re-applying committed logs"
+                );
+                return Ok(());
+            }
+        }
+
+        tracing::info!("--- re-apply the committed log at {} in one chunk", last);
+        {
+            let initial = StorageHelper::new(&mut store, &mut sm).with_id(NODE_ID.into()).get_initial_state().await?;
+
+            assert_eq!(
+                Some(&log_id_0::<C>(1, last)),
+                initial.io_applied(),
+                "last_applied is updated"
+            );
+            assert_eq!(
+                Some(log_id_0::<C>(1, last)),
+                sm.applied_state().await?.0,
+                "last_applied is updated"
+            );
+            assert_eq!(Some(&log_id_0::<C>(1, last)), initial.last_log_id());
+            assert_eq!(Some(&log_id_0::<C>(1, applied)), initial.last_purged_log_id());
+            assert_eq!(Some(&log_id_0::<C>(1, applied)), initial.snapshot_last_log_id());
+            assert_eq!(vec![log_id_0::<C>(1, last)], initial.log_ids.key_log_ids());
+
+            let membership = StoredMembershipOf::<C>::new(Some(log_id_0::<C>(1, last)), voters::<C>(btreeset! {4,5,6}));
+            assert_eq!(
+                &membership,
+                initial.membership_state.committed().as_ref(),
+                "the replayed membership log is applied"
+            );
+            assert_eq!(&membership, initial.membership_state.effective().as_ref());
+
+            // `Engine::startup()` validates the same state.
+            validit::Validate::validate(&initial).map_err(|e| io::Error::other(e.to_string()))?;
+        }
 
         Ok(())
     }

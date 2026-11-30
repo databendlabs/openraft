@@ -57,6 +57,11 @@ where
 {
     /// Creates a new `StorageHelper` that provides additional functions based on the underlying
     ///  [`RaftLogStorage`] and [`RaftStateMachine`] implementation.
+    ///
+    /// The new helper has no node ID. Membership inspection, such as [`Self::get_membership`] and
+    /// [`Self::last_membership_in_log`], works without one. [`Self::get_initial_state`] needs it
+    /// when the log store has no saved vote, so set it with [`Self::with_id`] before recovering
+    /// the initial state.
     pub fn new(sto: &'a mut LS, sm: &'a mut SM) -> Self {
         Self {
             log_store: sto,
@@ -67,7 +72,11 @@ where
         }
     }
 
-    /// Set the ID of this node
+    /// Set the ID of this node.
+    ///
+    /// [`Self::get_initial_state`] needs the ID when the log store has no saved vote, such as on
+    /// the first start of a node, because it then builds a default vote for this node. Without
+    /// the ID, that call panics. When a vote is saved, the ID only labels diagnostic output.
     #[since(version = "0.10.0")]
     pub fn with_id(mut self, id: C::NodeId) -> Self {
         self.id_str = id.to_string();
@@ -79,6 +88,21 @@ where
     ///
     /// When the Raft node is first started, it will call this interface to fetch the last known
     /// state from stable storage.
+    ///
+    /// [`Raft::new`](crate::Raft::new) and [`Raft::build`](crate::Raft::build) set the node ID
+    /// before calling this. A direct caller builds the helper the same way:
+    ///
+    /// ```ignore
+    /// let state = StorageHelper::new(&mut log_store, &mut state_machine)
+    ///     .with_id(node_id)
+    ///     .get_initial_state()
+    ///     .await?;
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics if the log store has no saved vote and no node ID was set with [`Self::with_id`],
+    /// because the default vote is built from this node's ID.
     pub async fn get_initial_state(&mut self) -> Result<RaftState<C>, StorageError<C>> {
         let mut log_reader = self.log_store.get_log_reader().await;
         let vote = log_reader.read_vote().await.sto_read_vote()?;
@@ -298,7 +322,9 @@ where
         let mut log_reader = self.log_store.get_log_reader().await;
 
         while start < end {
-            let chunk_end = std::cmp::min(end, start + chunk_size);
+            // `start + chunk_size` may exceed `u64::MAX` when `end` is near it.
+            let full_chunk_end = start.saturating_add(chunk_size);
+            let chunk_end = std::cmp::min(end, full_chunk_end);
             let entries = log_reader.try_get_log_entries(start..chunk_end).await.sto_read_logs()?;
 
             let first = entries.first().map(|ent| ent.index());
