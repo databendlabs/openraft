@@ -3,10 +3,12 @@ use std::ops::RangeInclusive;
 use backoff_series::ParseError as BackoffParseError;
 use openraft_macros::since;
 
+use crate::config::InvalidValueReason;
 use crate::impls::BoxedErrorSource;
 
 /// Error variants related to configuration.
 #[since]
+#[since(version = "0.10.3", change = "added `InvalidValue` variant")]
 #[since(version = "0.10.2", change = "added zero heartbeat interval error")]
 #[since(version = "0.10.2", change = "added zero snapshot log threshold error")]
 #[since(version = "0.10.2", change = "added zero snapshot chunk size error")]
@@ -98,6 +100,16 @@ pub enum ConfigError {
     #[since(version = "0.10.2")]
     #[error("heartbeat_interval must be > 0; use enable_heartbeat to turn heartbeats off")]
     HeartbeatIntervalIs0,
+
+    /// A configuration field has an invalid value.
+    #[since(version = "0.10.3")]
+    #[error("{field} is invalid: {reason}")]
+    InvalidValue {
+        /// The name of the configuration field.
+        field: &'static str,
+        /// Why the value is invalid.
+        reason: InvalidValueReason,
+    },
 
     /// Heartbeat suppression must not delay a heartbeat past a follower's election timeout.
     #[since(version = "0.10.1", change = "the bound no longer adds a tick interval")]

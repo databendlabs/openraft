@@ -13,6 +13,7 @@ use rand::RngExt;
 use crate::AsyncRuntime;
 use crate::LogId;
 use crate::LogIdOptionExt;
+use crate::config::InvalidValueReason;
 use crate::config::StepDownPolicy;
 use crate::config::error::ConfigError;
 #[cfg(feature = "clap")]
@@ -184,6 +185,7 @@ impl SnapshotPolicy {
 /// - [`SnapshotPolicy`] for snapshot triggering strategies
 ///
 /// [`Raft::new`]: crate::Raft::new
+#[since(version = "0.10.3", change = "added `append_entries_timeout` option")]
 #[since(
     version = "0.10.1",
     change = "`enable_tick` no longer stops elections; `enable_elect` controls them"
@@ -221,7 +223,8 @@ pub struct Config {
     /// The heartbeat interval in milliseconds at which leaders will send heartbeats to followers
     ///
     /// A leader's heartbeat timer fires this interval after the previous round of heartbeats, and
-    /// the next round goes out then. Replication also uses it as the deadline of an RPC.
+    /// the next round goes out then. Replication also uses it as the deadline of an AppendEntries
+    /// RPC when [`append_entries_timeout`](Self::append_entries_timeout) is not set.
     ///
     /// It must be at least 1, and validation rejects 0, even with heartbeats turned off: a runtime
     /// switch can turn them on later. To turn automatic heartbeats off, use
@@ -233,6 +236,32 @@ pub struct Config {
     )]
     #[cfg_attr(feature = "clap", clap(long, default_value_t = DEFAULTS.heartbeat_interval))]
     pub heartbeat_interval: u64,
+
+    /// The timeout for an AppendEntries replication RPC.
+    ///
+    /// Replication passes this value as [`RPCOption::hard_ttl()`] to
+    /// [`NetStreamAppend::stream_append()`]. Network implementations typically apply
+    /// [`RPCOption::soft_ttl()`] (currently 3/4 of `hard_ttl`) to each request or stream progress
+    /// deadline.
+    ///
+    /// Unlike heartbeats, log replication writes and syncs entries to the follower's log store,
+    /// which on slow disks can exceed [`heartbeat_interval`](Self::heartbeat_interval). Setting
+    /// this field decouples the AppendEntries RPC deadline from `heartbeat_interval`.
+    ///
+    /// In CLI arguments and human-readable config formats (such as JSON), accepts a duration
+    /// string with a unit suffix (`ns`, `us`, `µs`, `ms`, `s`, `m`, `h`), such as `"5s"`,
+    /// `"100 ms"`, or `"1.5s"`.
+    ///
+    /// When `None` (the default), falls back to [`heartbeat_interval`](Self::heartbeat_interval).
+    /// Must be greater than zero when set.
+    ///
+    /// [`RPCOption::hard_ttl()`]: crate::network::RPCOption::hard_ttl
+    /// [`RPCOption::soft_ttl()`]: crate::network::RPCOption::soft_ttl
+    /// [`NetStreamAppend::stream_append()`]: crate::network::NetStreamAppend::stream_append
+    #[since(version = "0.10.3")]
+    #[cfg_attr(feature = "clap", clap(long, value_parser = crate::config::duration::parse_duration))]
+    #[cfg_attr(feature = "serde", serde(default, with = "crate::config::duration::option_serde"))]
+    pub append_entries_timeout: Option<Duration>,
 
     /// The minimum interval in milliseconds between two heartbeats to the same follower.
     ///
@@ -789,6 +818,7 @@ impl Default for Config {
             election_timeout_min: DEFAULTS.election_timeout_min,
             election_timeout_max: DEFAULTS.election_timeout_max,
             heartbeat_interval: DEFAULTS.heartbeat_interval,
+            append_entries_timeout: None,
             heartbeat_min_interval: Some(DEFAULTS.heartbeat_min_interval),
             install_snapshot_timeout: DEFAULTS.install_snapshot_timeout,
             max_payload_entries: DEFAULTS.max_payload_entries,
@@ -826,6 +856,15 @@ impl Config {
     /// Generate a new random election timeout within the configured min and max values.
     pub fn new_rand_election_timeout<RT: AsyncRuntime>(&self) -> u64 {
         RT::thread_rng().random_range(self.election_timeout_min..self.election_timeout_max)
+    }
+
+    /// Get the timeout for an AppendEntries replication RPC.
+    ///
+    /// Returns [`append_entries_timeout`](Self::append_entries_timeout) if set; otherwise falls
+    /// back to [`heartbeat_interval`](Self::heartbeat_interval).
+    #[since(version = "0.10.3")]
+    pub fn append_entries_timeout(&self) -> Duration {
+        self.append_entries_timeout.unwrap_or_else(|| Duration::from_millis(self.heartbeat_interval))
     }
 
     /// Get the timeout for sending and installing the last snapshot segment.
@@ -966,6 +1005,13 @@ impl Config {
         // replication RPCs a deadline of 0.
         if self.heartbeat_interval == 0 {
             return Err(ConfigError::HeartbeatIntervalIs0);
+        }
+
+        if self.append_entries_timeout == Some(Duration::ZERO) {
+            return Err(ConfigError::InvalidValue {
+                field: "append_entries_timeout",
+                reason: InvalidValueReason::MustBePositive,
+            });
         }
 
         // A round of heartbeats goes out every `heartbeat_interval`, so heartbeats to a suppressed

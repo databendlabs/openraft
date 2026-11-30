@@ -410,7 +410,7 @@ where
 
         let req_strm = stream_state.into_request_stream();
 
-        let rpc_timeout = Duration::from_millis(self.replication_context.config.heartbeat_interval);
+        let rpc_timeout = self.replication_context.config.append_entries_timeout();
         let option = RPCOption::new(rpc_timeout);
 
         // Once RaftCore closes the stream, the transport finishes the session while this task
