@@ -1,4 +1,4 @@
-//! Consumer handle for the shared [`Backoff`] owned by
+//! Consumer handle for the shared [`Backoff`](crate::network::Backoff) owned by
 //! [`BackoffState`](crate::replication::backoff_state::BackoffState).
 //!
 //! The worker samples a delay before opening the stream, and the request stream samples
@@ -12,14 +12,13 @@ use std::time::Duration;
 use rt::WatchReceiver;
 
 use crate::RaftTypeConfig;
-use crate::async_runtime::Select3;
+use crate::async_runtime::Select4;
 use crate::errors::ReplicationClosed;
-use crate::network::Backoff;
-use crate::replication::EXHAUSTED_BACKOFF_DELAY;
+use crate::replication::backoff_state::ActiveBackoff;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::WatchReceiverOf;
 
-/// Handle for sampling delays and clearing the active backoff on reset.
+/// Handle for sampling delays and waking on reset or successful-response clear.
 ///
 /// Shares the iterator with
 /// [`BackoffState`](crate::replication::backoff_state::BackoffState), which controls when a new
@@ -29,7 +28,12 @@ use crate::type_config::alias::WatchReceiverOf;
 pub(crate) struct BackoffConsumer<C>
 where C: RaftTypeConfig
 {
-    pub(crate) inner: Arc<Mutex<Option<Backoff>>>,
+    pub(crate) inner: Arc<Mutex<Option<ActiveBackoff>>>,
+
+    /// Turns `false` when
+    /// [`BackoffState::on_success`](crate::replication::backoff_state::BackoffState::on_success)
+    /// clears the active backoff, waking any in-progress wait immediately.
+    pub(crate) enabled_rx: WatchReceiverOf<C, bool>,
 
     /// Backoff is reset and the sleep should be aborted.
     pub(crate) reset_rx: WatchReceiverOf<C, ()>,
@@ -41,15 +45,20 @@ where C: RaftTypeConfig
 impl<C> BackoffConsumer<C>
 where C: RaftTypeConfig
 {
-    /// Returns and consumes the next delay, or `None` if backoff is not enabled.
+    /// Returns the pending delay or samples the next one, or `None` if backoff is not enabled.
+    ///
+    /// The sampled delay stays pending until its sleep completes, so a canceled wait does not
+    /// skip a step of the backoff sequence.
     pub(crate) fn next_delay(&self) -> Option<Duration> {
         let mut guard = self.inner.lock().unwrap();
-        let backoff = guard.as_mut()?;
-        Some(backoff.next().unwrap_or(EXHAUSTED_BACKOFF_DELAY))
+        let active = guard.as_mut()?;
+        Some(active.next_or_pending())
     }
 
     /// Returns `Ok(false)` if no backoff is active. Otherwise waits and returns `Ok(true)`
-    /// after the delay or an explicit reset, or `Err` if replication is canceled first.
+    /// after the delay, a successful-response clear, or an explicit reset, or `Err` if
+    /// replication is canceled first.
+    ///
     /// A reset drops the iterator, so later requests are not delayed until `BackoffState`
     /// enables a new one.
     pub(crate) async fn backoff_if_enabled(&mut self) -> Result<bool, ReplicationClosed> {
@@ -60,28 +69,35 @@ where C: RaftTypeConfig
         let sleep = C::sleep(sleep_duration);
         let cancel = self.cancel_rx.changed();
         let reset = self.reset_rx.changed();
+        let cleared = self.enabled_rx.wait_until(|enabled| !*enabled);
 
         tracing::debug!("backoff timeout: {:?}", sleep_duration);
 
-        let selected = C::select3(cancel, reset, sleep).await;
+        let selected = C::select4(cancel, reset, cleared, sleep).await;
         match selected {
-            Select3::Third(_) => {
+            Select4::Fourth(_) => {
                 tracing::debug!("backoff timeout");
+                if let Some(active) = self.inner.lock().unwrap().as_mut() {
+                    active.complete_pending();
+                }
             }
-            Select3::First(cancel_res) => {
+            Select4::First(cancel_res) => {
                 tracing::info!(
                     "Replication Stream is canceled, res: {:?}, when:(backoff_if_enabled:wait-for-changed)",
                     cancel_res
                 );
                 return Err(ReplicationClosed::new("canceled during backoff"));
             }
-            Select3::Second(reset_res) => {
+            Select4::Second(reset_res) => {
                 tracing::info!(
                     "Backoff is reset, res: {:?}, when:(backoff_if_enabled:wait-for-changed)",
                     reset_res
                 );
                 // once reset is received, clear the backoff state.
                 self.inner.lock().unwrap().take();
+            }
+            Select4::Third(_) => {
+                tracing::debug!("backoff cleared by successful response");
             }
         }
         Ok(true)
@@ -110,8 +126,8 @@ mod tests {
     fn samples_delay_only_when_enabled() {
         let (_reset_tx, reset_rx) = UTConfig::<()>::watch_channel(());
         let (_cancel_tx, cancel_rx) = UTConfig::<()>::watch_channel(());
-        let mut state = BackoffState::new();
-        let consumer = state.consumer::<UTConfig>(reset_rx, cancel_rx);
+        let mut state = BackoffState::<UTConfig>::new();
+        let consumer = state.consumer(reset_rx, cancel_rx);
 
         assert_eq!(consumer.next_delay(), None, "disabled: no delay");
 
@@ -135,8 +151,8 @@ mod tests {
         UTConfig::<()>::run(async {
             let (reset_tx, reset_rx) = UTConfig::<()>::watch_channel(());
             let (_cancel_tx, cancel_rx) = UTConfig::<()>::watch_channel(());
-            let mut state = BackoffState::new();
-            let mut consumer = state.consumer::<UTConfig>(reset_rx, cancel_rx);
+            let mut state = BackoffState::<UTConfig>::new();
+            let mut consumer = state.consumer(reset_rx, cancel_rx);
 
             state.on_error(100);
             state.reconcile(constant_200ms_backoff);
@@ -152,6 +168,54 @@ mod tests {
 
             let next_delay = consumer.next_delay();
             assert_eq!(next_delay, None);
+        });
+    }
+
+    /// Clearing backoff via `BackoffState::on_success()` wakes an active wait immediately,
+    /// so a pipelined request waiting behind an in-flight request does not sleep the full interval.
+    #[test]
+    fn on_success_interrupts_active_backoff() {
+        UTConfig::<()>::run(async {
+            let (_reset_tx, reset_rx) = UTConfig::<()>::watch_channel(());
+            let (_cancel_tx, cancel_rx) = UTConfig::<()>::watch_channel(());
+            let mut state = BackoffState::<UTConfig>::new();
+            let mut consumer = state.consumer(reset_rx, cancel_rx);
+
+            state.on_error(100);
+            state.reconcile(|| Backoff::new(std::iter::repeat(Duration::from_secs(60))));
+
+            let wait = consumer.backoff_if_enabled();
+            let mut wait = Box::pin(wait);
+            let pending = wait.as_mut().now_or_never();
+            assert!(pending.is_none(), "backoff should wait before success");
+
+            state.on_success();
+            let result = UTConfig::<()>::timeout(Duration::from_millis(100), wait).await;
+            assert!(result.expect("on_success should interrupt the 60s wait").unwrap());
+
+            assert_eq!(consumer.next_delay(), None);
+        });
+    }
+
+    /// Dropping a pending wait before it finishes preserves the sampled delay so the next wait
+    /// does not skip an element of the backoff series.
+    #[test]
+    fn canceled_wait_preserves_sampled_delay() {
+        UTConfig::<()>::run(async {
+            let (_reset_tx, reset_rx) = UTConfig::<()>::watch_channel(());
+            let (_cancel_tx, cancel_rx) = UTConfig::<()>::watch_channel(());
+            let mut state = BackoffState::<UTConfig>::new();
+            let mut consumer = state.consumer(reset_rx, cancel_rx);
+
+            state.on_error(100);
+            state.reconcile(|| Backoff::new([Duration::from_millis(200), Duration::from_millis(400)].into_iter()));
+
+            {
+                let mut wait = std::pin::pin!(consumer.backoff_if_enabled());
+                assert!(wait.as_mut().now_or_never().is_none());
+            }
+
+            assert_eq!(consumer.next_delay(), Some(Duration::from_millis(200)));
         });
     }
 }
