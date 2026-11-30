@@ -70,16 +70,21 @@ where ID: Ord + Clone
             return None;
         }
 
+        // Preserve the first representation when equivalent quorums have different ID payloads.
         quorums.sort();
         quorums.dedup();
 
+        // Check against the complete list before moving any of its quorums.
+        let keep: Vec<_> = quorums
+            .iter()
+            .map(|quorum| !quorums.iter().any(|other| other != quorum && other.is_subset(quorum)))
+            .collect();
+
         let mut minimal = Vec::new();
-        for quorum in &quorums {
-            let holds_other = quorums.iter().any(|other| other != quorum && other.is_subset(quorum));
-            if holds_other {
-                continue;
+        for (quorum, keep) in quorums.into_iter().zip(keep) {
+            if keep {
+                minimal.push(quorum);
             }
-            minimal.push(quorum.clone());
         }
 
         let rule = Self { quorums: minimal };

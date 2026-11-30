@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use maplit::btreeset;
@@ -33,6 +34,41 @@ fn test_new_keeps_sorted_minimal_quorums() {
 
     let ids: Vec<u64> = rule.ids().collect();
     assert_eq!(vec![1, 2, 3, 4, 5], ids);
+}
+
+#[test]
+fn test_new_keeps_first_representation_of_equivalent_quorums() {
+    #[derive(Clone, Debug)]
+    struct TaggedId(u64, &'static str);
+
+    impl Ord for TaggedId {
+        fn cmp(&self, other: &Self) -> Ordering {
+            self.0.cmp(&other.0)
+        }
+    }
+
+    impl PartialOrd for TaggedId {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+
+    impl PartialEq for TaggedId {
+        fn eq(&self, other: &Self) -> bool {
+            self.cmp(other).is_eq()
+        }
+    }
+
+    impl Eq for TaggedId {}
+
+    let quorums = [
+        BTreeSet::from([TaggedId(2, "first")]),
+        BTreeSet::from([TaggedId(1, "unique")]),
+        BTreeSet::from([TaggedId(2, "duplicate")]),
+    ];
+    let rule = ExplicitQuorumSet::new(quorums).unwrap();
+    let tags: Vec<_> = rule.quorums().iter().map(|quorum| quorum.first().unwrap().1).collect();
+    assert_eq!(vec!["unique", "first"], tags);
 }
 
 #[test]
