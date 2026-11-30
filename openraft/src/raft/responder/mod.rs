@@ -10,7 +10,7 @@ use crate::OptionalSend;
 use crate::RaftTypeConfig;
 use crate::type_config::alias::LogIdOf;
 
-/// A trait that lets `RaftCore` send a result back to the client or to somewhere else.
+/// A trait that lets Openraft send a result back to the client or to somewhere else.
 ///
 /// This is a generic abstraction for sending results of any type `T`.
 /// Usually an implementation of [`Responder`] is a oneshot channel Sender.
@@ -28,9 +28,31 @@ use crate::type_config::alias::LogIdOf;
 /// notify any waiter when dropped, for example by owning a channel sender whose drop closes the
 /// channel.
 ///
+/// ## Callback Context
+///
+/// Each callback runs synchronously in the task and thread of the code that calls it, and that
+/// code depends on how the request ends:
+///
+/// - RaftCore calls [`on_commit()`](Self::on_commit) before it hands the committed entry to the
+///   state machine.
+/// - RaftCore calls [`on_complete()`](Self::on_complete) with an error when it rejects the request
+///   without appending it, or when it discards the request's log entry.
+/// - [`ApplyResponder::send()`] calls [`on_complete()`](Self::on_complete) with the successful
+///   result before it returns. The state machine calls it while applying the entry in
+///   [`RaftStateMachine::apply()`], which runs in the state-machine worker task. If the state
+///   machine moves the [`ApplyResponder`] to another task, the callback runs in that task.
+///
+/// A responder therefore cannot assume that its callbacks run in one common task or thread, for
+/// example to use task-local state. A callback that blocks also blocks its caller: RaftCore, or the
+/// state machine's `apply()`.
+///
 /// # Type Parameters
 ///
 /// - `T`: The type of value to send through this responder
+///
+/// [`ApplyResponder`]: crate::storage::ApplyResponder
+/// [`ApplyResponder::send()`]: crate::storage::ApplyResponder::send
+/// [`RaftStateMachine::apply()`]: crate::storage::RaftStateMachine::apply
 pub trait Responder<C, T>
 where
     Self: OptionalSend + Sized + 'static,

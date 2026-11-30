@@ -1,4 +1,4 @@
-//! Implement [`std::fmt::Display`] for types such as `Option<T>` and slice `&[T]`.
+//! Display adapters for maps with debug or optional values, and runtime instants.
 
 pub(crate) mod display_btreemap_debug_value;
 pub(crate) mod display_btreemap_opt_value;

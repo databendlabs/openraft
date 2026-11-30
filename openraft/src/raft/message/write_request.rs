@@ -80,7 +80,7 @@ where C: RaftTypeConfig
 {
     /// Attach a responder to receive the write result.
     ///
-    /// RaftCore completes the responder with the write's [`ClientWriteResult`]:
+    /// Openraft completes the responder with the write's [`ClientWriteResult`]:
     ///
     /// - `Ok` with a [`ClientWriteResponse`] once the state machine has applied the write. It holds
     ///   the log id of the write and the response of the state machine.
@@ -88,6 +88,10 @@ where C: RaftTypeConfig
     ///   [`ClientWriteError::ForwardToLeader`] when RaftCore rejects it without appending it, or
     ///   [`ClientWriteError::LogEntryDiscarded`] when its appended entry is discarded and the write
     ///   may still commit.
+    ///
+    /// RaftCore delivers an `Err`, and the state machine delivers an `Ok` from the task that
+    /// applies the write, so the responder's callbacks do not all run in one task. The
+    /// [callback context] of [`Responder`] describes where each callback runs.
     ///
     /// If the responder is dropped without a result, for example because RaftCore stopped, the
     /// receiver of a [`ProgressResponder`] returns an error that says the channel closed. That
@@ -105,6 +109,8 @@ where C: RaftTypeConfig
     /// ```
     ///
     /// [`ClientWriteResult`]: crate::raft::ClientWriteResult
+    /// [callback context]: crate::raft::responder::Responder#callback-context
+    /// [`Responder`]: crate::raft::responder::Responder
     /// [`ClientWriteResponse`]: crate::raft::ClientWriteResponse
     /// [`ClientWriteError`]: crate::errors::ClientWriteError
     /// [`ClientWriteError::ForwardToLeader`]: crate::errors::ClientWriteError::ForwardToLeader

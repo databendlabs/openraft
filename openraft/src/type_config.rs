@@ -173,9 +173,11 @@ pub trait RaftTypeConfig:
     ///
     /// The application creates a responder of this type and passes it to
     /// [`WriteRequest::responder()`], [`Raft::write_many()`] or [`Raft::client_write_ff()`].
-    /// RaftCore completes the responder with the result of the write. The generic parameter `T`
+    /// Openraft completes the responder with the result of the write. The generic parameter `T`
     /// is the type of that result; for these write APIs it is
-    /// [`ClientWriteResult`](crate::raft::ClientWriteResult).
+    /// [`ClientWriteResult`](crate::raft::ClientWriteResult). The callbacks of one responder can
+    /// run in different tasks: RaftCore delivers the commit notification and errors, and the state
+    /// machine delivers a successful result, as the [callback context] of [`Responder`] describes.
     ///
     /// APIs that return the result of a write themselves, such as [`Raft::client_write()`] and
     /// [`Raft::change_membership()`], wait on a responder that they create internally and do not
@@ -185,6 +187,8 @@ pub trait RaftTypeConfig:
     /// [`ProgressResponder`](crate::impls::ProgressResponder), which also reports when the write is
     /// committed. [`OneshotResponder`](crate::impls::OneshotResponder) reports only the result.
     ///
+    /// [callback context]: crate::raft::responder::Responder#callback-context
+    /// [`Responder`]: crate::raft::responder::Responder
     /// [`WriteRequest::responder()`]: crate::raft::WriteRequest::responder
     /// [`Raft::write_many()`]: crate::Raft::write_many
     /// [`Raft::client_write_ff()`]: crate::Raft::client_write_ff

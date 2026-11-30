@@ -1610,7 +1610,7 @@ where
     /// Submit a mutating client request to Raft without waiting for its result.
     ///
     /// `_ff` means fire and forget. Unlike [`Self::client_write()`], this method does not wait for
-    /// the write to be applied and does not return its result. RaftCore reports the result to
+    /// the write to be applied and does not return its result. Openraft reports the result to
     /// `responder` instead.
     ///
     /// The caller observes each stage of the write in a different place:
@@ -1622,12 +1622,15 @@ where
     /// - Commit: once the log entry of the write is committed, RaftCore calls
     ///   [`Responder::on_commit()`] with its log id. The state machine may not have applied the
     ///   write yet. A rejected or discarded write gets no commit notification.
-    /// - Completion: RaftCore calls [`Responder::on_complete()`] with the write's
-    ///   [`ClientWriteResult`]: `Ok` with a [`ClientWriteResponse`] once the state machine has
-    ///   applied the write, or `Err` with a [`ClientWriteError`] if the write fails, such as
-    ///   [`ClientWriteError::ForwardToLeader`] when RaftCore rejects it without appending it, or
-    ///   [`ClientWriteError::LogEntryDiscarded`] when its appended entry is discarded, which leaves
-    ///   its commit status unknown.
+    /// - Completion: [`Responder::on_complete()`] receives the write's [`ClientWriteResult`]: `Ok`
+    ///   with a [`ClientWriteResponse`] once the state machine has applied the write, or `Err` with
+    ///   a [`ClientWriteError`] if the write fails, such as [`ClientWriteError::ForwardToLeader`]
+    ///   when RaftCore rejects it without appending it, or [`ClientWriteError::LogEntryDiscarded`]
+    ///   when its appended entry is discarded, which leaves its commit status unknown.
+    ///
+    /// RaftCore delivers an `Err`, and the state machine delivers an `Ok` from the task that
+    /// applies the write, so the responder's callbacks do not all run in one task. The
+    /// [callback context] of [`Responder`] describes where each callback runs.
     ///
     /// This method returns no receiver. The caller creates a responder of the type that the type
     /// config selects as [`Responder<T>`](RaftTypeConfig::Responder), keeps its receiver, and
@@ -1644,6 +1647,8 @@ where
     ///
     /// [`Responder::on_commit()`]: crate::raft::responder::Responder::on_commit
     /// [`Responder::on_complete()`]: crate::raft::responder::Responder::on_complete
+    /// [callback context]: crate::raft::responder::Responder#callback-context
+    /// [`Responder`]: crate::raft::responder::Responder
     /// [`ClientWriteError::ForwardToLeader`]: crate::errors::ClientWriteError::ForwardToLeader
     /// [`ClientWriteError::LogEntryDiscarded`]: crate::errors::ClientWriteError::LogEntryDiscarded
     /// [`declare_raft_types!`]: crate::declare_raft_types

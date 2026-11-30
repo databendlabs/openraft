@@ -135,8 +135,16 @@ impl<T, I: Instant> Leased<T, I> {
         self.lease_enabled = true;
     }
 
-    /// Reset the lease duration so that the object expires at once.
-    /// And until the next `update()`, [`Self::touch()`] won't update the lease.
+    /// Set the lease duration to zero, and keep it zero until the next [`Self::update()`].
+    ///
+    /// The last updated time is kept, and the `timeout` passed to [`Self::expires_at()`] or
+    /// [`Self::is_expired()`] is still added to it. So the object stays valid until the last
+    /// updated time plus `timeout`, and with a zero `timeout` it is still valid at exactly the last
+    /// updated time.
+    ///
+    /// While the lease is disabled, [`Self::touch()`] still advances the last updated time, and so
+    /// moves that deadline, but leaves the lease duration at zero. [`Self::update()`] restores
+    /// lease renewal.
     pub(crate) fn disable_lease(&mut self) {
         self.lease = Duration::default();
         self.lease_enabled = false;
@@ -160,7 +168,11 @@ impl<T, I: Instant> Leased<T, I> {
         }
     }
 
-    /// Update the last updated time.
+    /// Set the last updated time to `now`, and the lease duration to `lease`.
+    ///
+    /// When [`Self::disable_lease()`] has disabled the lease, only the last updated time changes:
+    /// the lease duration stays zero, and the object then expires once `now` plus the `timeout`
+    /// passed to [`Self::is_expired()`] has passed.
     pub(crate) fn touch(&mut self, now: I, lease: Duration) {
         debug_assert!(
             Some(now) >= self.last_update,
