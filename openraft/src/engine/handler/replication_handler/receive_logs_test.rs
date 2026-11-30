@@ -287,6 +287,7 @@ fn test_stop_receiving_logs_releases_a_pending_purge() {
 
         let expected = vec![rebuild([dropped, entry_of_3]), Command::PurgeLog {
             upto: log_id(2, 1, 3),
+            past_last_log: false,
         }];
         assert_eq!(expected, eng.output.take_commands());
         assert_eq!(Some(&log_id(2, 1, 3)), eng.state.last_purged_log_id());

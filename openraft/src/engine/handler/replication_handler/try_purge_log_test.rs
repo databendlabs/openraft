@@ -117,7 +117,10 @@ fn test_try_purge_log_retries_after_inflight_clears() {
             Some(log_id(2, 2, 5)),
             Some(log_id(2, 2, 5)),
             vec![log_id(2, 2, 6)],
-            vec![Command::PurgeLog { upto: log_id(2, 2, 5) }],
+            vec![Command::PurgeLog {
+                upto: log_id(2, 2, 5),
+                past_last_log: false
+            }],
         ),
         (
             eng.state.last_purged_log_id().cloned(),
@@ -143,7 +146,10 @@ fn test_try_purge_log_excludes_inflight_previous_log() {
             Some(log_id(2, 2, 5)),
             Some(log_id(2, 2, 5)),
             vec![log_id(2, 2, 6)],
-            vec![Command::PurgeLog { upto: log_id(2, 2, 5) }],
+            vec![Command::PurgeLog {
+                upto: log_id(2, 2, 5),
+                past_last_log: false
+            }],
         ),
         (
             eng.state.last_purged_log_id().cloned(),
@@ -212,7 +218,10 @@ fn test_try_purge_log_after_rpc_error_waits_for_the_clear() {
             eng.replication_handler().update_cleared(stream_id, 3, clear);
 
             assert_eq!(
-                vec![Command::PurgeLog { upto: log_id(2, 2, 5) }],
+                vec![Command::PurgeLog {
+                    upto: log_id(2, 2, 5),
+                    past_last_log: false
+                }],
                 eng.output.take_commands()
             );
             assert_eq!(Inflight::None, inflight_of_3(&eng));
@@ -230,7 +239,10 @@ fn test_try_purge_log_after_rpc_error_waits_for_the_clear() {
         eng.replication_handler().update_progress(stream_id, error, Some(InflightId::new(1)));
 
         assert_eq!(
-            vec![Command::PurgeLog { upto: log_id(2, 2, 5) }],
+            vec![Command::PurgeLog {
+                upto: log_id(2, 2, 5),
+                past_last_log: false
+            }],
             eng.output.take_commands()
         );
         assert_eq!(Inflight::None, inflight_of_3(&eng));
@@ -286,7 +298,10 @@ fn test_append_membership_retries_the_pending_purge() {
 
         eng.replication_handler().append_membership(&log_id(3, 2, 7), &m23());
 
-        let expected = vec![rebuild(entry_of(&eng, 3)), Command::PurgeLog { upto: log_id(2, 2, 5) }];
+        let expected = vec![rebuild(entry_of(&eng, 3)), Command::PurgeLog {
+            upto: log_id(2, 2, 5),
+            past_last_log: false,
+        }];
         assert_eq!(expected, eng.output.take_commands());
         assert_eq!(Some(&log_id(2, 2, 5)), eng.state.last_purged_log_id());
     }
