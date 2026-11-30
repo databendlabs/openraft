@@ -314,7 +314,10 @@ fn reverted_log_purges_only_after_the_stream_confirms_the_clear() {
         {
             eng.replication_handler().update_cleared(stream_id, 2, clear);
 
-            let expected = vec![Command::PurgeLog { upto: log_id(2, 1, 8) }];
+            let expected = vec![Command::PurgeLog {
+                upto: log_id(2, 1, 8),
+                can_postpone: true,
+            }];
             assert_eq!(expected, eng.output.take_commands());
             assert_eq!(Inflight::None, entry(&eng, 2).data.inflight);
         }
@@ -589,7 +592,10 @@ fn reverted_log_keeps_a_pending_clear() {
     {
         eng.replication_handler().update_cleared(stream_id, 2, InflightId::new(9));
 
-        let expected = vec![Command::PurgeLog { upto: log_id(2, 1, 8) }];
+        let expected = vec![Command::PurgeLog {
+            upto: log_id(2, 1, 8),
+            can_postpone: true,
+        }];
         assert_eq!(expected, eng.output.take_commands());
         assert_eq!(Inflight::None, entry(&eng, 2).data.inflight);
     }

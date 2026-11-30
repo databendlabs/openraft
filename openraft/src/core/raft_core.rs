@@ -257,11 +257,11 @@ where
     /// A closed task finishes the read it is running and then reads nothing more, which it reports
     /// with [`Notification::ReplicationStopped`] before it lets the transport finish the requests
     /// in flight. Its join reports it again once the task has returned, for a task that returned
-    /// or panicked without reporting it. Until the list is empty, a [`Command::PurgeLog`] waits at
-    /// the front of the command queue, as it waits for the snapshot that covers the logs to purge,
-    /// so that a task never reads a log that the purge removed. The list does not belong to the
-    /// leader's state: a node that stops leading drops that state before it closes its streams, and
-    /// their tasks may still read when it purges as a follower.
+    /// or panicked without reporting it. Until the list is empty, a [`Command::PurgeLog`] waits, as
+    /// it waits for the snapshot that covers the logs to purge, so that a task never reads a log
+    /// that the purge removed. The list does not belong to the leader's state: a node that stops
+    /// leading drops that state before it closes its streams, and their tasks may still read when
+    /// it purges as a follower.
     pub(crate) lingering_replications: Vec<StreamId>,
 
     pub(crate) heartbeat_handle: HeartbeatWorkersHandle<C>,
@@ -1405,8 +1405,30 @@ where
             break;
         }
 
+        // Retry postponed commands once per run, after the main queue.
+        self.run_postponed_commands().await?;
+
         // Progress driven commands run at last because some command may generate progress changes.
         self.run_progress_driven_command().await?;
+
+        Ok(())
+    }
+
+    /// Run ready commands from [`EngineOutput::postponed_commands`] in FIFO order, stopping at the
+    /// first command whose condition is not met.
+    ///
+    /// Postponed commands may wait indefinitely without blocking the main command queue.
+    ///
+    /// [`EngineOutput::postponed_commands`]: crate::engine::EngineOutput::postponed_commands
+    async fn run_postponed_commands(&mut self) -> Result<(), Fatal<C>> {
+        while let Some(cmd) = self.engine.output.pop_postponed_command() {
+            if let Some(cmd) = self.run_command(cmd).await? {
+                self.engine.output.prepend_postponed_command(cmd);
+                break;
+            }
+
+            self.flush_notifications().await?;
+        }
 
         Ok(())
     }
@@ -2782,7 +2804,24 @@ where
     }
 
     /// Run [`Command::PurgeLog`].
+    ///
+    /// Skips the purge if a later purge with a greater or equal `upto` has already been submitted.
+    /// This can happen when an earlier purge waited in [`EngineOutput::postponed_commands`] while
+    /// a later purge ran from the main queue; because [`RaftLogStorage::purge`] removes all logs
+    /// through `upto`, the earlier purge is already covered and must not move `purge_progress`
+    /// backward.
+    ///
+    /// [`EngineOutput::postponed_commands`]: crate::engine::EngineOutput::postponed_commands
     async fn run_purge_log(&mut self, upto: LogIdOf<C>) -> Result<(), StorageError<C>> {
+        if Some(&upto) <= self.engine.state.purge_progress().submitted() {
+            tracing::debug!(
+                "skip PurgeLog({}): already submitted up to {}",
+                upto,
+                self.engine.state.purge_progress().submitted().display()
+            );
+            return Ok(());
+        }
+
         self.engine.state.purge_progress_mut().submit(upto.clone());
         self.log_store.purge(upto.clone()).await.sto_write_logs()?;
 
@@ -3084,7 +3123,7 @@ where
                 entries,
             } => self.run_append_entries(committed_vote, entries).await?,
             Command::SaveVote { vote } => self.run_save_vote(vote).await?,
-            Command::PurgeLog { upto } => self.run_purge_log(upto).await?,
+            Command::PurgeLog { upto, .. } => self.run_purge_log(upto).await?,
             Command::TruncateLog { after } => self.run_truncate_log(after).await?,
             Command::SendVote { vote_req } => {
                 self.spawn_parallel_vote_requests(&vote_req, VoteRequestKind::Vote).await;

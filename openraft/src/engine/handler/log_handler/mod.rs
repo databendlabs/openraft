@@ -58,8 +58,13 @@ where
 
         let upto = purge_upto.unwrap().clone();
 
+        // Decide before `accept_purge()`, which advances `last_log_id` to `upto` when purging
+        // past the last log. A purge within the stored log can be postponed without leaving a
+        // hole in the log store if later appends run first.
+        let can_postpone = upto.index() < st.last_log_id().next_index();
+
         st.accept_purge(&upto);
-        self.output.push_command(Command::PurgeLog { upto });
+        self.output.push_command(Command::PurgeLog { upto, can_postpone });
     }
 
     /// Update the next log id to purge up to, if more logs can be purged, according to the
