@@ -7,13 +7,17 @@ use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
 use serde::Deserialize;
+use serde::de::value::I64Deserializer;
 use serde::de::value::U64Deserializer;
 
 use super::SerdeInstant;
 use crate::Instant;
 use crate::engine::testing::UTConfig;
 use crate::type_config::TypeConfigExt;
+use crate::type_config::alias::InstantOf;
 use crate::type_config::alias::SerdeInstantOf;
+
+const HOUR: u64 = 3_600;
 
 const DAY: u64 = 86_400;
 
@@ -84,36 +88,153 @@ impl<const NOW_SECS: u64> Instant for TestInstant<NOW_SECS> {
     }
 }
 
+/// The system clock's current time, in nanoseconds since the Unix epoch, signed so that tests can
+/// subtract from it.
+fn system_nanos() -> i128 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() as i128
+}
+
+/// The encoding is an unsigned integer: encoding writes one, and decoding rejects a signed integer
+/// even when its value is in range.
 #[test]
-fn test_serde_instant() {
-    let now = UTConfig::<()>::now();
-    let serde_instant = SerdeInstant::new(now);
-    let json = serde_json::to_string(&serde_instant).unwrap();
-    println!("json: {}", json);
-    println!("Now: {:?}", now);
-
-    let deserialized: SerdeInstantOf<UTConfig> = serde_json::from_str(&json).unwrap();
-    println!("Des: {:?}", *deserialized);
-
-    // Convert Instant to SerdeInstant is inaccurate.
-    if now > *deserialized {
-        assert!((now - *deserialized) < Duration::from_millis(5));
-    } else {
-        assert!((*deserialized - now) < Duration::from_millis(5));
+fn test_wire_type() {
+    tracing::info!("encoding writes a JSON unsigned integer, not a float, a string, or a negative number");
+    {
+        let json = serde_json::to_string(&SerdeInstant::new(StartedDayAgo::now())).unwrap();
+        let nanos = serde_json::from_str::<u64>(&json);
+        assert!(nanos.is_ok(), "{json}: {nanos:?}");
     }
 
-    // Test serialization format
+    let nanos = u64::try_from(system_nanos()).unwrap();
+    tracing::info!(nanos, "decoding reads the time as a u64, and rejects it as an i64");
+    {
+        let decoded =
+            SerdeInstant::<StartedDayAgo>::deserialize(U64Deserializer::<serde::de::value::Error>::new(nanos));
+        assert!(decoded.is_ok(), "{decoded:?}");
 
-    let nano = "1721829051211301916";
-    let deserialized: SerdeInstantOf<UTConfig> = serde_json::from_str(nano).unwrap();
-    let serialized = serde_json::to_string(&deserialized).unwrap();
+        let signed = i64::try_from(nanos).unwrap();
+        let err = SerdeInstant::<StartedDayAgo>::deserialize(I64Deserializer::<serde::de::value::Error>::new(signed))
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("invalid type: integer `{signed}`, expected a u64 count of nanoseconds since the Unix epoch")
+        );
+    }
+}
 
-    assert_eq!(
-        nano[0..nano.len() - 6],
-        serialized[0..serialized.len() - 6],
-        "compare up to milli seconds: {}",
-        &nano[0..nano.len() - 6]
+/// Encoding writes the system clock's time, shifted by the instant's offset from the runtime's now,
+/// in nanoseconds. The runtime's clock stays at its now, so the system clock's readings before and
+/// after the encoding bound the result.
+#[test]
+fn test_serialize_offset_from_now() {
+    let now = StartedDayAgo::now();
+    let hour = Duration::from_secs(HOUR);
+    let hour_nanos = hour.as_nanos() as i128;
+    let encode = |instant: StartedDayAgo| {
+        let before = system_nanos();
+        let json = serde_json::to_string(&SerdeInstant::new(instant)).unwrap();
+        let after = system_nanos();
+        (before..=after, i128::from(serde_json::from_str::<u64>(&json).unwrap()))
+    };
+
+    tracing::info!(
+        ?now,
+        "an instant an hour before now encodes as the system clock's time an hour ago"
     );
+    {
+        let (system, nanos) = encode(now - hour);
+        let expected = system.start() - hour_nanos..=system.end() - hour_nanos;
+        assert!(expected.contains(&nanos), "{nanos} not in {expected:?}");
+    }
+
+    tracing::info!(
+        ?now,
+        "an instant an hour after now encodes as the system clock's time in an hour"
+    );
+    {
+        let (system, nanos) = encode(now + hour);
+        let expected = system.start() + hour_nanos..=system.end() + hour_nanos;
+        assert!(expected.contains(&nanos), "{nanos} not in {expected:?}");
+    }
+}
+
+/// Decoding shifts the runtime's now by the time's offset from the system clock's time. The
+/// runtime's clock stays at its now, so the system clock's readings before and after the decoding
+/// bound the result.
+#[test]
+fn test_deserialize_offset_from_now() {
+    let now_nanos = StartedDayAgo::now().0.as_nanos() as i128;
+    let hour_nanos = Duration::from_secs(HOUR).as_nanos() as i128;
+    let decode = |nanos: i128| {
+        let before = system_nanos();
+        let decoded = serde_json::from_str::<SerdeInstant<StartedDayAgo>>(&nanos.to_string()).unwrap();
+        let after = system_nanos();
+        (before..=after, decoded.into_inner().0.as_nanos() as i128)
+    };
+
+    tracing::info!(now_nanos, "a time an hour ago decodes as an instant an hour before now");
+    {
+        let nanos = system_nanos() - hour_nanos;
+        let (system, decoded) = decode(nanos);
+        let expected = now_nanos + nanos - system.end()..=now_nanos + nanos - system.start();
+        assert!(expected.contains(&decoded), "{decoded} not in {expected:?}");
+    }
+
+    tracing::info!(now_nanos, "a time in an hour decodes as an instant an hour after now");
+    {
+        let nanos = system_nanos() + hour_nanos;
+        let (system, decoded) = decode(nanos);
+        let expected = now_nanos + nanos - system.end()..=now_nanos + nanos - system.start();
+        assert!(expected.contains(&decoded), "{decoded} not in {expected:?}");
+    }
+}
+
+/// With both clocks live, a round trip shifts a value by how far one clock moved between the two
+/// conversions, less how far the other moved, because each conversion reads both clocks. Readings
+/// of both clocks before and after the round trip bound the shift.
+#[test]
+fn test_round_trip_with_runtime_clock() {
+    let nanos_since = |later: InstantOf<UTConfig>, earlier: InstantOf<UTConfig>| (later - earlier).as_nanos() as i128;
+
+    tracing::info!(
+        "an instant's round trip moves it later by at most the runtime clock's movement, \
+         and earlier by at most the system clock's"
+    );
+    {
+        let system_before = system_nanos();
+        let instant = UTConfig::<()>::now();
+        let json = serde_json::to_string(&SerdeInstant::new(instant)).unwrap();
+        let decoded = *serde_json::from_str::<SerdeInstantOf<UTConfig>>(&json).unwrap();
+        let runtime_after = UTConfig::<()>::now();
+        let system_after = system_nanos();
+
+        let shift = if decoded >= instant {
+            nanos_since(decoded, instant)
+        } else {
+            -nanos_since(instant, decoded)
+        };
+        let expected = -(system_after - system_before)..=nanos_since(runtime_after, instant);
+        assert!(expected.contains(&shift), "{shift} not in {expected:?}");
+    }
+
+    let nanos: u64 = 1_721_829_051_211_301_916;
+    tracing::info!(
+        nanos,
+        "a time's round trip moves it later by at most the system clock's movement, \
+         and earlier by at most the runtime clock's"
+    );
+    {
+        let system_before = system_nanos();
+        let runtime_before = UTConfig::<()>::now();
+        let decoded = serde_json::from_str::<SerdeInstantOf<UTConfig>>(&nanos.to_string()).unwrap();
+        let encoded = serde_json::from_str::<u64>(&serde_json::to_string(&decoded).unwrap()).unwrap();
+        let runtime_after = UTConfig::<()>::now();
+        let system_after = system_nanos();
+
+        let shift = i128::from(encoded) - i128::from(nanos);
+        let expected = -nanos_since(runtime_after, runtime_before)..=system_after - system_before;
+        assert!(expected.contains(&shift), "{shift} not in {expected:?}");
+    }
 }
 
 /// Decoding returns an error for a time that the runtime's clock cannot represent, before or after
