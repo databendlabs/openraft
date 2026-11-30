@@ -296,6 +296,16 @@ still needed, `?` converts an `io::Error` into one.
   worker reads the entries to apply, and `leader_bounded_stream()`. Their
   default implementations call `try_get_log_entries()`; a store can override
   them to stream entries instead of reading a whole range at once.
+- `RaftLogReader` gains [`get_key_log_ids()`][], which Openraft calls at
+  startup to rebuild the log ID of every stored entry; most stores keep its
+  default implementation. An override returns the last log ID of each leader
+  in the range, ordered by index: for the entries `[(2,2), (2,3), (5,4), (5,5)]`
+  (format: `(term, index)`), it returns `[(2,3), (5,5)]`. Up to 0.10.2, the
+  method's documentation asked instead for the first log ID of each leader
+  plus the last one, `[(2,2), (5,4), (5,5)]`, and 0.10.0-alpha.8 to alpha.11
+  returned that format by default. Openraft misreads it, rebuilding `(5,3)`
+  at index 3 instead of `(2,3)`, so change an override that returns it. The
+  [test suite](#test-suite) checks an override through startup.
 
 ### State machine
 
@@ -957,6 +967,7 @@ version as diagnostic text.
 [`declare_raft_types!`]: crate::declare_raft_types
 [`RaftLogStorage`]: crate::storage::RaftLogStorage
 [`RaftLogReader`]: crate::storage::RaftLogReader
+[`get_key_log_ids()`]: crate::storage::RaftLogReader::get_key_log_ids
 [`RaftStateMachine`]: crate::storage::RaftStateMachine
 [`RaftSnapshotBuilder`]: crate::storage::RaftSnapshotBuilder
 [`SnapshotMeta`]: crate::storage::SnapshotMeta
