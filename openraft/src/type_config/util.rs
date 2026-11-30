@@ -1,5 +1,7 @@
 use std::future::Future;
+use std::future::poll_fn;
 use std::io;
+use std::task::Poll;
 use std::time::Duration;
 
 use futures_util::Stream;
@@ -38,6 +40,7 @@ use crate::type_config::alias::WatchReceiverOf;
 use crate::type_config::alias::WatchSenderOf;
 
 /// Collection of utility methods to `RaftTypeConfig` function.
+#[since(version = "0.10.3", change = "return an opaque future from `yield_now`")]
 #[since(version = "0.10.1", change = "add cancellable futures")]
 #[since(version = "0.10.0", change = "add biased select2, select3, and select4 methods")]
 #[since(version = "0.10.0")]
@@ -59,12 +62,36 @@ pub trait TypeConfigExt: RaftTypeConfig {
     /// Yield control back to the async runtime, allowing other tasks to run.
     ///
     /// This is useful for long-running computations that want to avoid
-    /// starving other tasks. The default implementation sleeps for 1 nanosecond
-    /// to ensure the runtime actually yields (some runtimes may optimize
-    /// zero-duration sleep as a no-op).
+    /// starving other tasks.
+    ///
+    /// The first poll of the returned future wakes the current task and returns [`Poll::Pending`],
+    /// so that awaiting it returns control to the executor. Later polls wait for a 1-nanosecond
+    /// sleep of the runtime, which starts when this method is called. A runtime with a virtual
+    /// clock can advance its clock during that sleep when no other task is ready to run. The sleep
+    /// alone does not always yield: a runtime may complete a sleep without returning `Pending` when
+    /// its deadline has passed before the first poll.
+    ///
+    /// Which task runs next is the executor's decision. A combinator that polls this future, such
+    /// as a `select`, decides itself whether it returns `Pending` to its own caller.
+    ///
+    /// Before 0.10.3, this method returned [`SleepOf<Self>`].
+    #[since(version = "0.10.3", change = "return a future that is pending on its first poll")]
     #[track_caller]
-    fn yield_now() -> SleepOf<Self> {
-        AsyncRuntimeOf::<Self>::sleep(Duration::from_nanos(1))
+    fn yield_now() -> impl Future<Output = ()> + OptionalSend {
+        let sleep = AsyncRuntimeOf::<Self>::sleep(Duration::from_nanos(1));
+        async move {
+            let mut yielded = false;
+            poll_fn(|cx| {
+                if yielded {
+                    return Poll::Ready(());
+                }
+                yielded = true;
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            })
+            .await;
+            sleep.await
+        }
     }
 
     /// Wait until `deadline` is reached.
@@ -278,7 +305,16 @@ impl<T> TypeConfigExt for T where T: RaftTypeConfig {}
 #[cfg(test)]
 mod tests {
 
+    use std::pin::pin;
     use std::rc::Rc;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+    use std::task::Context;
+    use std::task::Poll;
+    use std::task::Wake;
+    use std::task::Waker;
+    use std::time::Duration;
 
     use futures_util::StreamExt;
     use openraft_rt_tokio::TokioRuntime;
@@ -369,6 +405,54 @@ mod tests {
         let (_, rx) = UTConfig::mpsc::<u64>(16);
         let stream = UTConfig::mpsc_to_stream(rx);
         _assert_static(stream);
+    }
+
+    /// Count the wakes of the task that polls with it.
+    #[derive(Default)]
+    struct WakeCount(AtomicUsize);
+
+    impl Wake for WakeCount {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn test_yield_now_is_pending_once_after_its_deadline() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build().unwrap();
+        rt.block_on(async {
+            let future = UTConfig::yield_now();
+            tokio::time::advance(Duration::from_millis(10)).await;
+
+            let wakes = Arc::new(WakeCount::default());
+            let waker = Waker::from(wakes.clone());
+            let mut cx = Context::from_waker(&waker);
+            let mut future = pin!(future);
+
+            let first = future.as_mut().poll(&mut cx);
+            let woken = wakes.0.load(Ordering::Relaxed);
+            assert_eq!(Poll::Pending, first, "an expired sleep must not end the first poll");
+            assert_eq!(1, woken, "the pending poll must wake the task");
+
+            let second = future.as_mut().poll(&mut cx);
+            assert_eq!(Poll::Ready(()), second);
+        });
+    }
+
+    #[test]
+    fn test_yield_now_await_in_spawned_task() {
+        UTConfig::run(async {
+            let join = UTConfig::spawn(async {
+                UTConfig::yield_now().await;
+                7
+            });
+            let joined = UTConfig::timeout(Duration::from_secs(1), join).await.unwrap();
+            assert_eq!(7, joined.unwrap());
+        });
     }
 
     /// Hold 1 KiB while waiting forever, so that the future takes a little over 1 KiB.
