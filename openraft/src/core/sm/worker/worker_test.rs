@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use std::io;
 use std::ops::Bound;
 use std::ops::RangeBounds;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -27,6 +28,7 @@ use crate::core::sm::CommandResult;
 use crate::core::sm::Response;
 use crate::core::sm::apply_batch::ApplyBatch;
 use crate::core::sm::command_receiver::CommandReceiver;
+use crate::core::sm::handle::Handle;
 use crate::core::sm::worker::Worker;
 use crate::core::sm::worker::intake::Intake;
 use crate::core::sm::worker::progress::Progress;
@@ -89,13 +91,21 @@ impl Gates {
     }
 }
 
+/// The log ids of the entries that each `apply()` call consumed, one list per call, in the order
+/// the calls ran and the entries arrived.
+type Applied = Arc<Mutex<Vec<Vec<LogIdOf<UTConfig>>>>>;
+
 /// Records `apply [first,last]` once `apply()` has consumed its entries, and `done [first,last]`
 /// when it returns; `ExternalFunc` commands record `func`.
+///
+/// Each `apply()` call also appends the log id of every entry it consumed to `applied`. The `n`th
+/// list belongs to the `n`th `apply` event, so the events place each list relative to barriers.
 ///
 /// An `apply()` with an `apply` gate on its first index waits for the gate before it returns.
 #[derive(Clone, Default)]
 struct RecordingStateMachine {
     events: Events,
+    applied: Applied,
     gates: Gates,
 }
 
@@ -109,17 +119,19 @@ impl RaftStateMachine<UTConfig> for RecordingStateMachine {
 
     async fn apply<Strm>(&mut self, mut entries: Strm) -> Result<(), io::Error>
     where Strm: Stream<Item = Result<EntryResponder<UTConfig>, io::Error>> + Unpin + OptionalSend {
-        let mut indexes = Vec::new();
+        let mut log_ids = Vec::new();
         while let Some((entry, responder)) = entries.try_next().await? {
-            indexes.push(entry.index());
+            log_ids.push(entry.log_id());
             if let Some(responder) = responder {
                 responder.send(());
             }
         }
-        let range = format!("[{},{}]", indexes[0], indexes[indexes.len() - 1]);
+        let first = log_ids[0].index();
+        let range = format!("[{},{}]", first, log_ids[log_ids.len() - 1].index());
         self.events.lock().unwrap().push(format!("apply {range}"));
+        self.applied.lock().unwrap().push(log_ids);
 
-        self.gates.pass("apply", indexes[0]).await?;
+        self.gates.pass("apply", first).await?;
         self.events.lock().unwrap().push(format!("done {range}"));
         Ok(())
     }
@@ -185,6 +197,11 @@ fn apply_cmd(
     (cmd, rx)
 }
 
+/// The log ids of the entries that `apply_cmd(first, last)` submits, in log order.
+fn log_ids(first: u64, last: u64) -> Vec<LogIdOf<UTConfig>> {
+    (first..=last).map(|index| log_id(1, 0, index)).collect()
+}
+
 fn record_func(name: &'static str) -> Command<UTConfig, RecordingStateMachine> {
     Command::ExternalFunc {
         func: Box::new(move |sm: &mut RecordingStateMachine| {
@@ -195,12 +212,15 @@ fn record_func(name: &'static str) -> Command<UTConfig, RecordingStateMachine> {
 }
 
 /// Spawn a worker on `sm` with a log reader that records into `sm.events`.
+///
+/// The returned handle keeps a clone of `cmd_tx`, so the command channel stays open while the
+/// handle lives, and holds the join handle of the worker task.
 fn spawn_worker(
     sm: RecordingStateMachine,
     cmd_tx: MpscSenderOf<UTConfig, Command<UTConfig, RecordingStateMachine>>,
     cmd_rx: MpscReceiverOf<UTConfig, Command<UTConfig, RecordingStateMachine>>,
     resp_tx: MpscSenderOf<UTConfig, Notification<UTConfig>>,
-) -> impl Sized {
+) -> Handle<UTConfig, RecordingStateMachine> {
     let log_reader = BlankLogReader {
         events: sm.events.clone(),
         gates: sm.gates.clone(),
@@ -240,6 +260,25 @@ async fn wait_event(events: &Events, event: &str) {
     panic!("timed out waiting for {event:?}, got: {:?}", events.lock().unwrap());
 }
 
+/// Poll a worker that this task drives itself until `events` contains `event`.
+///
+/// Each poll must return `Pending`. When this returns, the poll that recorded `event` has
+/// finished, so the worker has already run on to its next await point after the event. Sleeping
+/// between polls lets the runtime restore the cooperative budget that channel operations consume.
+async fn drive_until<W>(worker: &mut Pin<Box<W>>, events: &Events, event: &str)
+where W: Future<Output = Result<(), StorageError<UTConfig>>> {
+    for _ in 0..5_000 {
+        let polled = futures_util::poll!(worker.as_mut());
+        let pending = polled.is_pending();
+        assert!(pending, "the worker runs until its commands end: {polled:?}");
+        if events.lock().unwrap().iter().any(|e| e == event) {
+            return;
+        }
+        UTConfig::<()>::sleep(Duration::from_millis(1)).await;
+    }
+    panic!("timed out driving to {event:?}, got: {:?}", events.lock().unwrap());
+}
+
 /// Contiguous queued `Apply` commands run as one `apply()` call, and merging stops at the first
 /// other command, which keeps its place in the order.
 ///
@@ -253,6 +292,7 @@ fn merge_queued_apply_commands() -> anyhow::Result<()> {
 async fn merge_queued_apply_commands_async() -> anyhow::Result<()> {
     let sm = RecordingStateMachine::default();
     let events = sm.events.clone();
+    let applied = sm.applied.clone();
     let (cmd_tx, cmd_rx) = UTConfig::<()>::mpsc(16);
     let (resp_tx, mut resp_rx) = UTConfig::<()>::mpsc(16);
 
@@ -272,12 +312,12 @@ async fn merge_queued_apply_commands_async() -> anyhow::Result<()> {
     {
         let _handle = spawn_worker(sm, cmd_tx, cmd_rx, resp_tx);
 
-        let mut applied = Vec::new();
+        let mut results = Vec::new();
         for _ in 0..2 {
-            applied.push(recv_applied(&mut resp_rx).await?);
+            results.push(recv_applied(&mut resp_rx).await?);
         }
         let want = vec![(1, 4, log_id(1, 0, 3)), (4, 5, log_id(1, 0, 4))];
-        assert_eq!(want, applied);
+        assert_eq!(want, results);
 
         let got = events.lock().unwrap().clone();
         let want = vec![
@@ -289,6 +329,10 @@ async fn merge_queued_apply_commands_async() -> anyhow::Result<()> {
             "apply [4,4]",
             "done [4,4]",
         ];
+        assert_eq!(want, got);
+
+        let got = applied_snapshot(&applied);
+        let want = vec![[log_ids(1, 2), log_ids(3, 3)].concat(), log_ids(4, 4)];
         assert_eq!(want, got);
     }
 
@@ -316,6 +360,7 @@ fn read_next_batch_while_applying() -> anyhow::Result<()> {
 async fn read_next_batch_while_applying_async() -> anyhow::Result<()> {
     let sm = RecordingStateMachine::default();
     let events = sm.events.clone();
+    let applied = sm.applied.clone();
     let gates = sm.gates.clone();
     let (cmd_tx, cmd_rx) = UTConfig::<()>::mpsc(16);
     let (resp_tx, mut resp_rx) = UTConfig::<()>::mpsc(16);
@@ -383,6 +428,9 @@ async fn read_next_batch_while_applying_async() -> anyhow::Result<()> {
             "done [2,4]",
         ];
         assert_eq!(expected, actual);
+        let actual = applied_snapshot(&applied);
+        let expected = vec![log_ids(1, 1), [log_ids(2, 3), log_ids(4, 4)].concat()];
+        assert_eq!(expected, actual);
         drop(read_5);
     }
 
@@ -412,6 +460,14 @@ async fn read_next_batch_while_applying_async() -> anyhow::Result<()> {
             "read [6,6]",
             "apply [6,6]",
             "done [6,6]",
+        ];
+        assert_eq!(expected, actual);
+        let actual = applied_snapshot(&applied);
+        let expected = vec![
+            log_ids(1, 1),
+            [log_ids(2, 3), log_ids(4, 4)].concat(),
+            log_ids(5, 5),
+            log_ids(6, 6),
         ];
         assert_eq!(expected, actual);
     }
@@ -587,8 +643,11 @@ async fn next_read_error_follows_apply_success_async() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A full notification channel still lets the concurrent read start, then both bounded queues
-/// drain in command order.
+/// While the applier waits for notification capacity, the reader still finishes a held read,
+/// forwards it, and starts the next one; then both bounded queues drain in command order.
+///
+/// The test polls the worker future itself until the notification send is pending, so the
+/// held read is released only after the applier is blocked on that send.
 #[test]
 fn full_notification_channel_keeps_read_progress() -> anyhow::Result<()> {
     UTConfig::<()>::run(full_notification_channel_keeps_read_progress_async())
@@ -600,8 +659,9 @@ async fn full_notification_channel_keeps_read_progress_async() -> anyhow::Result
     let gates = sm.gates.clone();
     let (cmd_tx, cmd_rx) = UTConfig::<()>::mpsc(1);
     let (resp_tx, mut resp_rx) = UTConfig::<()>::mpsc(1);
-    let read_2 = gates.gate("read", 2);
     let apply_1 = gates.gate("apply", 1);
+    let read_2 = gates.gate("read", 2);
+    let read_3 = gates.gate("read", 3);
 
     tracing::info!("--- fill the only notification slot before starting the worker");
     {
@@ -615,65 +675,116 @@ async fn full_notification_channel_keeps_read_progress_async() -> anyhow::Result
         let sent = resp_tx.send(notification).await;
         assert!(sent.is_ok(), "the notification slot is empty");
     }
-    let _handle = spawn_worker(sm, cmd_tx.clone(), cmd_rx, resp_tx);
+    let mut worker = {
+        let log_reader = BlankLogReader {
+            events: events.clone(),
+            gates: gates.clone(),
+        };
+        let cmd_rx = CommandReceiver::new(cmd_rx, false);
+        let worker = Worker {
+            id: 0,
+            state_machine: sm,
+            resp_tx,
+        };
+        Box::pin(worker.worker_loop(log_reader, cmd_rx))
+    };
 
-    tracing::info!("--- start read [2,2] even though apply [1,1] will need notification capacity");
+    tracing::info!("--- poll the worker in this task until apply [1,1] and read [2,2] are both held");
     {
         let (cmd, _rx) = apply_cmd(1, 1);
         let sent = cmd_tx.send(cmd).await;
-        assert!(sent.is_ok(), "the worker is running");
-        wait_event(&events, "apply [1,1]").await;
+        assert!(sent.is_ok(), "the command slot is empty");
+        drive_until(&mut worker, &events, "apply [1,1]").await;
         let (cmd, _rx) = apply_cmd(2, 2);
         let sent = cmd_tx.send(cmd).await;
-        assert!(sent.is_ok(), "the worker is running");
-        wait_event(&events, "read [2,2]").await;
-        drop(apply_1);
-        wait_event(&events, "done [1,1]").await;
-        let cmd = record_func("func");
-        let sent = cmd_tx.send(cmd).await;
-        assert!(sent.is_ok(), "the worker is running");
+        assert!(sent.is_ok(), "the worker took apply [1,1] from the command slot");
+        drive_until(&mut worker, &events, "read [2,2]").await;
     }
 
-    tracing::info!("--- fill the command channel and drain the earlier notification while read [2,2] stays held");
-    let (cmd, _rx) = apply_cmd(3, 3);
-    let send = cmd_tx.send(cmd);
-    let sent = UTConfig::<()>::timeout(WAIT_TIMEOUT, send).await?;
-    let accepted = sent.is_ok();
-    assert!(accepted, "the worker retains the function and frees command capacity");
-    let cmd = record_func("tail_func");
-    let mut send = Box::pin(cmd_tx.send(cmd));
+    tracing::info!("--- release apply [1,1]; the poll recording done [1,1] then waits in the notification send");
     {
+        drop(apply_1);
+        drive_until(&mut worker, &events, "done [1,1]").await;
+        let got = event_snapshot(&events);
+        let want = vec!["read [1,1]", "apply [1,1]", "read [2,2]", "done [1,1]"];
+        assert_eq!(want, got);
+    }
+
+    tracing::info!("--- spawn the blocked worker; queue apply [3,3], a function barrier, then apply [4,4]");
+    let _running = UTConfig::<()>::spawn(worker);
+    let send = {
+        let (cmd, _rx) = apply_cmd(3, 3);
+        let sent = cmd_tx.send(cmd).await;
+        assert!(sent.is_ok(), "the worker took apply [2,2] from the command slot");
+        let send = cmd_tx.send(record_func("func"));
+        let sent = UTConfig::<()>::timeout(WAIT_TIMEOUT, send).await?;
+        assert!(sent.is_ok(), "the worker takes apply [3,3] and frees command capacity");
+        let (cmd, _rx) = apply_cmd(4, 4);
+        let send = cmd_tx.send(cmd);
+        let sent = UTConfig::<()>::timeout(WAIT_TIMEOUT, send).await?;
+        let accepted = sent.is_ok();
+        assert!(accepted, "the worker retains the function and frees command capacity");
+        let mut send = Box::pin(cmd_tx.send(record_func("tail_func")));
         let polled = futures_util::poll!(send.as_mut());
-        let pending = polled.is_pending();
-        assert!(pending, "apply [3,3] occupies the only command slot");
+        assert!(polled.is_pending(), "apply [4,4] occupies the only command slot");
+        send
+    };
+
+    tracing::info!("--- release read [2,2] and drain nothing; the serial reader forwards it and starts read [3,3]");
+    {
+        drop(read_2);
+        wait_event(&events, "read [3,3]").await;
+        let got = event_snapshot(&events);
+        let want = vec!["read [1,1]", "apply [1,1]", "read [2,2]", "done [1,1]", "read [3,3]"];
+        assert_eq!(want, got);
+    }
+
+    tracing::info!("--- drain the notifications while read [3,3] stays held; the applier then applies [2,2]");
+    {
         let applied = UTConfig::<()>::timeout(WAIT_TIMEOUT, recv_applied(&mut resp_rx)).await??;
         assert_eq!((0, 1, log_id(1, 0, 0)), applied);
         let applied = UTConfig::<()>::timeout(WAIT_TIMEOUT, recv_applied(&mut resp_rx)).await??;
         assert_eq!((1, 2, log_id(1, 0, 1)), applied);
-    }
-
-    tracing::info!("--- release read [2,2] and finish every command");
-    {
-        drop(read_2);
-        let sent = UTConfig::<()>::timeout(WAIT_TIMEOUT, send).await?;
-        assert!(sent.is_ok(), "the worker frees command capacity");
         let applied = UTConfig::<()>::timeout(WAIT_TIMEOUT, recv_applied(&mut resp_rx)).await??;
         assert_eq!((2, 3, log_id(1, 0, 2)), applied);
-        let applied = UTConfig::<()>::timeout(WAIT_TIMEOUT, recv_applied(&mut resp_rx)).await??;
-        assert_eq!((3, 4, log_id(1, 0, 3)), applied);
-        wait_event(&events, "tail_func").await;
-        let got = events.lock().unwrap().clone();
+        let got = event_snapshot(&events);
         let want = vec![
             "read [1,1]",
             "apply [1,1]",
             "read [2,2]",
             "done [1,1]",
+            "read [3,3]",
             "apply [2,2]",
             "done [2,2]",
-            "func",
+        ];
+        assert_eq!(want, got);
+    }
+
+    tracing::info!("--- release read [3,3] and finish every command in FIFO order");
+    {
+        drop(read_3);
+        let sent = UTConfig::<()>::timeout(WAIT_TIMEOUT, send).await?;
+        assert!(sent.is_ok(), "the worker frees command capacity");
+        let applied = UTConfig::<()>::timeout(WAIT_TIMEOUT, recv_applied(&mut resp_rx)).await??;
+        assert_eq!((3, 4, log_id(1, 0, 3)), applied);
+        let applied = UTConfig::<()>::timeout(WAIT_TIMEOUT, recv_applied(&mut resp_rx)).await??;
+        assert_eq!((4, 5, log_id(1, 0, 4)), applied);
+        wait_event(&events, "tail_func").await;
+        let got = event_snapshot(&events);
+        let want = vec![
+            "read [1,1]",
+            "apply [1,1]",
+            "read [2,2]",
+            "done [1,1]",
             "read [3,3]",
+            "apply [2,2]",
+            "done [2,2]",
             "apply [3,3]",
             "done [3,3]",
+            "func",
+            "read [4,4]",
+            "apply [4,4]",
+            "done [4,4]",
             "tail_func",
         ];
         assert_eq!(want, got);
@@ -689,6 +800,7 @@ fn late_commands_continue_prefetch_before_apply_finishes() -> anyhow::Result<()>
 async fn late_commands_continue_prefetch_before_apply_finishes_async() -> anyhow::Result<()> {
     let sm = RecordingStateMachine::default();
     let events = sm.events.clone();
+    let applied = sm.applied.clone();
     let gates = sm.gates.clone();
     let (cmd_tx, cmd_rx) = UTConfig::<()>::mpsc(16);
     let (resp_tx, mut resp_rx) = UTConfig::<()>::mpsc(16);
@@ -779,6 +891,14 @@ async fn late_commands_continue_prefetch_before_apply_finishes_async() -> anyhow
             "done [5,5]",
         ];
         assert_eq!(expected, actual);
+        let actual = applied_snapshot(&applied);
+        let expected = vec![
+            log_ids(1, 1),
+            [log_ids(2, 2), log_ids(3, 3)].concat(),
+            log_ids(4, 4),
+            log_ids(5, 5),
+        ];
+        assert_eq!(expected, actual);
         let mut responses = Vec::new();
         for client in clients {
             let response = client.await??;
@@ -805,6 +925,7 @@ fn prefetch_cap_bounds_loaded_and_reading_entries() -> anyhow::Result<()> {
 async fn prefetch_cap_bounds_loaded_and_reading_entries_async() -> anyhow::Result<()> {
     let sm = RecordingStateMachine::default();
     let events = sm.events.clone();
+    let applied = sm.applied.clone();
     let gates = sm.gates.clone();
     let (cmd_tx, cmd_rx) = UTConfig::<()>::mpsc(16);
     let (resp_tx, mut resp_rx) = UTConfig::<()>::mpsc(16);
@@ -880,6 +1001,9 @@ async fn prefetch_cap_bounds_loaded_and_reading_entries_async() -> anyhow::Resul
             "done [1026,1026]",
         ];
         assert_eq!(expected, actual);
+        let actual = applied_snapshot(&applied);
+        let expected = vec![log_ids(1, 1), log_ids(2, 513), log_ids(514, 1025), log_ids(1026, 1026)];
+        assert_eq!(expected, actual);
     }
     Ok(())
 }
@@ -892,6 +1016,7 @@ fn oversized_prefetch_command_waits_without_splitting_log_ids() -> anyhow::Resul
 async fn oversized_prefetch_command_waits_without_splitting_log_ids_async() -> anyhow::Result<()> {
     let sm = RecordingStateMachine::default();
     let events = sm.events.clone();
+    let applied = sm.applied.clone();
     let gates = sm.gates.clone();
     let (cmd_tx, cmd_rx) = UTConfig::<()>::mpsc(1);
     let (resp_tx, mut resp_rx) = UTConfig::<()>::mpsc(16);
@@ -939,6 +1064,9 @@ async fn oversized_prefetch_command_waits_without_splitting_log_ids_async() -> a
             "done [2,1026]",
             "func",
         ];
+        assert_eq!(expected, actual);
+        let actual = applied_snapshot(&applied);
+        let expected = vec![log_ids(1, 1), log_ids(2, 1026)];
         assert_eq!(expected, actual);
     }
     Ok(())
@@ -1023,7 +1151,10 @@ async fn closed_command_channel_finishes_the_current_apply_async() -> anyhow::Re
     let (cmd_tx, cmd_rx) = UTConfig::<()>::mpsc(1);
     let (resp_tx, mut resp_rx) = UTConfig::<()>::mpsc(1);
     let apply_1 = gates.gate("apply", 1);
-    let handle = spawn_worker(sm, cmd_tx.clone(), cmd_rx, resp_tx);
+    let Handle {
+        cmd_tx: handle_tx,
+        join_handle,
+    } = spawn_worker(sm, cmd_tx.clone(), cmd_rx, resp_tx);
 
     tracing::info!("--- close the command channel while the current apply remains held and no prefetch is available");
     {
@@ -1033,7 +1164,7 @@ async fn closed_command_channel_finishes_the_current_apply_async() -> anyhow::Re
         assert!(accepted, "the worker is running");
         wait_event(&events, "apply [1,1]").await;
         drop(cmd_tx);
-        drop(handle);
+        drop(handle_tx);
         drop(apply_1);
     }
 
@@ -1050,6 +1181,14 @@ async fn closed_command_channel_finishes_the_current_apply_async() -> anyhow::Re
         let actual = event_snapshot(&events);
         let expected = vec!["read [1,1]", "apply [1,1]", "done [1,1]"];
         assert_eq!(expected, actual);
+    }
+
+    tracing::info!("--- join the worker: a panic would also close the notification channel");
+    {
+        let joining = UTConfig::<()>::timeout(WAIT_TIMEOUT, join_handle);
+        let joined = joining.await?;
+        let returned = joined.is_ok();
+        assert!(returned, "the worker task returns without panicking: {joined:?}");
     }
     Ok(())
 }
@@ -1199,6 +1338,7 @@ fn queued_loaded_prefix_coalesces_before_barrier() -> anyhow::Result<()> {
 async fn queued_loaded_prefix_coalesces_before_barrier_async() -> anyhow::Result<()> {
     let sm = RecordingStateMachine::default();
     let events = sm.events.clone();
+    let applied = sm.applied.clone();
     let (loaded_tx, loaded_rx) = UTConfig::<()>::mpsc(4);
     let (resp_tx, mut resp_rx) = UTConfig::<()>::mpsc(16);
     let (progress_tx, progress_rx) = UTConfig::<()>::watch_channel(Progress::default());
@@ -1255,6 +1395,9 @@ async fn queued_loaded_prefix_coalesces_before_barrier_async() -> anyhow::Result
         let actual = event_snapshot(&events);
         let expected = vec!["apply [2,3]", "done [2,3]", "func", "apply [4,4]", "done [4,4]"];
         assert_eq!(expected, actual);
+        let actual = applied_snapshot(&applied);
+        let expected = vec![[log_ids(2, 2), log_ids(3, 3)].concat(), log_ids(4, 4)];
+        assert_eq!(expected, actual);
         let actual = *progress_rx.borrow_watched();
         let expected = Progress {
             started: 3,
@@ -1268,6 +1411,11 @@ async fn queued_loaded_prefix_coalesces_before_barrier_async() -> anyhow::Result
 fn event_snapshot(events: &Events) -> Vec<String> {
     let events = events.lock().unwrap();
     events.clone()
+}
+
+fn applied_snapshot(applied: &Applied) -> Vec<Vec<LogIdOf<UTConfig>>> {
+    let applied = applied.lock().unwrap();
+    applied.clone()
 }
 
 #[test]
