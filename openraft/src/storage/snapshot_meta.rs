@@ -54,9 +54,12 @@ where
 /// The serialized layout of [`SnapshotMeta`], which still carries the 0.9 `snapshot_id` slot.
 ///
 /// Written always-empty and ignored on read; see the compatibility note on [`SnapshotMeta`].
+///
+/// Renamed to `SnapshotMeta`, the name the serializer writes and 0.9 derived, so that a format
+/// that checks struct names on read, such as RON with `struct_names`, accepts the record.
 #[cfg(feature = "serde")]
 #[derive(serde::Deserialize)]
-#[serde(bound = "")]
+#[serde(bound = "", rename = "SnapshotMeta")]
 struct SnapshotMetaWire<CLID, Mem>
 where
     CLID: RaftCommittedLeaderId,
@@ -158,6 +161,8 @@ where
 #[cfg(test)]
 mod tests {
 
+    /// Covers the field names and order, the empty `snapshot_id` that is written, and that a 0.9
+    /// id is ignored on read. JSON drops the struct name, so this test does not cover it.
     #[cfg(feature = "serde")]
     #[test]
     fn test_snapshot_meta_serde() {
@@ -190,5 +195,47 @@ mod tests {
         let v09 = r#"{"last_log_id":{"leader_id":{"term":1,"node_id":2},"index":3},"last_membership":{"log_id":{"leader_id":{"term":4,"node_id":5},"index":6},"membership":{"configs":[[1,2]],"nodes":{"1":null,"2":null}}},"snapshot_id":"1-2-3-4"}"#;
 
         assert_eq!(meta, serde_json::from_str::<SnapshotMetaOf<UTConfig>>(v09).unwrap());
+    }
+
+    /// Covers the outer struct name, which JSON and bincode drop: RON with `struct_names` writes
+    /// the name and rejects a mismatch on read. The JSON test above pins the fields.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn test_snapshot_meta_serde_struct_name() {
+        use maplit::btreeset;
+        use ron::ser::PrettyConfig;
+
+        use crate::Membership;
+        use crate::StoredMembership;
+        use crate::engine::testing::UTConfig;
+        use crate::engine::testing::log_id;
+        use crate::type_config::alias::SnapshotMetaOf;
+
+        let meta = SnapshotMetaOf::<UTConfig> {
+            last_log_id: Some(log_id(1, 2, 3)),
+            last_membership: StoredMembership::new(
+                Some(log_id(4, 5, 6)),
+                Membership::new_with_defaults(vec![btreeset! {1,2}], []),
+            ),
+        };
+
+        // The record is written as `SnapshotMeta` and reads back to the complete value.
+        let named = ron::ser::to_string_pretty(&meta, PrettyConfig::new().struct_names(true)).unwrap();
+
+        assert!(named.starts_with("SnapshotMeta("), "written as: {named}");
+        assert_eq!(meta, ron::from_str::<SnapshotMetaOf<UTConfig>>(&named).unwrap());
+
+        // A named record in the 0.9 layout, with a nonempty `snapshot_id`, reads as the same
+        // value; the id is ignored.
+        let v09 = r#"SnapshotMeta(
+            last_log_id: Some(LogId(leader_id: LeaderId(term: 1, node_id: 2), index: 3)),
+            last_membership: StoredMembership(
+                log_id: Some(LogId(leader_id: LeaderId(term: 4, node_id: 5), index: 6)),
+                membership: Membership(configs: [[1, 2]], nodes: {1: (), 2: ()}),
+            ),
+            snapshot_id: "1-2-3-4",
+        )"#;
+
+        assert_eq!(meta, ron::from_str::<SnapshotMetaOf<UTConfig>>(v09).unwrap());
     }
 }

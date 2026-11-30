@@ -53,9 +53,12 @@ where CLID: RaftCommittedLeaderId
 ///
 /// Written always-empty and ignored on read; see the compatibility note on
 /// [`SnapshotSignature`].
+///
+/// Renamed to `SnapshotSignature`, the name the serializer writes and 0.9 derived, so that a
+/// format that checks struct names on read, such as RON with `struct_names`, accepts the record.
 #[cfg(feature = "serde")]
 #[derive(serde::Deserialize)]
-#[serde(bound = "")]
+#[serde(bound = "", rename = "SnapshotSignature")]
 struct SnapshotSignatureWire<CLID>
 where CLID: RaftCommittedLeaderId
 {
@@ -82,8 +85,9 @@ where CLID: RaftCommittedLeaderId
     }
 }
 
-/// Hand-written rather than `#[serde(into = "SnapshotSignatureWire<CLID>")]`, which would
-/// require `Self: Clone` and thus narrow this impl to `CLID: Clone`.
+/// Hand-written rather than `#[serde(into = "SnapshotSignatureWire<CLID>")]`: `into` converts
+/// an owned value, so every serialization would clone the signature, including its boxed
+/// membership log id when present. Writing the fields from `&self` avoids that copy.
 #[cfg(feature = "serde")]
 impl<CLID> serde::Serialize for SnapshotSignature<CLID>
 where CLID: RaftCommittedLeaderId
@@ -116,9 +120,12 @@ mod tests {
             last_membership_log_id: Some(Box::new(log_id(4, 5, 6))),
         };
 
-        // Three fields, the last an empty `snapshot_id`. The count is the compatibility
-        // contract: a positional format (bincode, postcard) encodes only the count, so this
-        // assertion is what keeps errors readable to 0.9 peers there too.
+        // The JSON output names each field with its value: three fields in order, the last an
+        // empty `snapshot_id`, and reading it back gives the same signature. Bincode writes
+        // only the field values, in this order; the bincode tests in
+        // `tests/tests/snapshot_streaming/t10_wire_compat_09.rs` check that this layout
+        // matches 0.9 in both directions. The signature keeps its 0.9 layout, but a whole
+        // `StorageError` still cannot be read across these versions; see the type's docs.
         let want = r#"{"last_log_id":{"leader_id":{"term":1,"node_id":2},"index":3},"last_membership_log_id":{"leader_id":{"term":4,"node_id":5},"index":6},"snapshot_id":""}"#;
 
         assert_eq!(want, serde_json::to_string(&sig).unwrap());
@@ -129,5 +136,38 @@ mod tests {
         let v09 = r#"{"last_log_id":{"leader_id":{"term":1,"node_id":2},"index":3},"last_membership_log_id":{"leader_id":{"term":4,"node_id":5},"index":6},"snapshot_id":"1-2-3-4"}"#;
 
         assert_eq!(sig, serde_json::from_str::<SnapshotSignature<UtClid>>(v09).unwrap());
+    }
+
+    /// Covers the outer struct name, which JSON and bincode drop: RON with `struct_names` writes
+    /// the name and rejects a mismatch on read. The JSON test above pins the fields.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn test_snapshot_signature_serde_struct_name() {
+        use ron::ser::PrettyConfig;
+
+        use super::SnapshotSignature;
+        use crate::engine::testing::UtClid;
+        use crate::engine::testing::log_id;
+
+        let sig = SnapshotSignature::<UtClid> {
+            last_log_id: Some(log_id(1, 2, 3)),
+            last_membership_log_id: Some(Box::new(log_id(4, 5, 6))),
+        };
+
+        // The record is written as `SnapshotSignature` and reads back to the complete value.
+        let named = ron::ser::to_string_pretty(&sig, PrettyConfig::new().struct_names(true)).unwrap();
+
+        assert!(named.starts_with("SnapshotSignature("), "written as: {named}");
+        assert_eq!(sig, ron::from_str::<SnapshotSignature<UtClid>>(&named).unwrap());
+
+        // A named record in the 0.9 layout, with a nonempty `snapshot_id`, reads as the same
+        // value; the id is ignored.
+        let v09 = r#"SnapshotSignature(
+            last_log_id: Some(LogId(leader_id: LeaderId(term: 1, node_id: 2), index: 3)),
+            last_membership_log_id: Some(LogId(leader_id: LeaderId(term: 4, node_id: 5), index: 6)),
+            snapshot_id: "1-2-3-4",
+        )"#;
+
+        assert_eq!(sig, ron::from_str::<SnapshotSignature<UtClid>>(v09).unwrap());
     }
 }

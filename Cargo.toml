@@ -37,6 +37,7 @@ proc-macro2        = { version = "1.0" }
 quorum-set         = { version = "0.6.0" }
 quote              = { version = "1.0" }
 rand               = { version = "0.10" }
+ron                = { version = "0.12" }
 smallvec           = { version = "1" }
 semver             = { version = "1.0.14" }
 serde              = { version = "1.0.114", features = ["derive", "rc"] }
