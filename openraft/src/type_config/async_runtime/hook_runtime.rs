@@ -1,4 +1,5 @@
-//! A test runtime: [`TokioRuntime`] with [`HookWatch`] as its watch channel.
+//! A test runtime: [`TokioRuntime`] with [`HookWatch`] as its watch channel and [`HookMpsc`] as
+//! its mpsc channel.
 
 use std::future::Future;
 use std::time::Duration;
@@ -7,10 +8,13 @@ use openraft_rt_tokio::TokioRuntime;
 
 use crate::OptionalSend;
 use crate::async_runtime::AsyncRuntime;
+use crate::type_config::async_runtime::hook_mpsc::HookMpsc;
 use crate::type_config::async_runtime::hook_watch::HookWatch;
 
 /// [`TokioRuntime`] with [`HookWatch`] as its watch channel, so that a test can place a send
-/// between a change notification and the read that follows it.
+/// between a change notification and the read that follows it, and with [`HookMpsc`] as its mpsc
+/// channel, so that a test can tell when a send blocks on a full channel. Without a hook it
+/// behaves as Tokio.
 #[derive(Debug)]
 pub(crate) struct HookRuntime(TokioRuntime);
 
@@ -55,7 +59,7 @@ impl AsyncRuntime for HookRuntime {
         TokioRuntime::thread_rng()
     }
 
-    type Mpsc = <TokioRuntime as AsyncRuntime>::Mpsc;
+    type Mpsc = HookMpsc;
     type Watch = HookWatch;
     type Oneshot = <TokioRuntime as AsyncRuntime>::Oneshot;
     type Mutex<T: OptionalSend + 'static> = <TokioRuntime as AsyncRuntime>::Mutex<T>;
