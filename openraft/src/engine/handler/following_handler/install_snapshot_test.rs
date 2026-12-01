@@ -520,6 +520,87 @@ fn test_install_snapshot_conflict() -> anyhow::Result<()> {
 }
 
 #[test]
+fn test_install_snapshot_conflict_after_committed_membership() -> anyhow::Result<()> {
+    // A later membership entry at 7 proves the membership entry at 5 committed, while the
+    // local committed log ID is only 3, as after a restart. The snapshot conflicts at 6, so only
+    // the logs after the committed membership are truncated.
+    let committed_membership = StoredMembershipOf::<UTConfig>::new(Some(log_id(3, 1, 5)), m12());
+    let mut eng = {
+        let mut eng = Engine::<UTConfig>::testing_default(0);
+        eng.state.enable_validation(false); // Disable validation for incomplete state
+
+        eng.state.vote.update(
+            UTConfig::<()>::now(),
+            Duration::from_millis(500),
+            Vote::new_committed(5, 1),
+        );
+        eng.state.apply_progress_mut().accept(log_id(2, 1, 3));
+        eng.state.log_ids = LogIdList::new(None, vec![
+            //
+            log_id(2, 1, 4),
+            log_id(3, 1, 5),
+            log_id(4, 1, 8),
+        ]);
+        eng.state.snapshot_meta = SnapshotMetaOf::<UTConfig> {
+            last_log_id: Some(log_id(2, 1, 2)),
+            last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m12()),
+        };
+        eng.state.membership_state = MembershipState::new(
+            Arc::new(committed_membership.clone()),
+            Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(4, 1, 7)), m1234())),
+        );
+        eng.state.server_state = eng.calc_server_state();
+
+        eng
+    };
+
+    let snapshot = SnapshotOf::<UTConfig, ()> {
+        meta: SnapshotMetaOf::<UTConfig> {
+            last_log_id: Some(log_id(5, 1, 6)),
+            last_membership: committed_membership.clone(),
+        },
+        snapshot: (),
+    };
+    let cond = eng.following_handler().install_full_snapshot(snapshot.clone());
+
+    assert_eq!(
+        Some(Condition::Snapshot::<UTConfig> {
+            log_id: log_id(5, 1, 6)
+        }),
+        cond
+    );
+
+    assert_eq!(snapshot.meta, eng.state.snapshot_meta);
+    assert!(eng.state.log_ids.key_log_ids().is_empty());
+    assert_eq!(Some(&log_id(5, 1, 6)), eng.state.log_ids.purged());
+    assert_eq!(Some(&log_id(5, 1, 6)), eng.state.local_committed());
+    let expected_membership = Arc::new(committed_membership);
+    assert_eq!(
+        MembershipState::new(expected_membership.clone(), expected_membership),
+        eng.state.membership_state
+    );
+    assert_eq!(
+        vec![
+            //
+            Command::TruncateLog {
+                after: Some(log_id(3, 1, 5))
+            },
+            Command::from(sm::Command::install_full_snapshot(
+                snapshot,
+                LogIOId::new(Vote::new(5, 1).to_committed(), Some(log_id(5, 1, 6)))
+            )),
+            Command::PurgeLog {
+                upto: log_id(5, 1, 6),
+                can_postpone: false,
+            },
+        ],
+        eng.output.take_commands()
+    );
+
+    Ok(())
+}
+
+#[test]
 fn test_install_snapshot_advance_last_log_id() -> anyhow::Result<()> {
     // Snapshot will be installed and there are no conflicting logs.
     let mut eng = eng();

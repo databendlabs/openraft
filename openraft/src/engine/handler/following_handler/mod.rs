@@ -339,8 +339,25 @@ where
         if let Some(local) = local
             && local != snap_last_log_id
         {
-            // Conflict, delete all non-committed logs.
-            self.truncate_logs(self.state.local_committed().next_index());
+            // Conflict: delete every log that is not known to be committed.
+            //
+            // The committed membership entry can lie after the local committed log ID. A leader
+            // proposes a membership entry only after its previous membership entry is committed.
+            // So when this follower receives the next membership entry,
+            // `MembershipState::append()` marks the previous membership entry committed, although
+            // the leader may not yet have sent this follower a committed log ID that includes
+            // that previous entry. A restarted node reaches the same state when it reads its log
+            // back: `StorageHelper::get_membership()` takes the second-to-last membership entry
+            // as committed, while the local committed log ID comes from the applied log ID.
+            //
+            // A committed entry matches the log of every later leader, so the conflicting entry
+            // lies after the committed membership entry. Truncate only after both, because
+            // `MembershipState::truncate()` must never remove the committed membership.
+            let committed_next = std::cmp::max(
+                self.state.local_committed().next_index(),
+                self.state.membership_state.committed().log_id().next_index(),
+            );
+            self.truncate_logs(committed_next);
         }
 
         let log_io_id = LogIOId::new(self.leader_vote.to_committed(), Some(snap_last_log_id.clone()));
