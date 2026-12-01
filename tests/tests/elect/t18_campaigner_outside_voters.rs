@@ -11,6 +11,7 @@ use openraft::alias::EntryOf;
 use openraft::async_runtime::WatchReceiver;
 use openraft::entry::RaftEntry;
 use openraft::membership::NodeRole;
+use openraft::raft::VoteResponse;
 use openraft::testing::log_id;
 use openraft::type_config::TypeConfigExt;
 
@@ -61,13 +62,16 @@ async fn campaigner_outside_voters_runs_pre_vote() -> Result<()> {
         cluster.raft(2).wait(timeout()).log_index(Some(1), "node 2 stores the blank entry").await?;
     }
 
-    tracing::info!(
-        "--- tick node 2 with Pre-Vote for longer than any election timeout; node 1 refuses the Pre-Vote, so the term stays 1"
-    );
+    tracing::info!("--- enable elections and Pre-Vote on node 2; node 1 refuses its Pre-Vote, so the term stays 1");
     {
         let n2 = cluster.raft(2);
+        let pre_vote_responses = cluster.pre_vote_responses();
         n2.runtime_config().pre_vote(true);
-        n2.runtime_config().tick(true);
+        n2.runtime_config().elect(true);
+
+        let responses = pre_vote_responses.wait(1).await?;
+        let rejection = VoteResponse::new(Vote::new_committed(1, 1), Some(log_id::<TypeConfig>(1, 1, 1)), false);
+        assert_eq!((2, 1, rejection), responses[0]);
 
         let election_timeout_max = Duration::from_millis(n2.config().election_timeout_max);
         TypeConfig::sleep(election_timeout_max * 2).await;
@@ -155,12 +159,22 @@ async fn leadership_transfers_to_campaigner_outside_voters() -> Result<()> {
         cluster.raft(2).wait(timeout()).applied_index(Some(2), "node 2 commits its blank entry").await?;
     }
 
-    tracing::info!("--- keep heartbeats running and ensure the sole voter honors the new leader's lease");
+    tracing::info!("--- run heartbeats of node 2 and elections of node 1; the sole voter honors the lease of node 2");
     {
         let leader = cluster.raft(2);
         leader.runtime_config().tick(true);
         let voter = cluster.raft(1);
-        voter.runtime_config().tick(true);
+        voter.runtime_config().elect(true);
+        let elect_enabled_at = TypeConfig::now();
+
+        voter
+            .wait(timeout())
+            .metrics(
+                |m| m.last_leader_contact.is_some_and(|contact| contact.into_inner() > elect_enabled_at),
+                "node 1 renews the lease of node 2 with elections enabled",
+            )
+            .await?;
+
         let election_timeout_max = Duration::from_millis(voter.config().election_timeout_max);
         TypeConfig::sleep(election_timeout_max * 2).await;
 

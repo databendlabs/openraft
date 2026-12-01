@@ -854,6 +854,11 @@ impl RaftRouter {
     }
 
     /// Follow at most three leader redirects, returning the last error on exhaustion.
+    ///
+    /// Only [`ClientWriteError::ForwardToLeader`] is followed: the node rejected the write before
+    /// appending it. Every other error returns unchanged, including
+    /// [`ClientWriteError::LogEntryDiscarded`], whose write may still commit; memstore does not
+    /// deduplicate requests, so resending it could apply the write twice.
     pub async fn write_following_leader(
         &self,
         mut target: MemNodeId,
@@ -865,7 +870,10 @@ impl RaftRouter {
                 Ok(response) => return Ok(response),
                 Err(error) => error,
             };
-            let leader = error.forward_to_leader().and_then(|forward| forward.leader_id);
+            let leader = match &error {
+                RaftError::APIError(ClientWriteError::ForwardToLeader(forward)) => forward.leader_id,
+                _ => None,
+            };
             let Some(leader) = leader else { return Err(error) };
             if attempt == MAX_REDIRECTS {
                 return Err(error);

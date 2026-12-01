@@ -196,12 +196,10 @@ async fn api_as_leader() -> Result<()> {
     let leader_id = router.leader().expect("leader not found");
     let leader = router.get_raft_handle(&leader_id)?;
 
-    // Leader should return Some(Leader)
-    let metrics_rx = leader.metrics();
-    let metrics = metrics_rx.borrow_watched();
+    // Leader should return Some(Leader).
+    // Clone the metrics so that no read guard is held when `as_leader()` borrows them again.
+    let metrics = leader.metrics().borrow_watched().clone();
     let expected_id = LeaderIdOf::<TypeConfig>::new(metrics.current_term, leader_id);
-
-    let metrics = metrics_rx.borrow_watched().clone();
 
     let leader_info = leader.as_leader().expect("leader should return Leader info");
     assert_eq!(leader_info.leader_id(), &expected_id);

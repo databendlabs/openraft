@@ -27,8 +27,10 @@ use openraft::testing::log_id;
 use crate::fixtures::custom_membership::log_store::LogStore;
 use crate::fixtures::custom_membership::network::ClientRecord;
 use crate::fixtures::custom_membership::network::Network;
+use crate::fixtures::custom_membership::network::PreVoteRecord;
 use crate::fixtures::custom_membership::network::Router;
 use crate::fixtures::custom_membership::state_machine::StateMachine;
+use crate::fixtures::events::Events;
 use crate::fixtures::harness::record_network_delay;
 use crate::fixtures::network_delay::configured_network_send_delay;
 
@@ -89,6 +91,7 @@ where
             send_delay,
             clients: Vec::new(),
             closed_endpoints: Vec::new(),
+            pre_vote_responses: Events::default(),
         }));
         let mut state_machines = BTreeMap::new();
 
@@ -152,6 +155,13 @@ where
     pub fn clients(&self) -> Vec<ClientRecord<C>> {
         let router = self.router.lock().unwrap();
         router.clients.clone()
+    }
+
+    /// Every Pre-Vote response that a node received through this cluster's network, in arrival
+    /// order. A Pre-Vote that fails before it reaches its target records nothing.
+    pub fn pre_vote_responses(&self) -> Events<PreVoteRecord<C>> {
+        let router = self.router.lock().unwrap();
+        router.pre_vote_responses.clone()
     }
 
     /// Fails every RPC through a client created for `target` at `node`, as an address that no
