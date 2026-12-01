@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use maplit::btreemap;
 use maplit::btreeset;
+use openraft::Node;
 use openraft::errors::EmptyMembership;
 use openraft::errors::MembershipError;
 use openraft::errors::NodeNotFound;
@@ -65,7 +66,8 @@ fn accepted(quorum_set: &Joint<ThresholdQuorumSet<u64>>, subsets: &[BTreeSet<u64
 }
 
 /// Returns whether the read rule and the write rule of each config share one voter set.
-fn shares_voter_sets(membership: &ThresholdMembership<u64, ()>) -> bool {
+fn shares_voter_sets<N>(membership: &ThresholdMembership<u64, N>) -> bool
+where N: Node {
     for (read, write) in membership.configs() {
         let shared = Arc::ptr_eq(read.id_set(), write.id_set());
         if !shared {
@@ -370,6 +372,59 @@ fn test_edit_of_joint_respects_retention_and_preserves_learner_metadata() {
         let want = ThresholdMembership::new(btreeset! {4, 5}, 2, target_nodes).unwrap();
         assert_eq!(want, got);
     }
+}
+
+#[test]
+fn test_node_change_of_joint_keeps_every_config() {
+    type Change = ThresholdChange<u64, u64>;
+    let add_learner = <Change as RaftMembershipEditOps<ThresholdMembership<u64, u64>>>::add_learner;
+
+    // The two configs have distinct write sizes: (read=2, write=2) and (read=1, write=3).
+    let nodes = btreemap! {1 => 10, 2 => 20, 3 => 30, 4 => 40, 5 => 50, 6 => 60};
+    let old = ThresholdMembership::<u64, u64>::new(btreeset! {1, 2, 3}, 2, nodes.clone()).unwrap();
+    let goal = ThresholdMembership::new(btreeset! {3, 4, 5}, 3, nodes).unwrap();
+    let joint = old.joint_with(&goal);
+    let want = "{voters:[{1:10,2:20,3:30} read=2 write=2,{3:30,4:40,5:50} read=1 write=3], learners:[6:60]}";
+    assert_eq!(want, joint.to_string());
+
+    // Adding learner 7 keeps both configs, so voters 1 and 2 of the earlier config stay voters.
+    for retain in [true, false] {
+        let got = add_learner(7, 70).apply(&joint, retain).unwrap();
+        let mut want = joint.clone();
+        want.nodes.insert(7, 70);
+        assert_eq!(want, got, "retain={retain}");
+        let shared = shares_voter_sets(&got);
+        assert!(shared);
+    }
+
+    // Adding a voter of the earlier config, or an existing learner, keeps its role and metadata.
+    for node_id in [1, 6] {
+        let got = add_learner(node_id, 0).apply(&joint, true);
+        assert_eq!(Ok(joint.clone()), got, "node_id={node_id}");
+    }
+
+    // Removing a learner keeps both configs. Removing a voter of the earlier config fails.
+    let change = Change {
+        remove_nodes: btreeset! {6},
+        ..Change::default()
+    };
+    let got = change.apply(&joint, true).unwrap();
+    let mut want = joint.clone();
+    want.nodes.remove(&6);
+    assert_eq!(want, got);
+
+    let change = Change {
+        remove_nodes: btreeset! {1},
+        ..Change::default()
+    };
+    let got = change.apply(&joint, true);
+    let want = Err(MembershipError::from(NodeNotFound::new(1, Operation::None)));
+    assert_eq!(want, got);
+
+    // A change of the write size still gives the target only the last config.
+    let got = Change::write_size(2).apply(&joint, true).unwrap();
+    let want = "{voters:[{3:30,4:40,5:50} read=2 write=2], learners:[1:10,2:20,6:60]}";
+    assert_eq!(want, got.to_string());
 }
 
 #[test]

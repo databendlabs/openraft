@@ -434,6 +434,62 @@ fn test_replace_config_starts_from_every_active_node() {
 }
 
 #[test]
+fn test_edit_nodes_keeps_every_config() {
+    // The change to the new config removed voter 1 and learner 4. Voter 1 stays active, because the
+    // quorums of the old config still count it, but learner 4 does not.
+    let old_nodes = btreemap! {1 => 10, 2 => 20, 3 => 30, 4 => 40};
+    let old = config(2, btreeset! {1, 2, 3}, BTreeMap::new(), old_nodes);
+    let new = config(2, btreeset! {2, 3}, BTreeMap::new(), btreemap! {2 => 20, 3 => 30});
+    let joint = Joint {
+        parts: vec![old.clone(), new],
+    };
+
+    tracing::info!("New nodes join the last config; voter 1 keeps its metadata, node 6 is removed");
+    {
+        let change = NodeChange {
+            add_nodes: btreemap! {1 => 11, 4 => 41, 5 => 51, 6 => 61},
+            remove_nodes: btreeset! {6},
+            ..NodeChange::default()
+        };
+        let got = joint.edit_nodes(change).unwrap();
+        let nodes = btreemap! {2 => 20, 3 => 30, 4 => 41, 5 => 51};
+        let new = config(2, btreeset! {2, 3}, BTreeMap::new(), nodes);
+        let want = Joint {
+            parts: vec![old.clone(), new],
+        };
+        assert_eq!(want, got);
+    }
+
+    tracing::info!("Removing voter 1, which only the old config holds, fails");
+    {
+        let change = NodeChange {
+            remove_nodes: btreeset! {1},
+            ..NodeChange::default()
+        };
+        let res = joint.edit_nodes(change);
+        assert_eq!(Err(NodeNotFound::new(1, Operation::None)), res);
+    }
+
+    tracing::info!("A role applies in every config, so the joint gives the node that role");
+    {
+        let roles = btreemap! {1 => NodeRole::ReceiveLogs, 3 => NodeRole::ReceiveLogs};
+        let change = NodeChange::default().with_roles(roles);
+        let got = joint.edit_nodes(change).unwrap();
+        let want = btreemap! {
+            1 => node(&10, NodeRole::ReceiveLogs, true),
+            2 => node(&20, voter_role(), true),
+            3 => node(&30, NodeRole::ReceiveLogs, true),
+        };
+        assert_eq!(want, active_nodes(&got));
+
+        // Learner 4 of the old config is not active, so it takes no role.
+        let change = NodeChange::default().with_roles(btreemap! {4 => NodeRole::Empty});
+        let res = joint.edit_nodes(change);
+        assert_eq!(Err(NodeNotFound::new(4, Operation::None)), res);
+    }
+}
+
+#[test]
 fn test_keep_roles_keeps_set_roles_through_status_changes() {
     // Voter 3 stops campaigning, and learner 4 stops receiving logs.
     let nodes = btreemap! {1 => 10, 2 => 20, 3 => 30, 4 => 40};

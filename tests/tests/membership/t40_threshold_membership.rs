@@ -297,6 +297,35 @@ async fn sizes_only_change_passes_through_joint_config() -> Result<()> {
     Ok(())
 }
 
+/// Adding a learner to a committed joint config writes one entry that keeps both configs and their
+/// write sizes, so voters 1 and 2 of the earlier config stay voters.
+#[tracing::instrument]
+#[test_harness::test(harness = ut_harness)]
+async fn add_learner_keeps_committed_joint_config() -> Result<()> {
+    let old = ThresholdMembership::<u64, ()>::new(btreeset! {1, 2, 3}, 2, btreeset! {1, 2, 3})?;
+    let goal = ThresholdMembership::new(btreeset! {3, 4, 5}, 3, btreeset! {3, 4, 5})?;
+    let joint = old.joint_with(&goal);
+    let cluster = TestCluster::<AdvConfig>::start(cluster_config(SnapshotPolicy::Never), 1..=6, joint).await?;
+
+    tracing::info!("--- node 3, a voter of both configs, wins term 1 and commits its blank entry");
+    {
+        cluster.raft(3).trigger().elect(false).await?;
+        cluster.raft(3).wait(timeout()).applied_index(Some(1), "node 3 commits its blank entry").await?;
+    }
+
+    tracing::info!("--- add learner 6: node 3 commits one entry at index 2 that keeps both configs");
+    {
+        let response = cluster.raft(3).add_learner(6, (), false).await?;
+        assert_eq!(log_id::<AdvConfig>(1, 3, 2), response.log_id);
+
+        let membership = response.membership.unwrap();
+        let want = "{voters:[{1:(),2:(),3:()} read=2 write=2,{3:(),4:(),5:()} read=1 write=3], learners:[6:()]}";
+        assert_eq!(want, membership.to_string());
+    }
+
+    Ok(())
+}
+
 /// With 5 voters and (4,2), a write quorum of 2 voters confirms a linearizable read, although an
 /// election needs 4 votes.
 #[tracing::instrument]
