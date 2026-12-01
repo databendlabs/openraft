@@ -19,6 +19,7 @@ use hyper::body::Incoming;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::io::AsyncReadExt;
+use tokio::sync::oneshot;
 use tokio_util::io::StreamReader;
 
 /// Largest accepted message: a `Chunk` frame of `MAX_CHUNK_SIZE` bytes plus its envelope.
@@ -40,15 +41,31 @@ where T: Serialize {
 ///
 /// `DirFrameProducer` is pull based, so the body reads the next frame only when the connection has
 /// room for it; the receiver's pace limits the sender's.
-pub(super) fn request_body<T>(start: &T, producer: DirFrameProducer) -> io::Result<reqwest::Body>
-where T: Serialize {
+///
+/// The HTTP client reports a body error as a request error of its own. So a failure to read a
+/// frame from the checkpoint is also sent to `read_failure`, for the sender to report as a storage
+/// failure; a failure to encode a frame is not sent.
+pub(super) fn request_body<T>(
+    start: &T,
+    producer: DirFrameProducer,
+    read_failure: oneshot::Sender<io::Error>,
+) -> io::Result<reqwest::Body>
+where
+    T: Serialize,
+{
     let start = encode(start)?;
-    let frames = stream::try_unfold(producer, |mut producer| async move {
-        let Some(frame) = producer.next_frame().await? else {
-            return Ok(None);
+    let frames = stream::try_unfold((producer, read_failure), |(mut producer, read_failure)| async move {
+        let frame = match producer.next_frame().await {
+            Ok(Some(frame)) => frame,
+            Ok(None) => return Ok(None),
+            Err(error) => {
+                let reported = io::Error::new(error.kind(), error.to_string());
+                read_failure.send(error).ok();
+                return Err(reported);
+            }
         };
         let bytes = encode(&frame)?;
-        Ok::<_, io::Error>(Some((bytes, producer)))
+        Ok::<_, io::Error>(Some((bytes, (producer, read_failure))))
     });
     let messages = stream::once(async move { Ok::<_, io::Error>(start) }).chain(frames);
     Ok(reqwest::Body::wrap_stream(messages))
