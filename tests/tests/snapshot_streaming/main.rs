@@ -12,6 +12,7 @@ mod t33_snapshot_delete_conflict_logs;
 mod t34_replication_does_not_block_purge;
 mod t35_skipped_snapshot_waits_for_flush;
 mod t36_snapshot_truncate_crash;
+mod t50_chunked_snapshot_backs_off_after_unreachable;
 mod t50_snapshot_line_rate_to_snapshot;
 mod t50_snapshot_when_lacking_log;
 mod t51_after_snapshot_add_learner_and_request_a_log;

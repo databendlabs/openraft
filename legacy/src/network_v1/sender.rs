@@ -53,6 +53,12 @@ where
     ///
     /// `cancel` is a future that is polled by this function to check if the caller decides to
     /// cancel. It returns `Ready` if the caller decides to cancel this snapshot transmission.
+    ///
+    /// An [`Unreachable`](openraft::errors::Unreachable) error from `install_snapshot()` ends the
+    /// transfer and is returned as [`StreamingError::Unreachable`], so that the caller waits for
+    /// the delay of [`RaftNetwork::backoff()`] before it sends the snapshot again. Other errors are
+    /// retried within this call: a snapshot mismatch restarts from the first chunk, and any other
+    /// error resends the same chunk.
     pub async fn send_snapshot<Net>(
         net: &mut Net,
         vote: VoteOf<C>,
@@ -135,7 +141,10 @@ where
 
                         match err {
                             RPCError::Timeout(_) => {}
-                            RPCError::Unreachable(_) => {}
+                            // Return it so that the caller retries after the delay of
+                            // `RaftNetwork::backoff()`: the next transfer starts over with a new
+                            // snapshot id.
+                            RPCError::Unreachable(unreachable) => return Err(unreachable.into()),
                             RPCError::Network(_) => {}
                             RPCError::RemoteError(remote_err) => match remote_err.source {
                                 RaftError::Fatal(_) => {}
