@@ -193,13 +193,13 @@ Follow the links to method documentations to see the details.
 | Kind       | [`RaftStateMachine`] method    | Return value                 | Description                           |
 |------------|--------------------------------|------------------------------|---------------------------------------|
 | SM:        | [`applied_state()`]            | [`LogId`], [`Membership`]    | get last applied log id, membership   |
-| SM:        | [`apply()`]                    | Vec of [`AppDataResponse`]   | apply logs to state machine           |
+| SM:        | [`apply()`]                    | ()                           | apply logs, send their responses      |
 | Snapshot:  | [`install_snapshot()`]         | ()                           | install snapshot                      |
 | Snapshot:  | [`get_current_snapshot()`]     | [`Snapshot`]                 | get current snapshot                  |
 | Snapshot:  | [`get_snapshot_builder()`]     | impl [`RaftSnapshotBuilder`] | get a snapshot builder                |
 |            |                                | ↳ [`build_snapshot()`]       | build a snapshot from state machine   |
 
-Most of the APIs are quite straightforward, except two indirect APIs:
+Most of the APIs are quite straightforward, except three indirect APIs:
 
 -   Read logs:
     [`RaftLogStorage`] defines a method [`get_log_reader()`] to get log reader [`RaftLogReader`] :
@@ -225,6 +225,29 @@ Most of the APIs are quite straightforward, except two indirect APIs:
     ```
 
     And [`RaftLogStorage::get_log_state()`][`get_log_state()`] get latest log state from the storage;
+
+-   Apply logs and respond to clients:
+    [`RaftStateMachine::apply()`][`apply()`] reads a stream of [`EntryResponder`] items, each an
+    entry and an optional [`ApplyResponder`], and returns `()` on success:
+
+    ```text
+    // Abbreviated; see `RaftStateMachine` for the full signature.
+    trait RaftStateMachine<C: RaftTypeConfig> {
+        async fn apply<Strm>(&mut self, entries: Strm) -> Result<(), io::Error>
+        where Strm: Stream<Item = Result<EntryResponder<C>, io::Error>> + ..;
+    }
+    ```
+
+    After applying an entry, pass its [`AppDataResponse`] to [`ApplyResponder::send()`], which
+    returns it from the [`Raft::client_write()`] call that waits for the entry. The responder is
+    `None` when no client waits, such as on a follower. Without `send()`, the client gets no
+    response; see [missing response][`ApplyResponder` missing response].
+
+    The response carries the application's result, including an application-level failure such
+    as a rejected request. Return `Err` from `apply()` only when the state machine cannot apply
+    the entries, such as on an I/O error: the node then stops with [`Fatal::StorageError`].
+    The [`sm-mem` state machine](https://github.com/databendlabs/openraft/blob/main/examples/sm-mem/src/lib.rs),
+    which `Mem KV Store` uses, sends each response this way and returns `Ok(())`.
 
 -   Build a snapshot from the local state machine needs to be done in two steps:
     - [`RaftStateMachine::get_snapshot_builder() -> Self::SnapshotBuilder`][`get_snapshot_builder()`],
@@ -785,6 +808,12 @@ library suite does not verify application storage or network adapters.
 [`RaftStateMachine::SnapshotBuilder`]:  `crate::storage::RaftStateMachine::SnapshotBuilder`
 [`applied_state()`]:                    `crate::storage::RaftStateMachine::applied_state`
 [`apply()`]:                            `crate::storage::RaftStateMachine::apply`
+[`EntryResponder`]:                     `crate::storage::EntryResponder`
+[`ApplyResponder`]:                     `crate::storage::ApplyResponder`
+[`ApplyResponder::send()`]:             `crate::storage::ApplyResponder::send`
+[`ApplyResponder` missing response]:    `crate::storage::ApplyResponder#missing-response`
+[`Raft::client_write()`]:               `crate::Raft::client_write`
+[`Fatal::StorageError`]:                `crate::errors::Fatal::StorageError`
 [`get_current_snapshot()`]:             `crate::storage::RaftStateMachine::get_current_snapshot`
 [`install_snapshot()`]:                 `crate::storage::RaftStateMachine::install_snapshot`
 [`get_snapshot_builder()`]:             `crate::storage::RaftStateMachine::get_snapshot_builder`

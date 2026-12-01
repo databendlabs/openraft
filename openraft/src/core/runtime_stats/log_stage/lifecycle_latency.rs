@@ -6,8 +6,6 @@ use super::LogStageHistograms;
 use crate::Instant;
 use crate::base::multi_range_map::MultiRangeMap;
 use crate::base::multi_range_map::SegmentIter;
-#[cfg(doc)]
-use crate::base::range_map::RangeMap;
 use crate::core::stage::Stage;
 use crate::display_ext::DisplayInstantExt;
 
@@ -18,7 +16,10 @@ use crate::display_ext::DisplayInstantExt;
 /// (channel queue, storage, replication, state machine apply, etc.).
 ///
 /// Stages (in order): Proposed, Received, Submitted, Persisted, Committed, Applied.
-/// `RaftCore` records each stage by name; `segments()` and the display methods read them.
+/// `RaftCore` records each stage. [`segments()`](Self::segments),
+/// [`display_lines()`](Self::display_lines),
+/// [`relative_display_lines()`](Self::relative_display_lines), and
+/// [`compute_histograms()`](Self::compute_histograms) read them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogStages<I>
 where I: Instant
