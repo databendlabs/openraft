@@ -25,8 +25,27 @@ With the default [`leader_id_adv`][] mode, the committed leader id in a log
 id contains both the term and the node id, so the exact historical vote is
 reconstructed without trouble:
 
-```rust,ignore
-let snapshot: Snapshot<TypeConfig> = read_backup();
+```rust,no_run
+use openraft::Vote;
+use openraft::type_config::alias::SnapshotOf;
+use openraft::vote::RaftLeaderId;
+# use std::io::Cursor;
+# use openraft::Raft;
+# use openraft::storage::RaftStateMachine;
+#
+# openraft::declare_raft_types!(TypeConfig);
+#
+# type SnapshotData = Cursor<Vec<u8>>;
+#
+# fn read_backup() -> SnapshotOf<TypeConfig, SnapshotData> {
+#     unimplemented!()
+# }
+#
+# async fn restore<SM>(raft: &Raft<TypeConfig, SM>) -> Result<(), Box<dyn std::error::Error>>
+# where SM: RaftStateMachine<TypeConfig, SnapshotData = SnapshotData> {
+// `SnapshotData` is the `RaftStateMachine::SnapshotData` type of the state
+// machine that `raft` runs.
+let snapshot: SnapshotOf<TypeConfig, SnapshotData> = read_backup();
 let last = snapshot.meta.last_log_id.clone().unwrap();
 
 // The exact committed vote of the leader that proposed `last`.
@@ -37,6 +56,8 @@ raft.install_full_snapshot(vote, snapshot).await?;
 
 // Become leader in the next term and continue as a new cluster lineage.
 raft.trigger().elect(false).await?;
+# Ok(())
+# }
 ```
 
 With [`leader_id_std`][] mode, the committed leader id keeps only the term,

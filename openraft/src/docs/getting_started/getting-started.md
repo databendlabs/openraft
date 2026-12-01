@@ -436,21 +436,56 @@ For a real-world implementation, you may want to use [Tonic gRPC](https://github
 
 ### Implement [`RaftNetworkFactory`].
 
-[`RaftNetworkFactory`] is a singleton responsible for creating [`RaftNetworkV2`] instances for each replication target node.
+[`RaftNetworkFactory`] is a singleton responsible for creating a network client for each target node.
+Each client sends RPCs to one target node.
 
 ```text
 // Abbreviated; see `RaftNetworkFactory` for the full signature.
 pub trait RaftNetworkFactory<C: RaftTypeConfig>: Send + Sync + 'static {
-    type Network: RaftNetworkV2<C>;
+    type Network: NetBackoff<C> + NetStreamAppend<C> + NetVote<C> + NetSnapshot<C> + NetTransferLeader<C>;
+
     async fn new_client(&mut self, target: C::NodeId, node: &C::Node) -> Self::Network;
+
+    // Optional: both default to `new_client()`
+    async fn new_heartbeat_client(&mut self, target: C::NodeId, node: &C::Node) -> Self::Network;
+    async fn new_snapshot_client(&mut self, target: C::NodeId, node: &C::Node) -> Self::Network;
 }
 ```
 
-This trait contains only one method:
-- [`RaftNetworkFactory::new_client()`] builds a new [`RaftNetworkV2`] instance for a target node, intended for sending RPCs to that node.
-  The associated type `RaftNetworkFactory::Network` represents the application's implementation of the `RaftNetworkV2` trait.
+The associated type `RaftNetworkFactory::Network` is the application's client
+type. It must provide these five network capabilities:
 
-This function should **not** establish a connection; instead, it should create a client that connects when
+| Trait                 | capability                                                        |
+|-----------------------|-------------------------------------------------------------------|
+| [`NetStreamAppend`]   | stream-oriented AppendEntries, for log replication and heartbeats |
+| [`NetVote`]           | RequestVote and pre-vote                                          |
+| [`NetSnapshot`]       | full snapshot transfer                                            |
+| [`NetTransferLeader`] | TransferLeader notification                                       |
+| [`NetBackoff`]        | backoff strategy after an [`Unreachable`] error                   |
+
+A type that implements [`RaftNetworkV2`], as described above, gets all five
+through blanket implementations, so that is the recommended way.
+A type can also implement the five traits directly instead, for example to
+stream AppendEntries without the unary [`append_entries()`] that
+[`RaftNetworkV2`] requires. The
+[`raft-kv-memstore-grpc` network](https://github.com/databendlabs/openraft/blob/main/examples/raft-kv-memstore-grpc/src/network/mod.rs)
+does this.
+
+The factory has one required method and two optional ones:
+
+- [`RaftNetworkFactory::new_client()`] builds a client for a target node.
+  Openraft uses these clients for log replication, elections, and leadership transfer.
+- [`RaftNetworkFactory::new_heartbeat_client()`] builds the client that sends
+  heartbeats and the lease-confirmation probes of linearizable reads to a target node.
+- [`RaftNetworkFactory::new_snapshot_client()`] builds the client that
+  transmits snapshots to a target node.
+
+By default, the two optional methods call `new_client()`. Override them when
+heartbeats or snapshot transfer need a connection apart from log replication,
+such as on a transport that cannot multiplex one connection, like HTTP/1.1,
+where a large AppendEntries batch or a snapshot would otherwise delay heartbeats.
+
+These methods should **not** establish a connection; instead, they should create a client that connects when
 necessary.
 
 
@@ -831,6 +866,13 @@ library suite does not verify application storage or network adapters.
 
 [`RaftNetworkFactory`]:                 `crate::network::RaftNetworkFactory`
 [`RaftNetworkFactory::new_client()`]:   `crate::network::RaftNetworkFactory::new_client`
+[`RaftNetworkFactory::new_heartbeat_client()`]: `crate::network::RaftNetworkFactory::new_heartbeat_client`
+[`RaftNetworkFactory::new_snapshot_client()`]:  `crate::network::RaftNetworkFactory::new_snapshot_client`
+[`NetStreamAppend`]:                    `crate::network::NetStreamAppend`
+[`NetVote`]:                            `crate::network::NetVote`
+[`NetSnapshot`]:                        `crate::network::NetSnapshot`
+[`NetTransferLeader`]:                  `crate::network::NetTransferLeader`
+[`NetBackoff`]:                         `crate::network::NetBackoff`
 [`RaftNetworkV2`]:                      `crate::network::RaftNetworkV2`
 [`append_entries()`]:                   `crate::network::RaftNetworkV2::append_entries`
 [`stream_append()`]:                    `crate::network::RaftNetworkV2::stream_append`
