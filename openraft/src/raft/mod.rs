@@ -88,6 +88,7 @@ use crate::async_runtime::Mpsc;
 use crate::async_runtime::MpscWeakSender;
 use crate::async_runtime::OneshotSender;
 use crate::async_runtime::Select2;
+use crate::async_runtime::mpsc::BatchingReceiver;
 use crate::async_runtime::mpsc::MpscSender;
 use crate::async_runtime::watch::WatchReceiver;
 use crate::base::BoxFuture;
@@ -113,7 +114,6 @@ use crate::core::io_flush_tracking::IoProgressWatcher;
 pub use crate::core::io_flush_tracking::LogProgress;
 pub use crate::core::io_flush_tracking::SnapshotProgress;
 pub use crate::core::io_flush_tracking::VoteProgress;
-use crate::core::merged_raft_msg_receiver::BatchRaftMsgReceiver;
 use crate::core::notification::Notification;
 use crate::core::notification_channel::NotificationChannel;
 use crate::core::raft_msg::RaftMsg;
@@ -720,7 +720,7 @@ where
 
                     heartbeat_handle: HeartbeatWorkersHandle::new(id.clone(), config.clone()),
                     tx_api: tx_api.clone(),
-                    rx_api: BatchRaftMsgReceiver::new(
+                    rx_api: BatchingReceiver::new(
                         rx_api,
                         config.api_batch_capacity(),
                         Duration::from_millis(config.api_batch_linger_ms()),
