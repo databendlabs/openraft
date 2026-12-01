@@ -142,9 +142,13 @@ enum Session {
     /// The transport never finishes opening the stream.
     Hang,
     /// Fail setup without consuming input, then use the sequential adapter.
+    ///
+    /// Unless `accept_entries` is set, `append_entries` acknowledges only the `prev_log_id` of each
+    /// request, as a target that accepts none of its entries does.
     SetupThenSequential {
         failures: u64,
         backoff: Option<Vec<Duration>>,
+        accept_entries: bool,
     },
     /// The test controls each upload and its response independently.
     Capture {
@@ -286,10 +290,15 @@ impl RaftNetworkV2<C> for PullingNetwork {
         rpc: AppendEntriesRequest<C>,
         _option: RPCOption,
     ) -> Result<AppendResult<C>, RPCError<C>> {
-        assert!(matches!(self.session, Session::SetupThenSequential { .. }));
+        let Session::SetupThenSequential { accept_entries, .. } = self.session else {
+            panic!("only the sequential adapter sends a single request");
+        };
         let pulled = *self.pulled.borrow_watched() + 1;
         self.pulled.send(pulled).unwrap();
-        Ok(Ok(rpc.log_id_range().last))
+
+        let range = rpc.log_id_range();
+        let acked = if accept_entries { range.last } else { range.prev };
+        Ok(Ok(acked))
     }
 
     async fn vote(&mut self, _rpc: VoteRequest<C>, _option: RPCOption) -> Result<VoteResponse<C>, RPCError<C>> {

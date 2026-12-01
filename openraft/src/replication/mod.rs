@@ -73,7 +73,8 @@ use crate::type_config::alias::WatchReceiverOf;
 use crate::type_config::alias::WatchSenderOf;
 use crate::type_config::async_runtime::mpsc::MpscSender;
 
-/// The error rank that a stream session adds when the target accepted none of the entries it sent.
+/// The error rank that a stream session adds when the target confirmed no log this task did not
+/// know to match, and left an entry it sent unaccepted.
 ///
 /// It exceeds `BACKOFF_RANK_THRESHOLD` (20), as the rank of `Unreachable` does, so the next session
 /// waits on the backoff instead of resending the entries at once. A lower rank would never start
@@ -447,6 +448,8 @@ where
             }
         };
 
+        // The matching point known before this session, whose answers update `remote_matched`.
+        let matched_before = self.remote_matched.clone();
         let res = self.handle_response_stream(&mut resp_strm, inflight_queue.clone()).await;
         let (acked, continue_res) = match res {
             Ok(stopped) => stopped,
@@ -461,7 +464,24 @@ where
 
         // If the stream stops with an un-handleable status, such as conflict,
         // do not continue the payload.
-        let remaining = if let Ok(()) = continue_res {
+        let stopped_normally = continue_res.is_ok();
+
+        // Whether the target confirmed a log that this task did not know to match: an entry
+        // accepted after where the payload starts, or a log above `matched_before`, such as a
+        // probe's `prev`, which moves RaftCore's search although the target accepted no entry.
+        // The first check matters after the target's log reverted: RaftCore lowers its matching
+        // point then, but `remote_matched` stays above what the target holds until its next answer.
+        // That a probe completed does not tell: it completes once its `prev` is confirmed, also
+        // when that is the matching point already known.
+        let confirmed_new = {
+            let start = match payload {
+                Payload::Probe { log_id_range } => &log_id_range.prev,
+                Payload::LogsSince { prev } => prev,
+            };
+            acked.as_ref().is_some_and(|matching| matching > start || matching > &matched_before)
+        };
+
+        let remaining = if stopped_normally {
             match acked {
                 None => Some(payload.clone()),
                 Some(matching) => payload.clone().update_matching(matching),
@@ -470,14 +490,14 @@ where
             None
         };
 
-        // The target accepted none of the entries this session sent. Without a backoff, the next
-        // session would resend them at once.
-        let no_progress = remaining.as_ref() == Some(payload);
+        // The target confirmed nothing new and left a sent entry unaccepted. Without a backoff, the
+        // same entries would be sent again at once: a `LogsSince` payload resumes unchanged, and
+        // RaftCore sends a probe again whose answer left its search where it was.
         let has_unacked = {
             let inflight_queue = inflight_queue.lock().unwrap();
             !inflight_queue.is_empty()
         };
-        if no_progress && has_unacked {
+        if stopped_normally && !confirmed_new && has_unacked {
             self.backoff_state.on_error(NO_PROGRESS_BACKOFF_RANK);
         }
 
