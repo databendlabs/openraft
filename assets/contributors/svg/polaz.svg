@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="100" height="32" viewBox="0 0 100 32" role="img" aria-label="@polaz">
+  <defs>
+    <clipPath id="c"><circle cx="16" cy="16" r="16"/></clipPath>
+    <style>
+    .h { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji'; font-size: 14px; font-weight: 600; fill: #1f2328; }
+    @media (prefers-color-scheme: dark) { .h { fill: #e6edf3; } }
+    </style>
+  </defs>
+  <image xlink:href="data:image/jpeg;base64,/9j/2wCEAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDIBCQkJDAsMGA0NGDIhHCEyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMv/AABEIAEAAQAMBIgACEQEDEQH/xAGiAAABBQEBAQEBAQAAAAAAAAAAAQIDBAUGBwgJCgsQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+gEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoLEQACAQIEBAMEBwUEBAABAncAAQIDEQQFITEGEkFRB2FxEyIygQgUQpGhscEJIzNS8BVictEKFiQ04SXxFxgZGiYnKCkqNTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqCg4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2dri4+Tl5ufo6ery8/T19vf4+fr/2gAMAwEAAhEDEQA/APn+iiigAooooAKKKKACiiigAqa1tZryYRQoWY01oXWBJtreWxKhscZHUfkR+ddp8NbjTU1WeC+dI5JFHks5wCR1H1rfD041KqhJ2TGtXY5SfS7mBZSU3CLHmbf4c+tUq9503wxbW154n1XVpYbfSpBEgebhWBU7v5jp614VOIluJRAzNCHIRmGCVzwT+FXiaMKTtF9/z/UqceUjqeGznnjMiJ+7DBdx6Z9Kgr1KHTTrvgPRLPTZUm+z3Cb1RRuQux37u/BOee1Th6HtW/JCirux5tdWFxZ7TNGQrdG7Gq1ey/FK20rRfDUWmb4P7QZ12QKfnjA5LN7Y498+xrxsAk8UYmnCnPlpu6LrU1Tlyp3NXR7m3kil0q/naG0uWVhNyVhkHRyo5IwWH0b2qlfafdadKkd1C8ZkjWWMsMB0YZVh6giq1dJpPi6SwsjaXlha6lF5kTqLxPM2KmfkX0BBwaw3MHdbHPNNK8axvK7Iv3VLEgfQUyvUNP8A+EA1SQZ0yCGbaSV+2OiFy5YAbyuQEBB4HOAM5zW3YaZ4Lg1Zi3h2O4tP3hSVbtWB3KHiHL8HCSA56Er17GvUx+sK9mmjxSnxTSwtuikeNvVWINesy2vhXUfDOmLF4aRL19PRZZ1uVj2zuwWNiS/IPlyk5HGRxWJqln4I0q9MltBcXluZmKI9yOYvLAHKnr5m78F96cYt7GntOiRwHzyyfxO7H6kmrE1u1nGVl+WYkqyd0weQfer11rUe0x2Vha2y+UkW6NSWO05Lbjzkn/CsqWV5pGkkYs7HJJ7mnovUtNjKKKKgYUUUUAFFFFABRRRQB//Z" x="0" y="0" width="32" height="32" clip-path="url(#c)"/>
+  <text class="h" x="39" y="16" dominant-baseline="central">@polaz</text>
+</svg>
