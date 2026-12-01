@@ -114,7 +114,11 @@ byte count cannot detect a sender that stopped early. The
 [directory transfer writer](https://github.com/databendlabs/openraft/blob/main/examples/dir-transfer/src/writer.rs)
 checks the manifest, per-file lengths, checksums, and final completion frame.
 
-Installation publishes the validated snapshot and replaces the state machine.
+The install command waits for the installing leader's vote to flush to log
+storage. It does not wait for the snapshot's log endpoint to flush: installation
+itself advances that endpoint. Installation publishes the validated snapshot
+and replaces the state machine.
+
 Allocate receive paths locally: a peer's transfer ID is an opaque session key,
 not a path or an ordering key for cleanup. A clock or process counter cannot
 establish generation ownership across restarts.
@@ -161,12 +165,12 @@ the log store with `last_applied` at startup similarly to snapshot installation:
 If no persistent snapshot covers the purged `last_applied`, startup rebuilds one
 from the state machine.
 
-The saved vote does not govern log reconciliation. An already newer vote is
-preserved, even if the state machine did not advance. If the saved vote is
-missing or too old, startup repairs it for Openraft's built-in leader ID types.
-With standard leader IDs, the log ID records only a term, so startup saves an
-uncommitted vote in the next term rather than guessing who led the applied term.
-If startup cannot reconstruct a vote, it returns a storage error.
+Before restoring the snapshot or changing the log, startup checks that the
+saved vote covers the snapshot, the state machine's applied log ID, and any
+committed logs to replay. Since the vote flushes first, a missing or older vote
+is a storage error. A vote for the same leader ID must be committed; a newer
+vote is preserved even if uncommitted. Log reconciliation still uses the log ID
+at `last_applied.index()`, not the saved vote.
 
 A node that installs a snapshot after it stopped leading may still run the
 replication tasks of its leadership, which read its log. It purges only once

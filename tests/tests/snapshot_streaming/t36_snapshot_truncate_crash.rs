@@ -149,13 +149,16 @@ async fn snapshot_with_unflushed_deletes_recovers() -> anyhow::Result<()> {
                 }
                 raft.shutdown().await?;
                 disk.save_committed(saved_committed).await?;
-                if !keep_snapshot {
+                if keep_snapshot {
+                    sm.clear_state_machine().await;
+                } else {
                     sm.drop_snapshot().await;
                 }
 
                 tracing::info!(
                     extra_uncommitted,
-                    "--- power failure loses both deletes but retains the snapshot"
+                    keep_snapshot,
+                    "--- power failure loses both deletes but retains the snapshot or applied state"
                 );
                 assert_eq!(Some(log_id(1, 0, last_index)), disk.get_log_state().await?.last_log_id);
                 assert_eq!(Some(Vote::new_committed(2, 1)), disk.read_vote().await?);
@@ -291,49 +294,71 @@ async fn snapshot_recovers_newer_uncommitted_tail() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A durable snapshot can be ahead of the saved vote and conflict with the surviving log tail.
+/// A missing or stale vote must stop recovery before it rewrites either store.
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
-async fn startup_recovers_stale_vote_and_log_from_snapshot() -> anyhow::Result<()> {
+async fn startup_rejects_vote_behind_snapshot_or_applied_state() -> anyhow::Result<()> {
     let mut router = RaftRouter::new(Config::default())?;
-    #[cfg(not(feature = "single-term-leader"))]
-    let expected_vote = Vote::new_committed(2, 1);
-    #[cfg(feature = "single-term-leader")]
-    let expected_vote = Vote::new(3, 0);
+    let applied_log_id = log_id(2, 1, 4);
 
-    for (last_index, saved_vote) in [(4, Vote::new_committed(1, 0)), (5, Vote::new(2, 1))] {
-        let (mut store, mut sm) = router.new_store();
-        store.save_vote(&saved_vote).await?;
-        store.blocking_append((0..=last_index).map(|i| blank_ent::<TypeConfig>(1, 0, i))).await?;
-        sm.apply(stream::iter([Ok((
-            membership_ent::<TypeConfig>(2, 1, 4, vec![btreeset! {0,1,2}]),
-            None,
-        ))]))
-        .await?;
-        let snapshot = sm.get_snapshot_builder().await.build_snapshot().await?;
+    for snapshot_only in [false, true] {
+        for saved_vote in [None, Some(Vote::new_committed(1, 0)), Some(Vote::new(2, 1))] {
+            tracing::info!(?saved_vote, snapshot_only, %applied_log_id, "--- persist a conflicting log tail and a recovery point ahead of the saved vote");
+            let (mut store, mut sm) = router.new_store();
+            if let Some(vote) = saved_vote {
+                store.save_vote(&vote).await?;
+            }
+            store.blocking_append((0..=5).map(|i| blank_ent::<TypeConfig>(1, 0, i))).await?;
+            sm.apply(stream::iter([Ok((
+                membership_ent::<TypeConfig>(2, 1, 4, vec![btreeset! {0,1,2}]),
+                None,
+            ))]))
+            .await?;
+            if snapshot_only {
+                sm.get_snapshot_builder().await.build_snapshot().await?;
+                sm.clear_state_machine().await;
+            }
 
-        tracing::info!(last_index, "--- lose applied state but retain the persistent snapshot");
-        {
-            sm.clear_state_machine().await;
-            assert_eq!(None, sm.applied_state().await?.0);
-            assert_eq!(
-                Some(log_id(2, 1, 4)),
-                sm.get_current_snapshot().await?.unwrap().meta.last_log_id
+            tracing::info!(
+                ?saved_vote,
+                snapshot_only,
+                "--- reject startup without restoring the snapshot or deleting the tail"
             );
+            {
+                let before = store.get_log_state().await?;
+                let error = StorageHelper::new(&mut store, &mut sm).with_id(0).get_initial_state().await.unwrap_err();
+                assert!(error.to_string().contains("does not cover recovery log ID"), "{error}");
+                assert_eq!(saved_vote, store.read_vote().await?);
+                assert_eq!(before, store.get_log_state().await?);
+                assert_eq!((!snapshot_only).then_some(applied_log_id), sm.applied_state().await?.0);
+            }
         }
+    }
+    Ok(())
+}
 
-        tracing::info!(last_index, %saved_vote, "--- restore the snapshot and reconcile the old vote and tail");
-        {
-            let state = StorageHelper::new(&mut store, &mut sm).with_id(0).get_initial_state().await?;
-            let (applied, membership) = sm.applied_state().await?;
-            assert_eq!(Some(log_id(2, 1, 4)), applied);
-            assert_eq!(snapshot.meta.last_membership, membership);
-            assert_eq!(Some(&log_id(2, 1, 4)), state.log_ids.last());
-            assert_eq!(Some(&log_id(2, 1, 4)), state.log_ids.purged());
-            assert_eq!(snapshot.meta, state.snapshot_meta);
-            assert_eq!(&expected_vote, state.vote_ref());
-            assert_eq!(Some(expected_vote), store.read_vote().await?);
-        }
+/// Startup must not replay a committed log whose vote is missing or too old.
+#[tracing::instrument]
+#[test_harness::test(harness = ut_harness)]
+async fn startup_rejects_vote_behind_replay_endpoint() -> anyhow::Result<()> {
+    let mut router = RaftRouter::new(Config::default())?;
+    let (mut store, mut sm) = router.new_store();
+    let committed = log_id(2, 1, 0);
+    let saved_vote = Vote::new_committed(1, 0);
+
+    tracing::info!(%committed, %saved_vote, "--- persist a replay endpoint ahead of the saved vote");
+    {
+        store.save_vote(&saved_vote).await?;
+        store.blocking_append([blank_ent::<TypeConfig>(2, 1, 0)]).await?;
+        store.save_committed(Some(committed)).await?;
+    }
+
+    tracing::info!(%committed, "--- reject startup without replaying the log");
+    {
+        let error = StorageHelper::new(&mut store, &mut sm).with_id(0).get_initial_state().await.unwrap_err();
+        assert!(error.to_string().contains("does not cover recovery log ID"), "{error}");
+        assert_eq!(None, sm.applied_state().await?.0);
+        assert_eq!(Some(saved_vote), store.read_vote().await?);
     }
     Ok(())
 }
@@ -404,7 +429,8 @@ async fn startup_keeps_compatible_longer_log() -> anyhow::Result<()> {
 async fn startup_recovers_hole_at_applied_index() -> anyhow::Result<()> {
     let mut router = RaftRouter::new(Config::default())?;
     let (mut store, mut sm) = router.new_store();
-    // Entries 0..=4 and the vote are missing; only 5..=6 exist in the log store.
+    // Entries 0..=4 are missing; only 5..=6 exist in the log store.
+    store.save_vote(&Vote::new_committed(2, 1)).await?;
     store.blocking_append([blank_ent::<TypeConfig>(2, 1, 5), blank_ent::<TypeConfig>(2, 1, 6)]).await?;
     sm.apply(stream::iter([Ok((
         membership_ent::<TypeConfig>(2, 1, 4, vec![btreeset! {0,1,2}]),

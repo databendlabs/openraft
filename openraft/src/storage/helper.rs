@@ -1,5 +1,3 @@
-use std::any::Any;
-use std::any::TypeId;
 use std::cmp::Ordering;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -19,24 +17,20 @@ use crate::base::shared_id_generator::SharedIdGenerator;
 use crate::engine::LogIdList;
 use crate::entry::RaftEntry;
 use crate::errors::StorageIOResult;
-use crate::impls::leader_id_adv;
-use crate::impls::leader_id_std;
 use crate::raft_state::IOState;
 use crate::storage::RaftLogStorage;
 use crate::storage::RaftStateMachine;
 use crate::storage::log_reader_ext::RaftLogReaderExt;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::CommittedLeaderIdOf;
-use crate::type_config::alias::LeaderIdOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::MembershipStateOf;
+use crate::type_config::alias::SmSnapshotOf;
 use crate::type_config::alias::StoredMembershipOf;
 use crate::type_config::alias::VoteOf;
 use crate::utime::Leased;
 use crate::vote::RaftLeaderId;
-use crate::vote::RaftTerm;
 use crate::vote::RaftVote;
-use crate::vote::leader_id_std::CommittedLeaderId;
 use crate::vote::raft_vote::RaftVoteExt;
 
 /// StorageHelper provides additional methods to access a [`RaftLogStorage`] and
@@ -67,8 +61,8 @@ where
     ///
     /// The new helper has no node ID. Membership inspection, such as [`Self::get_membership`] and
     /// [`Self::last_membership_in_log`], works without one. [`Self::get_initial_state`] needs it
-    /// to build a default vote or to repair a vote whose original leader cannot be recovered,
-    /// so set it with [`Self::with_id`] before recovering the initial state.
+    /// to build a default vote, so set it with [`Self::with_id`] before recovering the initial
+    /// state.
     pub fn new(sto: &'a mut LS, sm: &'a mut SM) -> Self {
         Self {
             log_store: sto,
@@ -81,9 +75,7 @@ where
 
     /// Set the ID of this node.
     ///
-    /// [`Self::get_initial_state`] uses the ID to build a default vote on first start and to
-    /// repair a stale vote when the applied log ID records only the term.
-    #[since(version = "0.10.3", change = "used when repairing a stale vote")]
+    /// [`Self::get_initial_state`] uses the ID to build a default vote on first start.
     #[since(version = "0.10.0")]
     pub fn with_id(mut self, id: C::NodeId) -> Self {
         self.id_str = id.to_string();
@@ -106,14 +98,15 @@ where
     ///     .await?;
     /// ```
     ///
+    /// # Errors
+    ///
+    /// Returns a storage error if the saved vote does not cover the snapshot, applied state,
+    /// or committed logs to replay.
+    ///
     /// # Panics
     ///
-    /// Panics if a default vote is needed and no node ID was set with [`Self::with_id`]. With
-    /// standard leader IDs, restoring a stale vote can also panic if the term is exhausted.
-    #[since(
-        version = "0.10.3",
-        change = "repairs a saved vote behind the recovered applied state"
-    )]
+    /// Panics if a default vote is needed and no node ID was set with [`Self::with_id`].
+    #[since(version = "0.10.3", change = "rejects a saved vote behind state to recover")]
     pub async fn get_initial_state(&mut self) -> Result<RaftState<C>, StorageError<C>> {
         let saved_vote = self.log_store.get_log_reader().await.read_vote().await.sto_read_vote()?;
 
@@ -145,8 +138,18 @@ where
             return Err(StorageError::read_logs(err));
         }
 
+        let snapshot = self.state_machine.get_current_snapshot().await.sto_read_snapshot(None)?;
+        let snapshot_last_log_id = snapshot.as_ref().and_then(|s| s.meta.last_log_id.as_ref());
+
+        // The installing leader's vote flushes before snapshot installation, and the vote for
+        // appended logs flushes before they can be applied. Check both sources of applied state
+        // (and the replay endpoint) before changing either store.
+        let required_log_id = last_applied.as_ref().max(snapshot_last_log_id).max(committed.as_ref());
+        Self::validate_saved_vote(saved_vote.as_ref(), required_log_id)?;
+        let vote = saved_vote.unwrap_or_else(|| VoteOf::<C>::new_with_default_term(self.id.clone().unwrap()));
+
         // For transient state machines: install persistent snapshot to restore state efficiently.
-        self.restore_from_snapshot().await?;
+        self.restore_from_snapshot(snapshot, last_applied.as_ref()).await?;
         let (mut last_applied, _) = self.state_machine.applied_state().await.sto_read_sm()?;
 
         // The state machine must have applied every purged log: this node keeps no other copy of
@@ -229,10 +232,6 @@ where
         };
         let snapshot_meta = snapshot.map(|x| x.meta).unwrap_or_default();
 
-        // An installed snapshot or applied state can reach disk independently of the vote.
-        // The recovered applied position covers the snapshot and supplies a lower bound on vote.
-        let vote = self.reconcile_vote(saved_vote, last_applied.as_ref()).await?;
-
         let io_state = IOState::new(
             &self.id_str,
             &vote,
@@ -261,84 +260,46 @@ where
         })
     }
 
-    /// Reuse the saved vote if it covers the applied log, or persist a replacement.
-    /// With no applied log, use the saved vote or the default without writing to storage.
-    async fn reconcile_vote(
-        &mut self,
-        saved_vote: Option<VoteOf<C>>,
-        last_applied: Option<&LogIdOf<C>>,
-    ) -> Result<VoteOf<C>, StorageError<C>> {
-        let Some(applied) = last_applied else {
-            let vote = saved_vote.unwrap_or_else(|| VoteOf::<C>::new_with_default_term(self.id.clone().unwrap()));
-            return Ok(vote);
+    /// The saved vote must cover the latest log ID that startup will recover.
+    fn validate_saved_vote(
+        saved_vote: Option<&VoteOf<C>>,
+        required_log_id: Option<&LogIdOf<C>>,
+    ) -> Result<(), StorageError<C>> {
+        let Some(log_id) = required_log_id else {
+            return Ok(());
         };
 
-        let applied_leader = applied.committed_leader_id();
-        let covers_applied = |vote: &VoteOf<C>| {
-            let vote_leader = vote.leader_id().to_committed();
-            let is_committed = vote.is_committed();
-            match vote_leader.cmp(applied_leader) {
-                Ordering::Less => false,
-                Ordering::Equal => is_committed,
-                Ordering::Greater => true,
-            }
-        };
-
-        let stale_vote = match saved_vote {
-            Some(vote) if covers_applied(&vote) => return Ok(vote),
-            stale_vote => stale_vote,
-        };
-
-        let recovered_vote = self.vote_from_applied_leader(applied_leader);
-        let Some(vote) = recovered_vote.filter(covers_applied) else {
-            let err = C::err_from_string(format!(
-                "cannot recover a vote covering last_applied({}) from saved vote({})",
-                applied,
-                stale_vote.display(),
-            ));
-            return Err(StorageError::read_vote(err));
-        };
-
-        tracing::warn!(saved = %stale_vote.display(), %vote, %applied, "Repairing vote at startup");
-        self.log_store.save_vote(&vote).await.sto_write_vote()?;
-        Ok(vote)
-    }
-
-    /// Reconstruct a vote only for leader ID formats whose contents we know.
-    fn vote_from_applied_leader(&self, applied_leader: &CommittedLeaderIdOf<C>) -> Option<VoteOf<C>> {
-        let applied_leader: &dyn Any = applied_leader;
-        let leader_id_type = TypeId::of::<LeaderIdOf<C>>();
-
-        if leader_id_type == TypeId::of::<leader_id_adv::LeaderId<C::Term, C::NodeId>>() {
-            // The advanced log ID retains the elected leader's full ID.
-            let leader_id = applied_leader.downcast_ref::<LeaderIdOf<C>>()?;
-            Some(VoteOf::<C>::from_leader_id(leader_id.clone(), true))
-        } else if leader_id_type == TypeId::of::<leader_id_std::LeaderId<C::Term, C::NodeId>>() {
-            // The standard log ID retains just the term. Do not guess who won it.
-            let applied_leader = applied_leader.downcast_ref::<CommittedLeaderId<C::Term>>()?;
-            let local_id = self.id.as_ref()?;
-            Some(VoteOf::<C>::from_term_node_id(
-                applied_leader.term.next(),
-                local_id.clone(),
-            ))
-        } else {
-            None
+        let covers_log =
+            saved_vote.is_some_and(
+                |vote| match vote.leader_id().to_committed().cmp(log_id.committed_leader_id()) {
+                    Ordering::Less => false,
+                    Ordering::Equal => vote.is_committed(),
+                    Ordering::Greater => true,
+                },
+            );
+        if covers_log {
+            return Ok(());
         }
+
+        let err = C::err_from_string(format!(
+            "saved vote({}) does not cover recovery log ID({})",
+            saved_vote.display(),
+            log_id,
+        ));
+        Err(StorageError::read_vote(err))
     }
 
-    /// Restore state machine by installing snapshot if available and newer than last_applied.
-    ///
-    /// For transient state machines, this installs the last persistent snapshot to efficiently
-    /// restore the state machine to a recent position.
-    async fn restore_from_snapshot(&mut self) -> Result<(), StorageError<C>> {
-        let (last_applied, _) = self.state_machine.applied_state().await.sto_read_sm()?;
-        let snapshot = self.state_machine.get_current_snapshot().await.sto_read_snapshot(None)?;
-
+    /// Restore a transient state machine if the persistent snapshot is newer than `last_applied`.
+    async fn restore_from_snapshot(
+        &mut self,
+        snapshot: Option<SmSnapshotOf<C, SM>>,
+        last_applied: Option<&LogIdOf<C>>,
+    ) -> Result<(), StorageError<C>> {
         let Some(snap) = snapshot else {
             return Ok(());
         };
 
-        if snap.meta.last_log_id > last_applied {
+        if snap.meta.last_log_id.as_ref() > last_applied {
             tracing::info!(
                 "Installing snapshot to restore transient state machine: snapshot_last_log_id: {}, last_applied: {}",
                 snap.meta.last_log_id.display(),

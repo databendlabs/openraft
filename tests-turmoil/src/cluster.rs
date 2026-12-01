@@ -190,7 +190,7 @@ pub fn spawn_host(
                         .await
                         .expect("Failed to create Raft");
 
-                    // Startup may await save_vote before publishing the recovered metrics.
+                    // Register the handle only after startup publishes the recovered metrics.
                     raft.with_raft_state(|_| ()).await.expect("Failed to finish Raft startup");
                     let raft = Arc::new(raft);
 

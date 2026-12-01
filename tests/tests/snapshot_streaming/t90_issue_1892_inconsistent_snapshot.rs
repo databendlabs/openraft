@@ -100,6 +100,7 @@ async fn startup_rejects_conflicting_purge_boundary() -> anyhow::Result<()> {
     tracing::info!("--- pair a log store purged through (0,0,0) with a state machine applied at (3,0,0)");
     {
         let Node { mut log_store, .. } = router.stop_node(NODE).await?;
+        log_store.save_vote(&Vote::new_committed(SNAPSHOT_TERM, NODE)).await?;
         log_store.purge(log_id(0, NODE, 0)).await?;
         let Node {
             state_machine: helper_sm,

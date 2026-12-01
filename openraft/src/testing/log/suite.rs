@@ -637,7 +637,7 @@ where
     }
 
     pub async fn get_initial_state_sm_lt_purged(mut store: LS, mut sm: SM) -> Result<(), io::Error> {
-        Self::default_vote(&mut store).await?;
+        Self::save_committed_vote(&mut store, 1).await?;
 
         // The log store has purged up to (1,3), but the state machine and its snapshot stop at
         // (1,1): this node has lost (1,2) and (1,3), so startup must fail.
@@ -660,7 +660,7 @@ where
     }
 
     pub async fn get_initial_state_inverted_log_order(mut store: LS, mut sm: SM) -> Result<(), io::Error> {
-        Self::default_vote(&mut store).await?;
+        Self::save_committed_vote(&mut store, 3).await?;
 
         // The applied log ID is greater than the purge boundary, but its index is behind it.
         append(&mut store, [blank_ent_0::<C>(1, 2)]).await?;
@@ -679,7 +679,7 @@ where
     }
 
     pub async fn get_initial_state_conflict_at_same_index(mut store: LS, mut sm: SM) -> Result<(), io::Error> {
-        Self::default_vote(&mut store).await?;
+        Self::save_committed_vote(&mut store, 3).await?;
         append(&mut store, [blank_ent_0::<C>(1, 2)]).await?;
         store.purge(log_id_0::<C>(1, 2)).await?;
         apply(&mut sm, [blank_ent_0::<C>(3, 2)]).await?;
