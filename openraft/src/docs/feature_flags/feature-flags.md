@@ -46,7 +46,7 @@ let config = Config {
 ```
 
 [`Config`]: crate::Config
-[`Config::build`]: crate::Config::build
+[`Config::build`]: https://docs.rs/openraft/latest/openraft/struct.Config.html#method.build
 [`Config::default`]: crate::Config::default
 [`clap::Parser`]: https://docs.rs/clap/latest/clap/trait.Parser.html
 
