@@ -14,44 +14,104 @@ Inside Openraft, there are several pointers pointing to the raft-log:
 - `applied`:   the last log entry that has been applied to the state machine, inclusive.
   In raft only committed log entry can be applied.
 
-- `committed`: the last log entry that has been committed (granted by a quorum and at the leader's term) by the leader, inclusive.
+- `apply_submitted`: the last log entry submitted to the state machine to apply, inclusive.
+  Openraft saves it with [`RaftLogStorage::save_committed`] before the state machine applies the
+  entries.
 
-- `flushed`:  the last log entry that is persisted on disk, inclusive.
+- `local_committed`: the last log entry that this node may apply, inclusive.
+  See [`RaftState::local_committed`].
+  The leader advances it to `cluster_committed`.
+  On each append request, a follower takes the smaller of `cluster_committed` and the log id of
+  `accepted`, and advances `local_committed` to it, never back.
+  The follower does so only when `accepted` carries the committed vote of a leader whose leader id
+  is at least both the reporting leader's and the one in the committed entry's log id.
+  Below either, an append request still in flight could truncate the entry and write a different
+  one.
 
-- `submitted`: the last log entry that has submitted to [`RaftLogStorage`], but not yet flushed, inclusive.
+- `cluster_committed`: the last log entry that has been committed (granted by a quorum and at the
+  leader's term) by the leader, inclusive. See [`RaftState::cluster_committed`].
+  A follower learns it from the leader's append requests and stores it with the reporting leader's
+  vote. It is not restored from storage on restart.
+  On a follower that has not received the entries yet, it can be ahead of every local pointer.
+  A newer leader can report a lower value, so it can move back.
+  With [`Config::enable_relaxed_read`], the leader reports at most its `applied`.
 
-- `accepted`: the last log entry accepted from the Leader but not yet submit to the storage, inclusive.
-  `accepted` is also known as `last_log` in Openraft codebase.
+- `last_log_id`: the last log entry in this node's log, inclusive, including entries that have not
+  been submitted to storage yet.
 
-Within openraft, the log pointers mentioned above always hold that:
-`flushed` ≤ `submitted` ≤ `accepted`;
-`purged` ≤ `snapshot` ≤ `applied` ≤ `committed` ≤ `submitted`;
+`flushed`, `submitted` and `accepted` are stages of log I/O: saving a vote, appending entries, or
+installing a snapshot.
+Each of them is an [`IOId`], the vote and the optional last log id of an I/O,
+ordered by vote first and then by log id.
+See [Log I/O Progress](crate::docs::data::log_io_progress).
 
-- `committed` ≤ `flushed` does not have to hold,
-  because `committed` means a quorum flushed the log entry,
+- `flushed`:  the last log I/O that has completed: its vote and entries are persisted on disk.
+
+- `submitted`: the last log I/O that has been submitted to [`RaftLogStorage`], or to the state
+  machine to install a snapshot, but maybe not yet flushed.
+  The entries of a submitted append are readable.
+
+- `accepted`: the last log I/O accepted by Openraft, which may still wait in the command queue
+  before it is submitted.
+  Its log id is not always `last_log_id`:
+  an I/O that only saves a vote has no log id while the log keeps its entries,
+  and a newer leader's request that matches only a prefix of the local log is accepted as an I/O
+  that ends before `last_log_id`.
+
+Within Openraft, the log pointers mentioned above always hold that:
+
+- `flushed` ≤ `submitted` ≤ `accepted`, in [`IOId`] order;
+- `purged` ≤ `snapshot` ≤ `applied` ≤ `apply_submitted` ≤ `local_committed` ≤ `last_log_id`,
+  where `purged` and `snapshot` count only purges and snapshots that have completed.
+
+Comparing log I/O with a log id uses the log id of the I/O and drops its vote.
+This does not keep the [`IOId`] order: a later I/O can carry a higher vote with a lower log id or
+none. So the following bounds hold when Openraft sets the pointer on the left, and a later I/O can
+move the log id of the bound below that pointer:
+
+- `local_committed` ≤ the log id of `accepted`, when Openraft calculates `local_committed`.
+
+- `apply_submitted` ≤ the log id of `submitted`, when Openraft submits entries to apply,
+  because the state machine reads them from [`RaftLogStorage`].
+  Openraft submits them only while `submitted` and `accepted` carry the same vote,
+  so that no queued I/O can truncate them,
+  and only after any accepted snapshot has been submitted to the state machine.
+
+These do not have to hold:
+
+- `local_committed` ≤ `flushed`,
+  because `cluster_committed` means a quorum flushed the log entry,
   but the quorum does not have to include the local node.
 
-- `committed` ≤ `submitted` always hold
-  only because the replication mod needs to read log entries from local storage.
+- `local_committed` ≤ `submitted`,
+  because `local_committed` follows `accepted`, and can pass log I/O that still waits in the
+  command queue.
 
-Invariants:
+- `applied` ≤ `flushed`,
+  because Openraft does not wait for the local log to flush entries before applying them:
+  [`RaftLogStorage::append`] makes the entries readable when it returns.
+
+- `local_committed` ≤ `cluster_committed`,
+  because a newer leader can report a lower `cluster_committed`.
+
+In the diagram below, the middle row always holds, and each arrow points from a bound to the
+pointer it bounds when that pointer is set:
 
 ```text
-                               RaftLogStorage
-.----------------------------------------------------------------------------.
-| purged ≤ -.                             flushed ≤ -+- submitted ≤ accepted |
-'-----------|----------------------------------------|-----------------------'
-            |                                        |
-            |                        .- committed ≤ -'
-            |                        |
-          .-|------------------------|-.
-          | '- snapshot ≤ applied ≤ -' |
-          '----------------------------'
-                 RaftStateMachine
+                 flushed    ≤    submitted    ≤    accepted
+                                     |                 |
+                                     | log id,         | log id,
+                                     | on submit       | on calculation
+                                     v                 v
+purged ≤ snapshot ≤ applied ≤ apply_submitted ≤ local_committed ≤ last_log_id
+                                                       ^
+                                                       | on calculation
+                                                       |
+                                               cluster_committed
 ```
 
-The log indexes of a follower are always behind or equal the leader's `last_log`.
-If a follower's `last_log` is lagging behind the leader's `purged`, it will be replicated using a snapshot.
+The log indexes of a follower are always behind or equal the leader's `last_log_id`.
+If a follower's `last_log_id` is lagging behind the leader's `purged`, it will be replicated using a snapshot.
 
 ```text
 ø: inexistent log entry
@@ -65,7 +125,7 @@ P: existent and persisted log entry
            |     |     |     |     |     |     ` accepted
            |     |     |     |     |     ` submitted
            |     |     |     |     ` flushed
-           |     |     |     ` committed
+           |     |     |     ` local_committed
            |     |     ` applied
            |     ` snapshot
            ` purged
@@ -134,6 +194,11 @@ The overhead introduced by calling `save_committed()` should be minimal: in aver
 Meanwhile, I do not quite worry about the penalty, unless there is a measurable overhead.
 
 [`RaftLogStorage`]: `crate::storage::RaftLogStorage`
+[`RaftLogStorage::append`]: `crate::storage::RaftLogStorage::append`
+[`RaftState::local_committed`]: `crate::RaftState::local_committed`
+[`RaftState::cluster_committed`]: `crate::RaftState::cluster_committed`
+[`Config::enable_relaxed_read`]: `crate::Config::enable_relaxed_read`
+[`IOId`]: `crate::docs::data::io_id`
 [`RaftLogStorage::save_committed`]: `crate::storage::RaftLogStorage::save_committed`
 [`docs::protocol::read`]: `crate::docs::protocol::read`
 [`docs::protocol::commit`]: `crate::docs::protocol::commit`

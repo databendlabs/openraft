@@ -13,13 +13,27 @@ RPC delivery.
 These differ when a commit notification arrives before the append RPC that
 writes the committed entry.
 
+Deciding whether a reported commit can be applied involves three leaders, which
+need not be the same:
+
+- **Reporting leader**: the leader that sends the commit notification. Its vote
+  comes with the reported committed log ID.
+- **Accepted I/O leader**: the leader whose vote the node's latest accepted log
+  I/O carries. That I/O covers the node's log through its log endpoint, written
+  or matched under this leader's vote, including appends still queued.
+- **Entry leader**: the leader that proposed an entry, recorded in the entry's
+  log ID. It never changes: a later leader that replicates the entry sends the
+  same log ID.
+
 ## Notation
 
 ```text
 Ni:     Node i
 Ti:     Term i
 Li:     Leader established in term i
-Ei-j:   Log entry at term i and index j
+Ei-j:   Log entry at term i and index j; its entry leader is Li
+Append(Ti, Ej-k):  append request sent by Li, carrying entry Ej-k
+Commit(Ti, Ej-k):  commit notification sent by Li, reporting Ej-k as committed
 ```
 
 ## The Problem: Out-of-Order RPC Delivery(Without Vote Sync First)
@@ -44,27 +58,34 @@ t1: L1 replicates E11 to N1
 t2: N2 becomes leader L2 (term T2), proposes E21 instead
 t3: L2 sends Append(T2, E21) to N1 (inflight)
 t4: N3 becomes leader L3 (term T3)
-t5: L3 replicates E11 to quorum (N3,N4,N5), E11 is cluster-committed
+t5: L3 replicates E11 to N4 and N5
+t6: L3 replicates its own entry E32 to a quorum (N3,N4,N5): E32 is
+    cluster-committed, and so is E11 before it
     L3 sends Append(T3, E11) and Commit(T3, E32) to N1 (inflight)
 
-t6: RPCs arrive at N1 in this order:
-1. Commit(T3, E32) arrives → N1 learns E11 is cluster-committed
-   - N1's log: [E11 from T1]
-   - Problem: E11 from T1 ≠ E11 from T3 (different leaders)
+The RPCs then arrive at N1 in this order:
+1. Commit(T3, E32) arrives → N1 learns that L3's log is committed through E32
+   - N1's log: [E11], accepted from L1
+   - N1 has accepted no log from L3, so it cannot tell whether L3's log holds
+     E11 at index 1, and an inflight append from an older leader can still
+     replace its E11
    - Cannot apply yet
 
 2. Append(T2, E21) arrives → truncates E11, appends E21
-   - N1's log: [E21 from T2]
-   - cluster_committed still points to E11 (inconsistent)
+   - N1's log: [E21], accepted from L2
+   - E21 sorts below E32 but is not in L3's log: applying the smaller of the
+     local last log ID and the reported one would apply an uncommitted entry
 
 3. Append(T3, E11) arrives → truncates E21, re-appends E11
-   - N1's log: [E11 from T3]
-   - Now safe to apply
+   - N1's log: [E11], accepted from L3
+   - E11 keeps its log ID: its entry leader is still L1, although L3 sent it
+   - N1's log now matches L3's log through E11: safe to apply E11
 ```
 
-**The issue**: A node must distinguish "E11 from T1" from "E11 from T3" even
-though they have the same index. Only when the local entry is from the same (or
-newer) leader as the committing leader is it safe to apply.
+**The issue**: Comparing log IDs does not show that a local entry is in the
+committed log. N1 holds the same E11 in steps 1 and 3; only the accepted I/O
+leader differs. A node can apply a reported commit only up to the log it
+accepted from a leader at least as new as the reporting leader.
 
 ## Solution: Vote Synchronization Protocol
 
@@ -79,10 +100,15 @@ the leader's vote:
 
 **Why**: Vote acts as logical timestamp in distributed consensus. Always record
 the timestamp when an event happens, never allow reverting the timestamp, and
-never allow events to happen before the current timestamp. By enforcing
-vote-first synchronization, the node's accepted vote is always up-to-date before
-receiving any commit notification, eliminating the need to track leader identity
-with the committed log ID.
+never allow events to happen before the current timestamp. Once a node has
+accepted the reporting leader's vote, it rejects appends from older leaders, so
+they cannot replace the committed entries.
+
+Accepting the vote does not make the local log match the reporting leader's log:
+right after it, the accepted log I/O carries the new vote but no log endpoint,
+and the node's entries came from older leaders. So OpenRaft still keeps the
+reporting leader's vote with the committed log ID, and compares leaders before it
+applies anything, as "Calculation Logic" below shows.
 
 ### What Happens Without Vote-First Protocol
 
@@ -90,7 +116,7 @@ with the committed log ID.
 Scenario: N1 accepts commit from T3 without first accepting vote from T3
 
 Initial state:
-- N1 has E11 from T1 (accepted_vote = T1)
+- N1 has E11, accepted from L1 (accepted_vote = T1)
 - L3 commits E11 in T3
 
 Without vote-first protocol:
@@ -103,8 +129,10 @@ Without vote-first protocol:
 
 With vote-first protocol:
 1. N1 receives Vote(T3) and accepts it first (accepted_vote = T3)
+   - N1's accepted log I/O is (L3, None): it covers no log entries yet
 2. N1 receives Commit(T3, E11) and accepts cluster_committed = E11
-   - Safe because accepted_vote is already T3
+   - Safe to record because accepted_vote is already T3
+   - N1 applies E11 only after it accepts log I/O from L3 that covers E11
 3. Any old Append(T2, E21) is automatically rejected (T2 < T3)
 ```
 
@@ -117,16 +145,25 @@ automatically rejected.
 **Standard Raft**: Bundles vote (term) and commit index in `AppendEntries` RPC,
 synchronizing them atomically.
 
-**OpenRaft**: Enforces vote-first protocol - the leader's vote must be
-synchronized before any commit notification is sent. `cluster_committed` stores
-`LogIOId = (CommittedLeaderId, LogId)` for:
-- Self-documentation (records which leader sent the commit)
-- Update safety (forces callers to provide the leader's vote)
-- Implementation flexibility (allows alternative synchronization approaches in
-  theory)
+**OpenRaft**: A follower handles the vote of each `AppendEntries` request before
+its `leader_commit`, and considers `leader_commit` even when it rejects the
+request. `cluster_committed` stores `LogIOId = (CommittedVote, Option<LogId>)`:
+the reporting leader's vote, and the reported committed log ID if the request
+carries one. Reports are ordered by vote first, so a report from a newer leader
+replaces an older one. The vote is also the reporting leader bound of the
+calculation below.
 
-With vote-first protocol, the vote in `cluster_committed` always equals
-`log_progress.accepted()` vote.
+The vote in `cluster_committed` need not equal the vote of
+`log_progress.accepted()`:
+- A node elected leader keeps the report of an earlier leader, while its
+  accepted log I/O carries its own vote.
+- A node that grants its vote to a candidate accepts that uncommitted vote,
+  which has no committed leader ID, and keeps the earlier report.
+- A request rejected for its lower vote still raises the report if its vote is
+  above the stored report's.
+
+The calculation therefore compares the leaders instead of assuming they are
+equal.
 
 ## Implementation in OpenRaft
 
@@ -137,38 +174,87 @@ pub(crate) struct IOState<C> {
     /// Tracks log I/O progress (vote + log entries)
     log_progress: IOProgress<IOId<C>>,
 
-    /// Tracks cluster-committed with leader identity
-    /// Stores leader's vote for self-documentation and update safety
+    /// The reported cluster commit, with the reporting leader's vote
     cluster_committed: MonotonicIncrease<LogIOId<C>>,
 }
 ```
 
 Where:
-- `IOId<C>` = `Vote` or `LogIOId` (leader + log_id)
-- `LogIOId<C>` = `(CommittedLeaderId, Option<LogId>)`
+- `IOId<C>` is either `Vote`, an uncommitted vote that covers no log entries, or
+  `Log(LogIOId)`
+- `LogIOId<C>` = `(CommittedVote, Option<LogId>)`. A `None` log ID covers no log
+  entries; it does not mean the log is empty.
 
 ### Calculation Logic
 
+`IOState::calculate_local_committed()` computes the bound, shown here without
+its debug logging:
+
 ```rust,ignore
-pub(crate) fn calculate_local_committed(&mut self) -> Option<LogId<C>> {
+pub(crate) fn calculate_local_committed(&self) -> Option<LogIdOf<C>> {
     let cluster_committed = self.cluster_committed.value()?;
     let accepted = self.log_progress.accepted()?;
 
-    let cluster_committed_vote = cluster_committed.to_committed_vote();
-    let accepted_vote = accepted.to_committed_vote()?;
+    let reporting_leader_id = cluster_committed.committed_vote().committed_leader_id();
+    let committed_log_id = cluster_committed.last_log_id()?;
+    let committed_log_leader_id = committed_log_id.committed_leader_id();
 
-    // Vote-first protocol guarantees: accepted_vote == cluster_committed_vote
-    // This check always passes but serves as a defensive assertion
-    if accepted_vote >= cluster_committed_vote {
-        std::cmp::min(
-            accepted.last_log_id(),
-            cluster_committed.last_log_id()
-        )
+    let required_leader_id = std::cmp::max(&reporting_leader_id, committed_log_leader_id);
+    let accepted_leader_id = accepted.committed_leader_id()?;
+
+    if &accepted_leader_id >= required_leader_id {
+        let accepted_log_id = accepted.last_log_id()?;
+        Some(std::cmp::min(accepted_log_id, committed_log_id).clone())
     } else {
         None
     }
 }
 ```
+
+The accepted I/O leader must reach both bounds:
+- **Reporting leader**: below it, the node's log is not known to match the
+  reporting leader's log, and appends from older leaders may still truncate and
+  re-append entries before the state machine reads them.
+- **Entry leader of the reported log ID**: a leader's log holds no entry from a
+  newer leader, so a correct report never names an entry leader above the
+  reporting leader. This bound guards against a report that pairs an old vote
+  with a newer leader's commit, such as one from a stale replication stream.
+  Without it, a node at the old vote could apply its own entries that the newer
+  leader's log replaced.
+
+The calculation returns `None` when:
+- no report is recorded, as after a restart: `cluster_committed` is not
+  restored from storage;
+- no log I/O is accepted;
+- the report carries no committed log ID;
+- the accepted log I/O carries an uncommitted vote;
+- the accepted I/O leader is below either bound;
+- the accepted log I/O has no log endpoint, as right after the node accepts a
+  newer leader's vote.
+
+Otherwise, it returns the smaller of the accepted log endpoint and the reported
+committed log ID. `RaftState::update_committed()` raises local commitment only
+when the result is higher, so a report that yields `None` or a lower log ID
+never moves it back. Each append request recalculates the result, so the same
+report raises local commitment once the accepted log I/O meets both bounds and
+has a log endpoint.
+
+Examples in the notation above, where an accepted log I/O `(Li, Ej-k)` carries
+the vote of Li and the log endpoint Ej-k:
+
+| Reporting leader | Reported log ID | Accepted log I/O | Result |
+|---|---|---|---|
+| L3 | E3-4 | (L3, None) | `None`: no accepted log endpoint |
+| L3 | E3-4 | (L2, E2-3) | `None`: L2 is below the reporting leader |
+| L3 | E3-4 | (L3, E3-4) | E3-4: the accepted log has caught up |
+| L3 | E1-13 | (L1, E1-14) | `None`: L1 is below the reporting leader |
+| L1 | E3-13 | (L1, E1-14) | `None`: L1 is below the entry leader L3 |
+| L1 | E3-13 | (L3, E3-14) | E3-13 |
+| L3 | E1-13 | (L3, E3-14) | E1-13 |
+
+Without the entry leader bound, the fifth row would yield E1-14: log IDs compare
+the leader first, so E1-14 sorts below E3-13, although a log that holds E3-13
+cannot hold E1-14.
 
 ## With relaxed reads
 
@@ -190,9 +276,10 @@ log ID, which decides what a follower applies, never moves back. See
 **Challenge**: Inflight RPCs from multiple leaders arrive in any order
 **Solution**: Enforce vote-first synchronization protocol
 **Protocol**: Vote must synchronize before committed log ID (vote as logical timestamp)
-**Implementation**: `cluster_committed` stores `LogIOId` for self-documentation
-and update safety; vote comparison check always passes but serves as defensive
-assertion
+**Implementation**: `cluster_committed` stores the reporting leader's vote with
+the reported committed log ID. A node applies up to the smaller of that log ID
+and its accepted log endpoint, only when its accepted I/O leader is at least
+both the reporting leader and the entry leader of the reported log ID
 
 ## Related Documentation
 
