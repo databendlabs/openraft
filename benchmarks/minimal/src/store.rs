@@ -265,6 +265,10 @@ pub struct StateMachineStore {
     transactions: std::sync::Mutex<store_profile::DelayStats>,
     #[cfg(test)]
     publication_gate: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    /// Hold a built snapshot before it is published as the current snapshot; the builder holds
+    /// no lock while it waits.
+    #[cfg(test)]
+    snapshot_publication_gate: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     #[cfg(feature = "apply-pipeline")]
     pub(crate) pipeline_observer: OnceLock<Arc<crate::apply_pipeline::Observer>>,
     #[cfg(all(test, feature = "apply-pipeline"))]
@@ -284,6 +288,8 @@ impl StateMachineStore {
             transactions: std::sync::Mutex::new(store_profile::DelayStats::default()),
             #[cfg(test)]
             publication_gate: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            snapshot_publication_gate: std::sync::Mutex::new(None),
             #[cfg(feature = "apply-pipeline")]
             pipeline_observer: OnceLock::new(),
             #[cfg(all(test, feature = "apply-pipeline"))]
@@ -454,9 +460,31 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<StateMachineStore> {
             data: data.clone(),
         };
 
+        #[cfg(test)]
+        {
+            let gate = self.snapshot_publication_gate.lock().unwrap().take();
+            if let Some(gate) = gate {
+                gate.await.map_err(io::Error::other)?;
+            }
+        }
+
         {
             let mut current_snapshot = self.current_snapshot.write().await;
-            *current_snapshot = Some(snapshot);
+
+            // An installation may have selected a newer snapshot after the state machine lock was
+            // released. Compare under the lock that installation takes to select its snapshot, so
+            // that no installation lands between the comparison and the selection.
+            let newer_selected =
+                current_snapshot.as_ref().is_some_and(|current| current.meta.last_log_id > meta.last_log_id);
+
+            if newer_selected {
+                tracing::info!(
+                    "a newer snapshot is selected, keep it instead of the built one: {}",
+                    meta
+                );
+            } else {
+                *current_snapshot = Some(snapshot);
+            }
         }
 
         tracing::info!(snapshot_size, "log compaction complete");
@@ -836,3 +864,6 @@ mod store_profile;
 
 #[cfg(all(test, feature = "apply-pipeline"))]
 mod pipeline_tests;
+
+#[cfg(test)]
+mod snapshot_test;
