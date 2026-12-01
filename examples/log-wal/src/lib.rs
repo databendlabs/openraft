@@ -97,9 +97,12 @@ where
         &mut self,
         range: RB,
     ) -> Result<Vec<EntryOf<C>>, io::Error> {
-        let (start, end) = range_boundary(range);
-
         let log = self.inner.read().await;
+
+        let last_index = log.log_state().last().map(|log_id| log_id.0.index);
+        let Some((start, end)) = range_boundary(range, last_index)? else {
+            return Ok(vec![]);
+        };
 
         let entries = log
             .read(start, end)
@@ -242,19 +245,51 @@ where
     }
 }
 
-/// Convert a range of log indexes into the `[start, end)` pair `raft_log` reads.
-fn range_boundary<RB: RangeBounds<u64>>(range: RB) -> (u64, u64) {
+/// Convert a range of log indexes into the `[start, end)` pair `raft_log` reads,
+/// or `None` when the range holds no stored index.
+///
+/// `last_index` is the index of the last log id in `raft_log`'s state: the
+/// last stored entry, or the purged one when a purge left no entry, so no
+/// entry is stored above it. The range is cut at it before its end becomes
+/// exclusive, so a range that ends at `u64::MAX`, such as `0..=u64::MAX`,
+/// reads the stored entries instead of overflowing.
+///
+/// An exclusive end cannot go past `u64::MAX`, so `raft_log` cannot read an
+/// entry stored at index `u64::MAX`. A range that includes such an entry gets
+/// an error instead of a result without it.
+fn range_boundary<RB>(range: RB, last_index: Option<u64>) -> Result<Option<(u64, u64)>, io::Error>
+where RB: RangeBounds<u64> {
     let start = match range.start_bound() {
-        Bound::Included(&n) => n,
-        Bound::Excluded(&n) => n + 1,
-        Bound::Unbounded => 0,
+        Bound::Included(&n) => Some(n),
+        Bound::Excluded(&n) => n.checked_add(1),
+        Bound::Unbounded => Some(0),
     };
 
-    let end = match range.end_bound() {
-        Bound::Included(&n) => n + 1,
-        Bound::Excluded(&n) => n,
-        Bound::Unbounded => u64::MAX,
+    // The last index to read, inclusive.
+    let last = match range.end_bound() {
+        Bound::Included(&n) => Some(n),
+        Bound::Excluded(&n) => n.checked_sub(1),
+        Bound::Unbounded => Some(u64::MAX),
     };
 
-    (start, end)
+    // `start` or `last` is `None` when the range starts after `u64::MAX` or
+    // ends before 0. `last_index` is `None` when the log holds no entry and
+    // none was purged.
+    let (Some(start), Some(last), Some(last_index)) = (start, last, last_index) else {
+        return Ok(None);
+    };
+
+    let last = last.min(last_index);
+    if start > last {
+        return Ok(None);
+    }
+
+    let end = last.checked_add(1).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "log-wal: raft_log cannot read the entry at index u64::MAX",
+        )
+    })?;
+
+    Ok(Some((start, end)))
 }
