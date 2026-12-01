@@ -28,8 +28,9 @@ This feature requires nightly Rust on older toolchains due to the `error_generic
 
 Enables building [`Config`] from command-line arguments via
 [`Config::build`], and derives [`clap::Parser`] on `Config`.
-Pulls in `clap` and `byte-unit` (the latter only used to parse byte
-sizes like `3MiB` for `Config::snapshot_max_chunk_size`).
+Pulls in `clap`. Byte sizes like `3MiB` for
+`Config::snapshot_max_chunk_size` are parsed by openraft itself, without
+another dependency.
 
 Enabled by default. When disabled, `Config` must be constructed
 programmatically using [`Config::default`] and struct-update syntax:

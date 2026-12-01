@@ -46,10 +46,13 @@ Client                    Engine                         Runtime      Storage   
   |         event:ok        |                               |   ok       |            |
   |        .------------------------------------------------|            |            |
   |        '--------------->|                               |            |            |
-  |                         |     cmd:commit-log-1          |            |            |
+  |                         |   cmd:commit-and-apply-log-1  |            |            |
   |                         |------------------------------>|            |            |
-  |                         |     cmd:apply-log-1           |            |            |
-  |                         |------------------------------>|            |            |
+  |                         |                               |   save     |            |
+  |                         |                               |   committed|            |
+  |                         |                               |----------->|            |
+  |                         |                               |<-----------|            |
+  |                         |                               |   ok       |            |
   |                         |                               |   apply    |            |
   |                         |                               |----------->|            |
   |                         |                               |<-----------|            |
@@ -62,15 +65,17 @@ Client                    Engine                         Runtime      Storage   
 
 1. **Write Request**: Client → Runtime → Engine receives write event
 
-2. **Log Append**: Engine outputs `AppendInputEntries` command → Runtime persists to Storage
+2. **Log Append**: Engine outputs `AppendEntries` command → Runtime persists to Storage
 
 3. **Replication**: Engine outputs `Replicate` commands → Runtime sends to followers via Network
 
 4. **Acknowledgment**: Followers respond → Runtime reports completion events to Engine
 
-5. **Commit**: Engine determines quorum → Outputs `SaveCommitted` and `Apply` commands
+5. **Commit**: Engine determines quorum → Outputs one `SaveCommittedAndApply` command → Runtime
+   saves the committed log id to Storage, then sends an `Apply` command to the state machine worker
 
-6. **Apply**: Runtime executes state machine update → Responds to Client
+6. **Apply**: State machine worker passes the committed entries to `RaftStateMachine::apply()`,
+   which sends each entry's result to its Client
 
 ## Benefits
 
@@ -84,9 +89,16 @@ Client                    Engine                         Runtime      Storage   
 
 Key command categories (see `Command` enum in `engine/command.rs`):
 
-- **Storage**: `AppendInputEntries`, `TruncateLog`, `PurgeLog`, `SaveCommitted`
-- **State Machine**: `Apply`, `StateMachine`
+- **Storage**: `AppendEntries`, `TruncateLog`, `PurgeLog`
+- **Commit and Apply**: `SaveCommittedAndApply` saves the committed log id to the log store, then
+  sends the newly committed entries to the state machine worker to apply
+- **State Machine**: `StateMachine` forwards a state machine worker command
 - **Network**: `Replicate`, `ReplicateCommitted`, `BroadcastHeartbeat`, `SendVote`
 - **Membership**: `RebuildReplicationStreams`
 
 Each command is executed by Runtime and may trigger new events back to Engine.
+
+The state machine worker runs its own commands, the `sm::Command` enum in `core/sm/command.rs`,
+such as `Apply`, `BuildSnapshot`, and `InstallFullSnapshot`. These are not engine commands. The
+Runtime creates `Apply` itself when it runs `SaveCommittedAndApply`, and the engine wraps
+`BuildSnapshot` and `InstallFullSnapshot` in a `StateMachine` command.

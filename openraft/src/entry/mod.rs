@@ -13,8 +13,16 @@
 //! ## Overview
 //!
 //! Each log entry contains:
-//! - **Log ID**: `(term, node_id, index)` uniquely identifying the entry
-//! - **Payload**: Either application data, membership change, or blank (noop)
+//! - **Log ID**: `(committed_leader_id, index)` uniquely identifying the entry. What the committed
+//!   leader ID holds depends on the configured leader ID type: the committed ID of the default
+//!   [`leader_id_adv::LeaderId`] holds the term and the node ID, and that of
+//!   [`leader_id_std::LeaderId`] holds only the term.
+//! - **Payload**: the configured [`RaftPayload`]. The default [`EntryPayload`] holds exactly one of
+//!   application data, a membership config, or nothing (blank). A custom payload may carry
+//!   application data and a membership config in the same entry.
+//!
+//! [`leader_id_adv::LeaderId`]: crate::impls::leader_id_adv::LeaderId
+//! [`leader_id_std::LeaderId`]: crate::impls::leader_id_std::LeaderId
 //!
 //! ## Entry Types
 //!

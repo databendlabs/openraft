@@ -47,10 +47,19 @@ At each point, the system knows:
 
 ## Implementation
 
-The `IOProgress` struct maintains these three cursors and provides methods to update them:
+The `IOProgress` struct maintains these three cursors and provides two kinds of methods to update them.
+
+Direct updates set a cursor to a value that must not be smaller than the current one:
 
 - `accept(new_accepted)`: Update the accepted cursor when a new I/O operation is created
 - `submit(new_submitted)`: Update the submitted cursor when an I/O operation is sent to storage
 - `flush(new_flushed)`: Update the flushed cursor when storage confirms the operation is durable
 
-In debug mode, `IOProgress` enforces monotonicity by default, panicking if updates arrive out of order. This can be disabled via the `allow_notification_reorder` flag for storage implementations that may report completions non-monotonically.
+An equal value is allowed. In debug builds, a smaller or incomparable value panics. Release builds skip this check and store the value.
+
+Conditional updates change a cursor only when the new value is greater than the current one, and otherwise leave it unchanged:
+
+- `try_accept`, `try_submit`, `try_flush`: The conditional forms of `accept`, `submit`, and `flush`
+- `try_update_all(value)`: Apply the conditional update to each of the three cursors
+
+A completion notification can be stale: a newer value may already be recorded when it arrives. For example, a snapshot installed from the leader can move the snapshot progress past a snapshot that is still being built. The core therefore records completed local log and vote writes, applied entries, and installed snapshots with `try_flush`, and a finished snapshot build with `try_update_all`. A stale completion passed to either method leaves the cursor unchanged, so it cannot lower the progress or trigger the debug panic.

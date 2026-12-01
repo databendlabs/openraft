@@ -45,9 +45,17 @@ See: [`leader-id`].
 
 ## Vote and Membership define the server state
 
-In the default mode, the `Vote` defines the server state (leader, candidate, follower or learner).
-A server state has a unique corresponding `vote`, thus `vote` can be used to identify different server
-states, i.e., if the `vote` changes, the server state must have changed.
+A node calculates its server state (leader, candidate, follower or learner) from the `Vote` it has
+accepted, its own node ID, and its effective and committed membership. Both `LeaderId` modes use
+the same rules:
+
+- If the vote names this node, and this node is in the effective membership or is a campaigner in
+  the committed membership, it is a leader when the vote is committed and a candidate otherwise.
+- Otherwise the effective membership makes it a follower or a learner.
+
+Several votes therefore give the same server state, and a vote change need not change it: a
+follower or learner that accepts a greater vote of another node stays a follower or learner, and a
+candidate that campaigns again in a greater term stays a candidate.
 
 Election eligibility uses both membership views: a node may campaign if it is a campaigner in
 either its effective or its committed membership. This lets a removed campaigner recover leadership
@@ -89,13 +97,23 @@ For node-2:
 | (term=1, node_id=99, committed=true)  | follower        | learner           | learner                 | learner                     |
 | (term=1, node_id=99, committed=false) | follower        | learner           | learner                 | learner                     |
 
-These predicates determine the role when it is recalculated. An existing Leader that is fully
-removed by a committed configuration can keep its runtime Leader state until the configured
-step-down policy triggers a refresh or a Vote change ends its leadership.
+These rules give the server state each time a node recalculates it, such as after it accepts a
+vote or a membership change. The server state that a node holds, and reports in its metrics, can
+differ from these rules in two cases:
+
+- At startup, a node takes the follower or learner state from its effective membership, even when
+  its stored vote names itself. A node that stored its own committed vote demotes that vote to
+  uncommitted in memory. With [`Config::enable_leader_restore`] on, it then campaigns at once in a
+  greater term, if its membership lets it campaign.
+- An existing Leader that is fully removed by a committed configuration can keep its runtime
+  Leader state until the step-down policy, [`Config::removed_leader_step_down`], triggers a
+  refresh, or a Vote change ends its leadership.
 
 
 
 [`Vote`]: `crate::vote::Vote`
+[`Config::enable_leader_restore`]: `field@crate::Config::enable_leader_restore`
+[`Config::removed_leader_step_down`]: `crate::Config::removed_leader_step_down`
 [`RaftTypeConfig::LeaderId`]: `crate::RaftTypeConfig::LeaderId`
 [`leader_id_adv::LeaderId`]: `crate::impls::leader_id_adv::LeaderId`
 [`leader_id_std::LeaderId`]: `crate::impls::leader_id_std::LeaderId`
