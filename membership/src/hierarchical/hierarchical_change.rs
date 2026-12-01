@@ -26,6 +26,14 @@ use crate::quorum::HierarchicalQuorumSet;
 /// roles that the last config sets for the nodes that remain. A new root group can move voters to
 /// other groups, add or remove groups at any level, and change any write size.
 ///
+/// A change that sets a new root group gives the result one config with that tree, built from every
+/// node that the membership knows. A change that sets none, such as the one from
+/// [`add_learner()`](RaftMembershipEditOps::add_learner), keeps every config of a joint membership
+/// with its tree, so it demotes no voter and `retain` has no effect. It adds each new node to the
+/// last config, removes each node of `node_change.remove_nodes` from every config, and sets each
+/// role of `node_change.roles` in every config that holds the node, so the node takes that role in
+/// the result.
+///
 /// The result must pass the checks of [`HierarchicalMembership::new()`]. A failed check makes
 /// `apply()` return [`MembershipError::UserDefined`]. A voter without a node makes `apply()` return
 /// [`MembershipError::NodeNotFound`].
@@ -33,10 +41,10 @@ use crate::quorum::HierarchicalQuorumSet;
 /// OpenRaft moves to a result with other groups or other write sizes through a joint config, which
 /// keeps the trees of both configs. OpenRaft then appends the computed target with its tree.
 ///
-/// A node of the result takes the role that `node_change.roles` or the last config sets for it, and
-/// otherwise the default for its status in the result: [`NodeRole::Campaigner`] `|`
-/// [`NodeRole::ReceiveLogs`] for a voter, and [`NodeRole::ReceiveLogs`] for every other node. A set
-/// role stays until a change sets another one: a voter with only [`NodeRole::ReceiveLogs`] that
+/// A node of a result with one config takes the role that `node_change.roles` or the last config
+/// sets for it, and otherwise the default for its status in the result: [`NodeRole::Campaigner`]
+/// `|` [`NodeRole::ReceiveLogs`] for a voter, and [`NodeRole::ReceiveLogs`] for every other node. A
+/// set role stays until a change sets another one: a voter with only [`NodeRole::ReceiveLogs`] that
 /// becomes a learner, and later a voter again, still does not campaign. A role of
 /// `node_change.roles` equal to the default for the node's status clears the set role. A node of
 /// `node_change.roles` that the result lacks makes `apply()` return
@@ -83,6 +91,10 @@ use crate::quorum::HierarchicalQuorumSet;
 /// [`MembershipError::UserDefined`]: openraft::errors::MembershipError::UserDefined
 /// [`MembershipError::NodeNotFound`]: openraft::errors::MembershipError::NodeNotFound
 /// [`MembershipError::WriteVoterWithoutReceiveLogs`]: openraft::errors::MembershipError::WriteVoterWithoutReceiveLogs
+#[since(
+    version = "0.10.3",
+    change = "a change that sets no root group keeps every config of a joint membership"
+)]
 #[since(version = "0.10.0")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HierarchicalChange<NID, N>
@@ -94,7 +106,7 @@ where
     pub node_change: NodeChange<NID, N>,
 
     /// The new root group, whose tree holds every voter, with the write size of each group as its
-    /// `quorum_size`; `None` keeps the groups and their write sizes.
+    /// `quorum_size`; `None` keeps every config with its groups and write sizes.
     pub groups: Option<Group<NID>>,
 }
 
@@ -150,7 +162,7 @@ where
     }
 }
 
-/// `add_learner()` adds one node and keeps the groups and the write sizes.
+/// `add_learner()` adds one node and keeps every config with its groups and write sizes.
 impl<NID, N> RaftMembershipEdit<HierarchicalMembership<NID, N>> for HierarchicalChange<NID, N>
 where
     NID: NodeId,
@@ -165,14 +177,20 @@ where
     ) -> Result<HierarchicalMembership<NID, N>, MembershipError<NID, Self::Error>> {
         tracing::debug!("HierarchicalChange::apply: change: {}", self);
 
-        let Some(last) = membership.parts.last() else {
+        if membership.parts.is_empty() {
             return Err(EmptyMembership {}.into());
+        }
+
+        // A change that sets no root group, such as the one from `add_learner()`, keeps every
+        // config. Building one config from the last would drop the earlier trees of a joint
+        // membership and demote their voters.
+        let Some(groups) = self.groups else {
+            let target = membership.edit_nodes(self.node_change)?;
+            tracing::debug!("target membership: {}", target);
+            return Ok(target);
         };
 
-        let write = match self.groups {
-            None => last.write().clone(),
-            Some(groups) => HierarchicalQuorumSet::new(groups)?,
-        };
+        let write = HierarchicalQuorumSet::new(groups)?;
         let read = write.dual();
 
         let target = membership.replace_config((read, write), self.node_change, retain)?;

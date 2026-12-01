@@ -237,7 +237,9 @@ OpenRaft uses a weighted membership through three types:
   a membership with one config from the fields of the change, the rules of the
   last config of the current membership, and every node that the current
   membership knows. Its `retain` argument decides whether removed voters
-  remain as learners.
+  remain as learners. A change that sets neither the weights nor the write
+  weight changes only nodes and roles, and keeps every config of a joint
+  membership.
 
 [`Raft::change_membership()`] calls them in four steps:
 
@@ -245,9 +247,11 @@ OpenRaft uses a weighted membership through three types:
    With `retain = false`, it drops each old voter that becomes a learner.
 2. OpenRaft rejects the target unless [`read_write_quorums_intersect()`]
    returns `Some(true)`. By default that method calls `intersects_with()` on
-   the read quorum set and the write quorum set of the target. The target
-   holds one config, so `Joint` passes the call to its two weighted rules.
-   Their thresholds sum to `total_weight + 1`, so they prove the intersection.
+   the read quorum set and the write quorum set of the target. For a target
+   with one config, `Joint` passes the call to its two weighted rules, and for
+   a joint target it tries each pair of rules. The two rules of one config
+   have thresholds that sum to `total_weight + 1`, so they prove the
+   intersection.
 3. When [`supports_direct_transition_to()`] returns `true`, OpenRaft appends
    the target. Otherwise it appends [`joint_with()`]: the configs of the
    current membership followed by the config of the target.
@@ -258,8 +262,9 @@ OpenRaft uses a weighted membership through three types:
 [`WeightedChange`] also implements [`RaftMembershipEditOps`], the optional
 constructors for standard membership operations.
 [`Raft::add_learner()`] applies the change from [`add_learner()`] and optionally
-waits for replication to catch up. That change adds one node and keeps both
-rules, so OpenRaft appends its result directly. Custom edits can implement
+waits for replication to catch up. That change adds one node and keeps every
+config with its rules, also those of a joint membership, so OpenRaft appends
+its result directly. Custom edits can implement
 this capability without supporting every operation in `ChangeMembers`.
 
 ```rust
