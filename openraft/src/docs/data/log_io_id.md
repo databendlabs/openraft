@@ -19,25 +19,38 @@ To ensure monotonic progress tracking, Openraft uses `LogIOId`:
 
 ```rust,ignore
 pub(crate) struct LogIOId<C> {
-    /// The id of the leader that performs the log io operation
-    pub(crate) committed_vote: CommittedVote<C>,
+    /// The vote of the leader authorizing the I/O or reporting the cluster commit
+    pub(crate) committed_vote: CommittedVoteOf<C>,
 
-    /// The last log id that has been flushed to storage
-    pub(crate) log_id: Option<LogId<C>>,
+    /// The log endpoint carried by this boundary; `None` covers no log entries
+    pub(crate) log_id: Option<LogIdOf<C>>,
 }
 ```
 
-The `CommittedVote` identifies which leader (local or remote) performed the I/O operation.
+A `LogIOId` is a progress boundary: the committed vote of a leader, and optionally the last log ID covered under that vote.
+
+The `CommittedVote` identifies the leader, local or remote, that authorizes the I/O. This need not be the leader that proposed the entry at `log_id`: a new leader can replicate an entry proposed under an older vote, as the example below shows. When a `LogIOId` records a cluster commit, its vote is the vote of the leader that reports the commit.
+
+A `None` log ID means that the boundary covers no log entries, such as when a node saves a newly committed vote before any entry arrives under it. It does not mean that the local log is empty.
+
+A `LogIOId` alone does not say how far its I/O has gone. The [log I/O progress](crate::docs::data::log_io_progress) cursor that holds it, as `IOId::Log`, decides whether the boundary is accepted, submitted, or flushed. Openraft also uses `LogIOId` for two boundaries that describe no entries in the local log store:
+
+- **A snapshot awaiting installation**: when a follower receives a full snapshot from the leader, it accepts `(leader vote, snapshot last log ID)` into the log I/O progress. It submits the boundary when it sends the snapshot to the state machine worker, and flushes it when the installation finishes. Installing the snapshot counts as appending the logs up to the snapshot's last log ID.
+- **The cluster commit**: the commit bound that a leader computes from replication, or reports to a follower in an append request. Openraft keeps it outside the log I/O progress and replaces it only with a greater value. It can be beyond the logs this node has accepted.
 
 ## Why Vote Makes It Monotonic
 
-`LogIOId` is monotonically increasing because:
+`LogIOId` compares its fields in order: the full committed votes first, then the log IDs only when the votes are equal, with `None` before `Some`. The term alone does not decide the order, as the two built-in [leader ID](crate::docs::data::leader_id) types show:
 
-1. **Leader identity increases monotonically**: The `CommittedVote` (leader term) increases monotonically across the entire cluster. A new leader always has a higher term than previous leaders.
+- With [advanced leader IDs][`leader_id_adv::LeaderId`], the default, more than one leader can be elected in a term. Their committed votes compare by `(term, node_id)`, so in one term a boundary of a greater node ID is greater, whatever the log IDs.
+- With [standard leader IDs][`leader_id_std::LeaderId`], at most one leader is elected in a term, so two committed votes of one term are equal and the log IDs decide. Committed votes of one term that name different nodes would be incomparable. A correct election never produces them, as [election quorum](crate::docs::protocol::election_quorum) explains.
 
-2. **Log entries are appended in order**: Within the same leader's term, log entries are proposed or replicated sequentially, ensuring that `LogId` increases monotonically.
+A node accepts only a vote that is at least its current vote, so the votes of the boundaries it records never decrease. Under one vote, the leader proposes entries in log order and replicates them in that order, so the log IDs under one vote advance too. These facts let each progress cursor move forward, but its callers keep it nondecreasing:
 
-Therefore, `(CommittedVote, LogId)` is strictly monotonic: when comparing two `LogIOId` values, either they have different votes (and the one with the higher vote is greater), or they have the same vote (and the one with the higher `LogId` is greater).
+- **A boundary can repeat or arrive stale.** A resent append request, a snapshot that ends inside the log already accepted from the same leader, or a delayed completion notification can carry a boundary that is equal to or less than the one a cursor holds. The caller then skips the value, or passes it to an update that allows it: `accept`, `submit`, and `flush` take an equal value, and the `try_*` updates ignore a value that is not greater.
+- **A greater vote can carry a smaller log ID, or none.** A follower that accepts the committed vote of a new leader records `(vote, None)` before any entry arrives under it, and this boundary is greater than every boundary under an earlier vote. So the order of `LogIOId` values does not imply the same order of their log IDs.
+
+Tracked progress is therefore nondecreasing, not strictly increasing: a cursor can hold the same boundary across several updates.
 
 ## Example Scenario
 
@@ -73,3 +86,6 @@ In both cases, the `CommittedVote` identifies the leader performing the operatio
 - [IOId](crate::docs::data::io_id) - I/O operation identifier for both vote and log operations
 - [Log I/O Progress](crate::docs::data::log_io_progress) - Three-stage I/O progress tracking
 - [LogId Appended Multiple Times](crate::docs::protocol::replication::log_replication#logid-appended-multiple-times)
+
+[`leader_id_adv::LeaderId`]: `crate::impls::leader_id_adv::LeaderId`
+[`leader_id_std::LeaderId`]: `crate::impls::leader_id_std::LeaderId`

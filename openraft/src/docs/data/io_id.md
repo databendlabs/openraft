@@ -1,6 +1,6 @@
 # IOId: I/O Operation Identifier
 
-`IOId` uniquely identifies I/O operations that make progress in the Raft log, supporting both vote persistence and log entry appends.
+`IOId` marks a cumulative progress boundary of local vote and log I/O: a vote, and, when the vote is committed, an optional last log ID that the boundary covers.
 
 ## Why Vote and Log Are Treated Together
 
@@ -26,52 +26,57 @@ Because of this tight coupling, Openraft treats vote and log entries as a **unif
 
 ```rust,ignore
 pub(crate) enum IOId<C> {
-    /// Saving a non-committed vote
-    Vote(NonCommittedVote<C>),
+    /// A pending (uncommitted) vote with no log coverage.
+    Vote(UncommittedVoteOf<C>),
 
-    /// Saving log entries by a Leader
+    /// A committed vote with optional log coverage through the given last log ID.
     Log(LogIOId<C>),
 }
 ```
 
+`UncommittedVoteOf<C>` and `CommittedVoteOf<C>` are crate-internal aliases of `UncommittedVote<LeaderIdOf<C>>` and `CommittedVote<LeaderIdOf<C>>`. A `LogIOId` holds a `CommittedVoteOf<C>` and an `Option<LogIdOf<C>>`.
+
+The variant follows the vote, not the kind of I/O:
+
+- `IOId::new(vote)` returns `IOId::Vote` for a pending vote, such as one granted to a candidate, and `IOId::Log` without a log ID for a committed vote. Saving a committed vote therefore yields `IOId::Log`, although it writes no log entry.
+- `IOId::new_log_io(committed_vote, last_log_id)` returns `IOId::Log` that covers the log through `last_log_id`.
+
+In `IOId::Log`, a `None` log ID means that the boundary covers no log entries. It does not mean that the log is empty.
+
 ## What IOId Tracks
 
-`IOId` tracks only I/O operations that **make progress** in the Raft log:
+Each `IOId` says "the vote is `v`, and the log is covered through `last_log_id`". A value alone does not say that the I/O has reached storage: the `IOProgress` stage that holds it, accepted, submitted, or flushed, says how far the I/O has gone.
 
-- **Included**: `save_vote()`, `append()` log entries
-- **Excluded**: `purge()`, `truncate()`
+These events produce a boundary:
 
-Operations like `truncate()` just remove conflicting logs, and `purge()` removes already-committed logs. Neither makes forward progress, so they are not tracked by `IOId`.
+- **`save_vote()`**: `IOId::new(vote)`, so `IOId::Vote` for a pending vote and `IOId::Log` without a log ID for a committed vote.
+- **`append()`**: `IOId::Log` with the committed vote of the leader that sent or proposed the entries, and the last appended log ID.
+- **Matching log entries under a new committed vote**: a follower that already holds a leader's entries writes none of them. An `UpdateIOProgress` command records `IOId::Log` with the leader's vote and the last matching log ID, once the preceding I/O has flushed. A new leader likewise records its existing log under its own vote before appending a blank entry.
+- **Snapshot installation**: `IOId::Log` with the installing leader's vote and the snapshot's last log ID. It is flushed after the state machine installs the snapshot.
+- **Startup**: `log_progress` starts from `IOId::new()` of the recovered vote, without a log ID.
+
+`purge()` and `truncate_after()` are not part of this sequence. `truncate_after()` removes conflicting logs, and `purge()` removes logs that a snapshot already covers. Neither advances the boundary.
 
 ## IOId vs LogIOId: When to Use Each
 
-The key difference between `IOId` and `LogIOId`:
-- **IOId** can represent **non-committed vote** I/O (saving term without log entries) OR log I/O
-- **LogIOId** only represents **log I/O** with a committed vote (a leader appending entries)
-
-Both can track vote information, but:
-- `IOId::Vote(NonCommittedVote)` - saving term when voting for a candidate (no log entries)
-- `IOId::Log(LogIOId)` - saving log entries, where `LogIOId` contains a `CommittedVote`
-- `LogIOId` always contains a `CommittedVote` (never a non-committed vote)
+`IOId::Log` wraps a `LogIOId`, and a `LogIOId` always holds a committed vote. Only `IOId` can hold a pending vote, in `IOId::Vote`.
 
 ### Use IOId When:
 
-Need to track **both non-committed vote I/O and log I/O operations**:
+Every boundary of local vote and log I/O may hold a pending vote:
 
-- **Log storage progress** (`log_progress`): Uses `IOProgress<IOId<C>>` because storage I/O includes:
-  - Non-committed vote I/O: When a node votes for a candidate, it saves the term (`IOId::Vote`)
-  - Log I/O: When a node appends log entries from a leader (`IOId::Log`)
-
-**Example**: `IOState.log_progress` uses `IOProgress<IOId<C>>` to track both vote-only I/O (when voting) and log I/O (when appending entries).
+- **Log storage progress** (`IOState.log_progress`): `IOProgress<IOId<C>>` places the `save_vote()` of a pending vote, as `IOId::Vote`, in one sequence with the committed-vote boundaries listed above, as `IOId::Log`.
+- **I/O broadcasts**: the core publishes the accepted and submitted boundaries, and the completed boundary or a storage error, on watch channels. A replication stream reads the accepted boundary to stop when the leader changes, and the submitted boundary to find the entries it may send.
+- **Response and command conditions**: `Condition::IOFlushed { io_id }` holds a reply or a command until the flushed boundary reaches `io_id`.
 
 ### Use LogIOId When:
 
-Need to track **only log I/O** (which always has a committed vote):
+The context guarantees a committed vote:
 
-- When tracking replication progress where only log entries matter
-- When the context guarantees you're dealing with a committed leader's log operations
+- **Cluster commit** (`IOState.cluster_committed`): the committed vote of the leader that reported the commit, with the committed log ID.
+- **Snapshot installation**: `sm::Command::InstallFullSnapshot` carries the installing leader's vote and the snapshot's last log ID. Its response returns them, and the core then flushes the matching `IOId::Log` in `log_progress`.
 
-**Example**: In replication tracking, use `LogIOId` directly since you're only tracking log entry replication, not vote persistence.
+**Example**: `IOState.cluster_committed` uses `MonotonicIncrease<LogIOId<C>>`, because only an established leader reports a commit.
 
 ### Use Plain LogId When:
 
@@ -99,16 +104,23 @@ match io_id {
 
 ## Comparison and Ordering
 
-`IOId` implements `PartialOrd` by comparing votes first:
+`IOId` implements `PartialOrd`, not `Ord`. It compares the votes first, and compares log IDs only when the votes are equal:
 
-1. **Different votes**: The one with the higher vote is greater
-2. **Same vote**: Compare the `last_log_id`
-   - `IOId::Vote` has no log id (treated as `None`)
-   - `IOId::Log` has an optional log id
+1. **Ordered votes**: the greater vote decides, and the log IDs are not compared. A vote is greater when its leader ID is greater. When the leader IDs are equal or incomparable, a committed vote is greater than a pending one. So `IOId::Log` is greater than an `IOId::Vote` with the same leader ID, whatever its log ID.
+2. **Equal votes**: the log IDs decide. `IOId::Vote` has no log ID, and in `IOId::Log`, `None` is less than any log ID.
+3. **Incomparable votes**: `partial_cmp()` returns `None` without comparing the log IDs.
 
-This ensures monotonic ordering across both vote and log I/O operations:
-- A vote I/O at term 5 is greater than any log I/O at term 4
-- Among log I/Os at the same term, they're ordered by log id
+Which votes are ordered depends on the leader ID type, as [Leader ID](crate::docs::data::leader_id) describes:
+
+- [`leader_id_adv::LeaderId`], the default, orders leader IDs by `(term, node_id)`. One term can have several leaders, and the node ID orders them before any log ID is compared: a boundary under leader `T5-N2` through log index 3 is greater than one under leader `T5-N1` through log index 10.
+- [`leader_id_std::LeaderId`] leaves the leader IDs of one term and different nodes incomparable. Pending votes for nodes 1 and 2 in term 5 make incomparable `IOId::Vote` boundaries. A committed vote is still greater than a pending vote with an incomparable leader ID: `IOId::Log` under leader `T5-N2` is greater than `IOId::Vote` for `T5-N1`.
+
+With either type, a higher term decides: a vote I/O at term 5 is greater than any log I/O at term 4.
+
+Incomparable boundaries do not meet in one progress tracker. A node replaces its vote only with a vote that is greater than or equal to it, so the boundaries it records are ordered. Each `IOProgress` cursor expects nondecreasing, comparable values: in debug builds, `accept()`, `submit()`, and `flush()` panic on a smaller or incomparable one.
+
+[`leader_id_adv::LeaderId`]: `crate::impls::leader_id_adv::LeaderId`
+[`leader_id_std::LeaderId`]: `crate::impls::leader_id_std::LeaderId`
 
 ## Example Usage
 
