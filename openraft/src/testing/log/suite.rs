@@ -17,11 +17,13 @@ use crate::RaftSnapshotBuilder;
 use crate::RaftTypeConfig;
 use crate::StorageError;
 use crate::entry::RaftEntry;
+use crate::errors::LeaderChanged;
 use crate::membership::StoredMembership;
 use crate::raft_state::LogStateReader;
 use crate::raft_state::RaftState;
 use crate::raft_state::io_state::io_id::IOId;
 use crate::storage::IOFlushed;
+use crate::storage::LeaderBoundedStreamError;
 use crate::storage::LogState;
 use crate::storage::RaftLogReaderExt;
 use crate::storage::RaftLogStorage;
@@ -29,17 +31,11 @@ use crate::storage::RaftStateMachine;
 use crate::storage::StorageHelper;
 use crate::testing::log::StoreBuilder;
 use crate::type_config::TypeConfigExt;
-use crate::type_config::alias::LeaderIdOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::StoredMembershipOf;
-use crate::type_config::alias::TermOf;
 use crate::type_config::alias::VoteOf;
-use crate::type_config::async_runtime::watch::WatchReceiver;
-use crate::vote::RaftLeaderId;
 use crate::vote::RaftLeaderIdExt;
-use crate::vote::RaftTerm;
 use crate::vote::RaftVote;
-use crate::vote::non_committed::UncommittedVote;
 use crate::vote::raft_vote::RaftVoteExt;
 
 const NODE_ID: u64 = 0;
@@ -1208,12 +1204,13 @@ where
             let wrong_vote = VoteOf::<C>::from_term_node_id(1u64.into(), 99u64.into());
             let wrong_leader = wrong_vote.leader_id().clone();
             let mut reader = store.get_log_reader().await;
-            let stream = reader.leader_bounded_stream(wrong_leader, 3..7).await;
+            let stream = reader.leader_bounded_stream(wrong_leader.clone(), 3..7).await;
             let entries: Vec<_> = stream.collect().await;
 
-            // Should return a single error
-            assert_eq!(entries.len(), 1);
-            assert!(entries[0].is_err(), "expected Err, got {:?}", entries[0]);
+            let [Err(LeaderBoundedStreamError::LeaderChanged(actual))] = entries.as_slice() else {
+                panic!("expected one LeaderChanged error, got: {entries:?}");
+            };
+            assert_eq!(&LeaderChanged::new(wrong_leader, Some(vote.clone())), actual);
         }
 
         tracing::info!("--- test vote mismatch: wrong term");
@@ -1221,12 +1218,13 @@ where
             let wrong_vote = VoteOf::<C>::from_term_node_id(2u64.into(), NODE_ID.into());
             let wrong_leader = wrong_vote.leader_id().clone();
             let mut reader = store.get_log_reader().await;
-            let stream = reader.leader_bounded_stream(wrong_leader, 3..7).await;
+            let stream = reader.leader_bounded_stream(wrong_leader.clone(), 3..7).await;
             let entries: Vec<_> = stream.collect().await;
 
-            // Should return a single error
-            assert_eq!(entries.len(), 1);
-            assert!(entries[0].is_err(), "expected Err, got {:?}", entries[0]);
+            let [Err(LeaderBoundedStreamError::LeaderChanged(actual))] = entries.as_slice() else {
+                panic!("expected one LeaderChanged error, got: {entries:?}");
+            };
+            assert_eq!(&LeaderChanged::new(wrong_leader, Some(vote.clone())), actual);
         }
 
         Ok(())
@@ -1950,38 +1948,27 @@ where
 }
 
 /// A wrapper for calling nonblocking `RaftLogStorage::append()`
+///
+/// It waits until the storage reports the flush through the callback, and returns the reported
+/// result. It panics if the storage drops the callback without reporting, because
+/// [`RaftLogStorage::append`] requires every append to be reported.
 async fn append<C, LS, I>(store: &mut LS, entries: I) -> Result<(), io::Error>
 where
     C: RaftTypeConfig,
-    C::NodeId: From<u64>,
     LS: RaftLogStorage<C>,
     I: IntoIterator<Item = C::Entry> + OptionalSend,
     I::IntoIter: OptionalSend,
 {
-    let entries = entries.into_iter().collect::<Vec<_>>();
+    let (tx, rx) = C::oneshot();
 
-    let last_log_id = entries.last().unwrap().log_id();
+    store.append(entries, IOFlushed::signal(tx)).await?;
 
-    // Dummy log io id for blocking append
-    let leader_id = LeaderIdOf::<C>::new(TermOf::<C>::default().next(), 0u64.into());
-    let io_id = IOId::<C>::new_log_io(
-        VoteOf::<C>::from_leader_id(leader_id, true).to_committed(),
-        Some(last_log_id),
-    );
-
-    // Create Watch channel for IO completion
-    let dummy_io_id = IOId::Vote(UncommittedVote::new_with_default_term(NODE_ID.into()));
-    let (tx, mut rx) = C::watch_channel(Ok(dummy_io_id));
-    let cb = IOFlushed::new(io_id, tx);
-
-    store.append(entries, cb).await?;
-
-    // Wait for the Watch channel to update
-    rx.changed().await.ok();
-    let result = rx.borrow_watched().clone();
-
-    // Convert Result<IOId, StorageError> to io::Result
-    result.map(|_| ()).map_err(|e| io::Error::other(e.to_string()))
+    match rx.await {
+        Ok(flushed) => flushed,
+        Err(_closed) => {
+            panic!("RaftLogStorage::append() dropped the IOFlushed callback without calling io_completed()")
+        }
+    }
 }
 
 fn log_id<C>(term: u64, node_id: u64, index: u64) -> LogIdOf<C>
@@ -1993,4 +1980,135 @@ where
     let t = C::Term::from(term);
     let nid = C::NodeId::from(node_id);
     LogIdOf::<C>::new(C::LeaderId::new_committed(t, nid), index)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Debug;
+    use std::io;
+    use std::ops::RangeBounds;
+    use std::pin::pin;
+
+    use futures_util::FutureExt;
+
+    use super::append;
+    use crate::OptionalSend;
+    use crate::RaftLogReader;
+    use crate::async_runtime::OneshotSender;
+    use crate::engine::testing::UTConfig;
+    use crate::engine::testing::log_id;
+    use crate::entry::RaftEntry;
+    use crate::storage::IOFlushed;
+    use crate::storage::LogState;
+    use crate::storage::RaftLogStorage;
+    use crate::type_config::TypeConfigExt;
+    use crate::type_config::alias::EntryOf;
+    use crate::type_config::alias::LogIdOf;
+    use crate::type_config::alias::OneshotSenderOf;
+    use crate::type_config::alias::VoteOf;
+
+    type C = UTConfig;
+
+    /// A log whose `append()` hands the flush callback to the test, which then decides how the
+    /// flush is reported.
+    struct HandOverLog {
+        callback: Option<OneshotSenderOf<C, IOFlushed<C>>>,
+    }
+
+    impl RaftLogReader<C> for HandOverLog {
+        async fn try_get_log_entries<R>(&mut self, _range: R) -> Result<Vec<EntryOf<C>>, io::Error>
+        where R: RangeBounds<u64> + Clone + Debug + OptionalSend {
+            unreachable!()
+        }
+
+        async fn read_vote(&mut self) -> Result<Option<VoteOf<C>>, io::Error> {
+            unreachable!()
+        }
+    }
+
+    impl RaftLogStorage<C> for HandOverLog {
+        type LogReader = Self;
+
+        async fn get_log_state(&mut self) -> Result<LogState<C>, io::Error> {
+            unreachable!()
+        }
+
+        async fn get_log_reader(&mut self) -> Self::LogReader {
+            unreachable!()
+        }
+
+        async fn save_vote(&mut self, _vote: &VoteOf<C>) -> Result<(), io::Error> {
+            unreachable!()
+        }
+
+        async fn append<I>(&mut self, _entries: I, callback: IOFlushed<C>) -> Result<(), io::Error>
+        where
+            I: IntoIterator<Item = EntryOf<C>> + OptionalSend,
+            I::IntoIter: OptionalSend,
+        {
+            self.callback.take().unwrap().send(callback).ok();
+            Ok(())
+        }
+
+        async fn truncate_after(&mut self, _last_log_id: Option<LogIdOf<C>>) -> Result<(), io::Error> {
+            unreachable!()
+        }
+
+        async fn purge(&mut self, _log_id: LogIdOf<C>) -> Result<(), io::Error> {
+            unreachable!()
+        }
+    }
+
+    /// The flush is reported after `append()` returned, and the callback is gone when the helper
+    /// reads the result.
+    #[test]
+    fn test_append_waits_for_the_reported_flush() {
+        UTConfig::<()>::run(async {
+            let (tx, rx) = C::oneshot();
+            let mut store = HandOverLog { callback: Some(tx) };
+            let mut appending = pin!(append(&mut store, [EntryOf::<C>::new_blank(log_id(1, 1, 1))]));
+
+            tracing::info!("the helper must wait while the store has not reported the flush");
+            let callback = {
+                assert!(appending.as_mut().now_or_never().is_none());
+                rx.await.unwrap()
+            };
+
+            tracing::info!("the store reports the flush, which also drops the callback");
+            {
+                callback.io_completed(Ok(()));
+                appending.await.unwrap();
+            }
+        });
+    }
+
+    #[test]
+    fn test_append_returns_the_reported_flush_error() {
+        UTConfig::<()>::run(async {
+            let (tx, rx) = C::oneshot();
+            let mut store = HandOverLog { callback: Some(tx) };
+            let mut appending = pin!(append(&mut store, [EntryOf::<C>::new_blank(log_id(1, 1, 1))]));
+
+            assert!(appending.as_mut().now_or_never().is_none());
+            rx.await.unwrap().io_completed(Err(io::Error::other("flush failed")));
+
+            let err = appending.await.unwrap_err();
+            assert_eq!("flush failed", err.to_string());
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "dropped the IOFlushed callback without calling io_completed()")]
+    fn test_append_panics_when_the_flush_is_not_reported() {
+        UTConfig::<()>::run(async {
+            let (tx, rx) = C::oneshot();
+            let mut store = HandOverLog { callback: Some(tx) };
+            let mut appending = pin!(append(&mut store, [EntryOf::<C>::new_blank(log_id(1, 1, 1))]));
+
+            assert!(appending.as_mut().now_or_never().is_none());
+            drop(rx.await.unwrap());
+
+            appending.await.ok();
+        });
+    }
 }
