@@ -41,6 +41,7 @@ use crate::watch::WatchSender;
 
 const MPSC_PEEK_CAPACITY: usize = 2;
 
+mod batching_receiver;
 mod buffered_receiver;
 
 async fn ready_if<T>(enabled: bool, value: T) -> T {
@@ -118,6 +119,13 @@ impl<Rt: AsyncRuntime> Suite<Rt> {
             Self::test_buffered_receiver_keeps_a_pending_receive().await;
             #[cfg(feature = "single-threaded")]
             Self::test_buffered_receiver_non_send().await;
+            Self::test_batching_receiver_merges_queued_messages_in_order().await;
+            Self::test_batching_receiver_wait_non_empty().await;
+            Self::test_batching_receiver_merges_a_late_message().await;
+            Self::test_batching_receiver_returns_at_the_deadline().await;
+            Self::test_batching_receiver_declined_merge_ends_the_batch().await;
+            Self::test_batching_receiver_returns_the_batch_when_the_input_ends().await;
+            Self::test_batching_receiver_unrepresentable_linger().await;
             Self::test_mpsc_try_peek_preserves_order().await;
             Self::test_mpsc_try_peek_empty().await;
             Self::test_mpsc_try_peek_closed().await;

@@ -25,6 +25,7 @@ use crate::async_runtime::Select2;
 use crate::async_runtime::Select3;
 use crate::async_runtime::Select4;
 use crate::async_runtime::TryRecvError;
+use crate::async_runtime::mpsc::BatchingReceiver;
 use crate::async_runtime::watch::WatchReceiver;
 use crate::async_runtime::watch::WatchSender;
 use crate::batch::Batch;
@@ -43,7 +44,6 @@ use crate::core::balancer::Balancer;
 use crate::core::core_state::CoreState;
 use crate::core::heartbeat::event::HeartbeatEvent;
 use crate::core::heartbeat::handle::HeartbeatWorkersHandle;
-use crate::core::merged_raft_msg_receiver::BatchRaftMsgReceiver;
 use crate::core::notification::Notification;
 use crate::core::notification_channel::NotificationChannel;
 use crate::core::raft_msg::AppendEntriesTx;
@@ -129,6 +129,7 @@ use crate::storage::IOFlushed;
 use crate::storage::RaftLogStorage;
 use crate::storage::RaftStateMachine;
 use crate::type_config::TypeConfigExt;
+use crate::type_config::alias::AsyncRuntimeOf;
 use crate::type_config::alias::BatchOf;
 use crate::type_config::alias::ChangeMembershipErrorOf;
 use crate::type_config::alias::CommittedLeaderIdOf;
@@ -268,7 +269,8 @@ where
 
     #[allow(dead_code)]
     pub(crate) tx_api: MpscSenderOf<C, RaftMsg<C>>,
-    pub(crate) rx_api: BatchRaftMsgReceiver<C>,
+    /// Client writes and protocol requests; consecutive client writes merge into one batch.
+    pub(crate) rx_api: BatchingReceiver<AsyncRuntimeOf<C>, RaftMsg<C>>,
 
     /// A self-held keepalive sender for the dedicated install-snapshot channel.
     ///
@@ -1515,7 +1517,7 @@ where
                 self.rx_control.changed(),
                 self.notifications.recv(),
                 self.rx_install_snapshot.recv(),
-                self.rx_api.ensure_buffered(),
+                self.rx_api.wait_non_empty(),
             )
             .await;
             busy_since = self.runtime_stats.begin_core_busy();
@@ -1550,8 +1552,11 @@ where
                     };
                 }
 
-                Select4::Fourth(msg_res) => {
-                    msg_res?;
+                Select4::Fourth(non_empty) => {
+                    if !non_empty {
+                        tracing::info!("all rx_api senders are dropped");
+                        return Err(Fatal::Stopped);
+                    }
                 }
             };
 
@@ -1608,9 +1613,13 @@ where
                 }
             }
 
-            let res = self.rx_api.try_recv().await?;
-            let Some(msg) = res else {
-                break;
+            let msg = match self.rx_api.try_recv().await {
+                Ok(msg) => msg,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    tracing::info!("all rx_api senders are dropped");
+                    return Err(Fatal::Stopped);
+                }
             };
 
             self.handle_api_msg(msg);

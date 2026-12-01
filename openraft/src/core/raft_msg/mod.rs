@@ -5,6 +5,7 @@ use display_more::DisplaySliceExt;
 
 use crate::RaftState;
 use crate::RaftTypeConfig;
+use crate::async_runtime::mpsc::Coalesce;
 use crate::base::BoxOnce;
 use crate::core::raft_msg::external_command::ExternalCommand;
 use crate::core::raft_msg::membership_payloads::MembershipPayloads;
@@ -258,6 +259,56 @@ where C: RaftTypeConfig
         }
     }
 }
+
+/// Merges consecutive client writes into one batch.
+///
+/// A `ClientWrite` merges the `ClientWrite` after it if [`WriteOption::merge()`] merges their
+/// write options. The batch then takes the merged option, and appends the payloads and the
+/// responders of the next write. No other pair of messages merges.
+impl<C> Coalesce for RaftMsg<C>
+where C: RaftTypeConfig
+{
+    fn coalesce(&mut self, next: Self) -> Result<(), Self> {
+        let RaftMsg::ClientWrite {
+            payloads,
+            responders,
+            write_option,
+            ..
+        } = self
+        else {
+            return Err(next);
+        };
+
+        let RaftMsg::ClientWrite {
+            write_option: next_option,
+            ..
+        } = &next
+        else {
+            return Err(next);
+        };
+
+        let Some(merged_option) = write_option.merge(next_option) else {
+            return Err(next);
+        };
+
+        let RaftMsg::ClientWrite {
+            payloads: next_payloads,
+            responders: next_responders,
+            ..
+        } = next
+        else {
+            unreachable!("`next` is a ClientWrite");
+        };
+
+        *write_option = merged_option;
+        payloads.extend(next_payloads);
+        responders.extend(next_responders);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod coalesce_test;
 
 #[cfg(test)]
 mod tests {
