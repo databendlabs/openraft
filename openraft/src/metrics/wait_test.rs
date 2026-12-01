@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::poll;
 use maplit::btreeset;
 
 use crate::Membership;
@@ -295,39 +296,50 @@ fn test_wait_vote_ignores_custom_vote_fields() {
     });
 }
 
+/// `leader_with_quorum_acked()` accepts any quorum acknowledgement with `at_least = None`, and with
+/// `Some(at_least)` only one at or after `at_least`. Each report is sent while its wait is pending,
+/// and the next is sent only after the wait returned, so each wait can only return the report that
+/// was sent for it.
 #[test]
 fn test_wait_leader_with_quorum_acked() {
     UTConfig::<()>::run(async {
-        let (init, w, tx) = init_wait_test::<UTConfig>();
+        let (init, mut w, tx) = init_wait_test::<UTConfig>();
+        w.timeout = None;
         let first_acked = UTConfig::<()>::now();
         let second_acked = first_acked + Duration::from_millis(10);
+        let mut update = init.clone();
 
-        let h = UTConfig::<()>::spawn(async move {
-            UTConfig::<()>::sleep(Duration::from_millis(10)).await;
-            let mut update = init.clone();
+        tracing::info!("any quorum ack: a learner without a quorum ack keeps the wait pending");
+        {
+            let mut pending = Box::pin(w.leader_with_quorum_acked(None, "any quorum ack"));
+            assert!(poll!(&mut pending).is_pending());
+
             update.state = ServerState::Leader;
             update.last_quorum_acked = Some(SerdeInstant::new(first_acked));
             tx.send(update.clone())?;
 
-            UTConfig::<()>::sleep(Duration::from_millis(10)).await;
+            let got = pending.await?;
+            assert_eq!(
+                (ServerState::Leader, Some(SerdeInstant::new(first_acked))),
+                (got.state, got.last_quorum_acked)
+            );
+        }
+
+        tracing::info!("at least second_acked: the older first_acked keeps the wait pending, second_acked ends it");
+        {
+            let mut pending = Box::pin(w.leader_with_quorum_acked(Some(second_acked), "newer quorum ack"));
+            assert!(poll!(&mut pending).is_pending());
+
             update.last_quorum_acked = Some(SerdeInstant::new(second_acked));
-            tx.send(update)?;
-            Ok::<(), anyhow::Error>(())
-        });
+            tx.send(update.clone())?;
 
-        let got = w.leader_with_quorum_acked(None, "any quorum ack").await?;
-        assert_eq!(
-            (ServerState::Leader, Some(SerdeInstant::new(first_acked))),
-            (got.state, got.last_quorum_acked)
-        );
+            let got = pending.await?;
+            assert_eq!(
+                (ServerState::Leader, Some(SerdeInstant::new(second_acked))),
+                (got.state, got.last_quorum_acked)
+            );
+        }
 
-        let got = w.leader_with_quorum_acked(Some(second_acked), "newer quorum ack").await?;
-        assert_eq!(
-            (ServerState::Leader, Some(SerdeInstant::new(second_acked))),
-            (got.state, got.last_quorum_acked)
-        );
-
-        h.await??;
         Ok::<(), anyhow::Error>(())
     })
     .unwrap();

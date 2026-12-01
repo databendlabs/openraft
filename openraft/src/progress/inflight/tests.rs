@@ -98,24 +98,6 @@ fn test_inflight_ack() -> anyhow::Result<()> {
         assert!(f.ack(Some(log_id(6)), InflightId::new(1)));
         assert_eq!(Inflight::<UTConfig>::None, f);
         assert!(!f.ack(Some(log_id(9)), InflightId::new(1)), "later acks are stale");
-
-        {
-            let res = std::panic::catch_unwind(|| {
-                let mut f = Inflight::<UTConfig>::probe(Some(log_id(5)), Some(log_id(10)), InflightId::new(1));
-                f.ack(Some(log_id(4)), InflightId::new(1));
-            });
-            tracing::info!("res: {:?}", res);
-            assert!(res.is_err(), "non-matching ack < prev_log_id");
-        }
-
-        {
-            let res = std::panic::catch_unwind(|| {
-                let mut f = Inflight::<UTConfig>::probe(Some(log_id(5)), Some(log_id(10)), InflightId::new(1));
-                f.ack(Some(log_id(11)), InflightId::new(1));
-            });
-            tracing::info!("res: {:?}", res);
-            assert!(res.is_err(), "non-matching ack > prev_log_id");
-        }
     }
 
     // The leader's local update acknowledges its entire range immediately.
@@ -140,6 +122,36 @@ fn test_inflight_ack() -> anyhow::Result<()> {
             assert_eq!(Inflight::<UTConfig>::None, f, "valid ack");
         }
     }
+
+    Ok(())
+}
+
+/// `ack` checks a probe's bounds only with `debug_assert!`, so this panic exists only in a
+/// build with debug assertions.
+#[cfg(debug_assertions)]
+#[test]
+fn test_inflight_ack_below_prev_log_id_panics() -> anyhow::Result<()> {
+    let res = std::panic::catch_unwind(|| {
+        let mut f = Inflight::<UTConfig>::probe(Some(log_id(5)), Some(log_id(10)), InflightId::new(1));
+        f.ack(Some(log_id(4)), InflightId::new(1));
+    });
+    tracing::info!("res: {:?}", res);
+    assert!(res.is_err(), "non-matching ack < prev_log_id");
+
+    Ok(())
+}
+
+/// `ack` checks a probe's bounds only with `debug_assert!`, so this panic exists only in a
+/// build with debug assertions.
+#[cfg(debug_assertions)]
+#[test]
+fn test_inflight_ack_above_last_log_id_panics() -> anyhow::Result<()> {
+    let res = std::panic::catch_unwind(|| {
+        let mut f = Inflight::<UTConfig>::probe(Some(log_id(5)), Some(log_id(10)), InflightId::new(1));
+        f.ack(Some(log_id(11)), InflightId::new(1));
+    });
+    tracing::info!("res: {:?}", res);
+    assert!(res.is_err(), "non-matching ack > last_log_id");
 
     Ok(())
 }
