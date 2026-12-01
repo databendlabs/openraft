@@ -26,7 +26,7 @@ fn learner_catches_up_from_a_snapshot() -> anyhow::Result<()> {
         let leader = Raft::new(
             1,
             config.clone(),
-            Network {},
+            Network { id: 1 },
             LogStore::default(),
             Arc::new(StateMachineStore::default()),
         )
@@ -66,7 +66,14 @@ fn learner_catches_up_from_a_snapshot() -> anyhow::Result<()> {
                 rpc_addr: incoming.local_addr()?.to_string(),
             };
             let state_machine2 = Arc::new(StateMachineStore::default());
-            let raft2 = Raft::new(2, config, Network {}, LogStore::default(), state_machine2.clone()).await?;
+            let raft2 = Raft::new(
+                2,
+                config,
+                Network { id: 2 },
+                LogStore::default(),
+                state_machine2.clone(),
+            )
+            .await?;
 
             // Limit a message to 1 KiB, as `start_raft_app` does.
             let service = RaftServiceServer::new(RaftServiceImpl::new(raft2.clone())).max_decoding_message_size(1024);
