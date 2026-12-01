@@ -19,6 +19,10 @@ use crate::node::NodeId;
 ///
 /// Deserialization checks the decoded membership as [`Membership::new()`] does: it fails when a
 /// voter has no node, and accepts every membership that `new()` accepts.
+#[since(
+    version = "0.10.3",
+    change = "`is_quorum()` accepts no candidate set when there is no config"
+)]
 #[since(version = "0.10.2", change = "deserialization rejects a voter without a node")]
 #[since(
     version = "0.10.0",
