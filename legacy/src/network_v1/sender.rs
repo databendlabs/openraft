@@ -1,5 +1,6 @@
 //! Client-side chunk-based snapshot sending.
 
+use std::cmp::Ordering;
 use std::future::Future;
 use std::io::SeekFrom;
 use std::time::Duration;
@@ -21,6 +22,7 @@ use openraft::raft::SnapshotResponse;
 use openraft::type_config::TypeConfigExt;
 use openraft::type_config::alias::SnapshotOf;
 use openraft::type_config::alias::VoteOf;
+use openraft::vote::RaftVote;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncSeekExt;
 
@@ -53,6 +55,11 @@ where
     ///
     /// `cancel` is a future that is polled by this function to check if the caller decides to
     /// cancel. It returns `Ready` if the caller decides to cancel this snapshot transmission.
+    ///
+    /// A response whose vote is greater than `vote` ends the transfer and is returned, so that the
+    /// caller reports the higher vote. Any other response acknowledges only the chunk it answers,
+    /// even with the lower vote of a receiver that has not yet seen this leader: only the response
+    /// to the final chunk completes the transfer.
     ///
     /// An [`Unreachable`](openraft::errors::Unreachable) error from `install_snapshot()` ends the
     /// transfer and is returned as [`StreamingError::Unreachable`], so that the caller waits for
@@ -168,9 +175,13 @@ where
                 }
             };
 
-            if resp.vote != vote {
-                // Unfinished, return a response with a higher vote.
-                // The caller checks the vote and return a HigherVote error.
+            // A greater vote rejects this leader: end the transfer, and the caller reports the
+            // higher vote.
+            //
+            // Any other vote acknowledges only this chunk. The receiver checks the vote only when
+            // it installs the snapshot on the final chunk, so a receiver that has not yet seen this
+            // leader answers the earlier chunks with its own lower vote.
+            if RaftVote::partial_cmp(&resp.vote, &vote) == Some(Ordering::Greater) {
                 return Ok(SnapshotResponse::new(resp.vote));
             }
 
