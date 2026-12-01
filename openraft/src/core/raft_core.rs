@@ -1208,11 +1208,16 @@ where
         Some(vote.to_leader_id().node_id().clone())
     }
 
-    /// Retrieves the most recent timestamp that is acknowledged by a quorum.
+    /// Return the send time of the greatest RPC stamp that a write quorum has accepted.
     ///
-    /// This function returns the latest known time at which the leader received acknowledgment
-    /// from a quorum of followers, indicating its leadership is current and recognized.
-    /// If the node is not a leader or no acknowledgment has been received, `None` is returned.
+    /// It is the time at which this leader sent the RPC, not the time at which a reply arrived,
+    /// so a delayed reply yields the earlier send time. This leader counts toward the quorum when
+    /// it is a voter: its own entry starts at the time its leader state was built, and rises to
+    /// the stamp of each RPC that a node acknowledges. A leader that alone forms a write quorum
+    /// therefore has a time without any reply from a follower. See [`Leader::clock_progress`].
+    ///
+    /// Returns `None` if this node has no leader state, or if no write quorum has accepted a
+    /// stamp yet.
     fn last_quorum_acked_time(&self) -> Option<InstantOf<C>> {
         let leading = self.engine.leader.as_ref();
         leading.and_then(|l| l.last_quorum_acked_time())
