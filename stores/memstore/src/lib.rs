@@ -131,6 +131,7 @@ pub struct MemStoreStateMachine {
     pub client_status: HashMap<String, String>,
 }
 
+#[openraft::macros::since]
 #[derive(Debug, Clone)]
 #[derive(PartialEq, Eq)]
 #[derive(PartialOrd, Ord)]
@@ -140,6 +141,13 @@ pub enum BlockOperation {
     DelayBuildingSnapshot,
     BuildSnapshot,
     PurgeLog,
+
+    /// Block a built snapshot before it is published as the current snapshot.
+    ///
+    /// The builder has serialized the state machine and holds no lock while it waits, so applying
+    /// entries and installing a snapshot go on.
+    #[openraft::macros::since(version = "0.10.3")]
+    PublishSnapshot,
 }
 
 /// Block operations for testing purposes.
@@ -448,9 +456,25 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<MemStateMachine> {
             data: data.clone(),
         };
 
+        self.block.wait(BlockOperation::PublishSnapshot).await;
+
         {
             let mut current_snapshot = self.current_snapshot.write().await;
-            *current_snapshot = Some(snapshot);
+
+            // An installation may have selected a newer snapshot after the state machine lock was
+            // released. Compare under the lock that installation takes to select its snapshot, so
+            // that no installation lands between the comparison and the selection.
+            let newer_selected =
+                current_snapshot.as_ref().is_some_and(|current| current.meta.last_log_id > meta.last_log_id);
+
+            if newer_selected {
+                tracing::info!(
+                    "a newer snapshot is selected, keep it instead of the built one: {}",
+                    meta
+                );
+            } else {
+                *current_snapshot = Some(snapshot);
+            }
         }
 
         tracing::info!(snapshot_size, "log compaction complete");
