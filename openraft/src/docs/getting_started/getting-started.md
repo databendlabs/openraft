@@ -186,6 +186,10 @@ There is a good example,
 that demonstrates what should be done when a method is called. The storage methods are listed as the below.
 Follow the links to method documentations to see the details.
 
+The "Return value" column shows the value a method returns on success. Each method wraps it in
+`Result<_, io::Error>`, except [`get_log_reader()`], [`try_create_snapshot_builder()`], and
+[`get_snapshot_builder()`], which return it directly.
+
 | Kind       | [`RaftLogStorage`] method | Return value                 | Description                           |
 |------------|---------------------------|------------------------------|---------------------------------------|
 | Read log:  | [`get_log_reader()`]      | impl [`RaftLogReader`]       | get a read-only log reader            |
@@ -196,14 +200,15 @@ Follow the links to method documentations to see the details.
 | Write log: | [`purge()`]               | ()                           | purge logs `(-oo, index]`             |
 | Vote:      | [`save_vote()`]           | ()                           | save vote                             |
 
-| Kind       | [`RaftStateMachine`] method    | Return value                 | Description                           |
-|------------|--------------------------------|------------------------------|---------------------------------------|
-| SM:        | [`applied_state()`]            | [`LogId`], [`Membership`]    | get last applied log id, membership   |
-| SM:        | [`apply()`]                    | ()                           | apply logs, send their responses      |
-| Snapshot:  | [`install_snapshot()`]         | ()                           | install snapshot                      |
-| Snapshot:  | [`get_current_snapshot()`]     | [`Snapshot`]                 | get current snapshot                  |
-| Snapshot:  | [`get_snapshot_builder()`]     | impl [`RaftSnapshotBuilder`] | get a snapshot builder                |
-|            |                                | ↳ [`build_snapshot()`]       | build a snapshot from state machine   |
+| Kind       | [`RaftStateMachine`] method       | Return value                               | Description                                          |
+|------------|-----------------------------------|--------------------------------------------|------------------------------------------------------|
+| SM:        | [`applied_state()`]               | `Option<`[`LogId`]`>`, [`StoredMembership`] | get last applied log id, `None` if nothing applied, and last applied membership |
+| SM:        | [`apply()`]                       | ()                                         | apply logs, send their responses                     |
+| Snapshot:  | [`install_snapshot()`]            | ()                                         | install snapshot                                     |
+| Snapshot:  | [`get_current_snapshot()`]        | `Option<`[`Snapshot`]`>`                   | get current snapshot, `None` if there is none        |
+| Snapshot:  | [`try_create_snapshot_builder()`] | `Option<`impl [`RaftSnapshotBuilder`]`>`   | get a snapshot builder, or `None` to decline         |
+|            |                                   | ↳ [`build_snapshot()`]                     | build a snapshot from state machine                  |
+| Snapshot:  | [`get_snapshot_builder()`]        | impl [`RaftSnapshotBuilder`]               | required factory that the default [`try_create_snapshot_builder()`] calls |
 
 Most of the APIs are quite straightforward, except three indirect APIs:
 
@@ -256,8 +261,15 @@ Most of the APIs are quite straightforward, except three indirect APIs:
     which `Mem KV Store` uses, sends each response this way and returns `Ok(())`.
 
 -   Build a snapshot from the local state machine needs to be done in two steps:
-    - [`RaftStateMachine::get_snapshot_builder() -> Self::SnapshotBuilder`][`get_snapshot_builder()`],
+    - [`RaftStateMachine::try_create_snapshot_builder(force) -> Option<Self::SnapshotBuilder>`][`try_create_snapshot_builder()`],
     - [`RaftSnapshotBuilder::build_snapshot() -> Result<Snapshot>`][`build_snapshot()`],
+
+    Openraft calls [`try_create_snapshot_builder()`], which may return `None` to decline an
+    attempt that is not forced. Its default implementation returns `Some` with the builder from
+    [`get_snapshot_builder()`], so it never declines; override it only to decline.
+    [`get_snapshot_builder()`] has no default body, so every implementation must provide it.
+    See [`try_create_snapshot_builder()`] for when Openraft forces an attempt and how to build
+    again after declining.
 
 
 ### Ensure the storage implementation is correct
@@ -819,6 +831,7 @@ library suite does not verify application storage or network adapters.
 
 [`LogId`]:                              `crate::LogId`
 [`Membership`]:                         `crate::Membership`
+[`StoredMembership`]:                   `crate::StoredMembership`
 [`ChangeMembers`]:                      `crate::impls::ChangeMembers`
 [`openraft-membership docs`]:           https://github.com/databendlabs/openraft/blob/main/membership/src/docs.md
 [`raft-kv-memstore-weighted-membership`]: https://github.com/databendlabs/openraft/tree/main/examples/raft-kv-memstore-weighted-membership
@@ -858,6 +871,7 @@ library suite does not verify application storage or network adapters.
 [`get_current_snapshot()`]:             `crate::storage::RaftStateMachine::get_current_snapshot`
 [`install_snapshot()`]:                 `crate::storage::RaftStateMachine::install_snapshot`
 [`get_snapshot_builder()`]:             `crate::storage::RaftStateMachine::get_snapshot_builder`
+[`try_create_snapshot_builder()`]:      `crate::storage::RaftStateMachine::try_create_snapshot_builder`
 
 [`Linearizer::await_ready()`]:          `crate::raft::linearizable_read::Linearizer::await_ready`
 [`ReadPolicy`]:                         `crate::ReadPolicy`
