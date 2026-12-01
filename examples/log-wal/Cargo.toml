@@ -25,6 +25,7 @@ tracing    = { version = "0.1.40" }
 
 [dev-dependencies]
 openraft-memstore = { path = "../../stores/memstore", version = "0.10.2" }
+serde             = { version = "1.0.114", features = ["derive"] }
 tempfile          = { version = "3.4.0" }
 
 [features]
