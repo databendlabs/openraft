@@ -66,7 +66,13 @@ where C: RaftTypeConfig
     StorageError { error: StorageError<C> },
 
     /// Completion of an IO operation to local store.
-    LocalIO { io_id: IOId<C> },
+    LocalIO {
+        io_id: IOId<C>,
+
+        /// Whether this IO appended the logs up to `io_id` to the log store. It is `false` for a
+        /// vote write, and for an IO progress update of logs already stored, which writes no log.
+        appended: bool,
+    },
 
     /// Completion of purging log entries from storage.
     LogPurged { upto: LogIdOf<C> },
@@ -208,7 +214,7 @@ where C: RaftTypeConfig
                 )
             }
             Self::StorageError { error } => write!(f, "StorageError: {}", error),
-            Self::LocalIO { io_id } => write!(f, "IOFlushed: {}", io_id),
+            Self::LocalIO { io_id, appended } => write!(f, "IOFlushed: {}, appended: {}", io_id, appended),
             Self::LogPurged { upto } => write!(f, "LogPurged: {}", upto),
             Self::ReplicationProgress {
                 stream_id,

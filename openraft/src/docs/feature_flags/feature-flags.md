@@ -105,25 +105,52 @@ println!("Total applies: {}", stats.apply_batch.total());
 println!("P99 batch size: {:?}", stats.apply_batch.percentile(0.99));
 ```
 
-Tracks per-entry latency across 6 lifecycle stages on the leader node:
+Every node records when each log entry reaches 6 lifecycle stages:
 
-- **proposed**: when the application called `client_write()`
-- **received**: when `RaftCore` dequeued the request from the API channel
-- **submitted**: when the entry was submitted to Raft-Log storage
-- **persisted**: when storage confirmed persistence (append callback returned)
-- **committed**: when this node locally marked the entry as committed (local
-  commit timestamp, not the cluster-wide quorum time)
-- **applied**: when the state machine finished applying the entry and reported
-  the result back to `RaftCore`
+- **proposed**: for a client write, just before the write message is sent to
+  `RaftCore`; for a membership change, just before `RaftCore` writes its entry.
+- **received**: after `RaftCore` admits the write, assigns log IDs, builds the
+  entries, and queues the storage append. The gap from **proposed** includes
+  API channel queueing, batching, admission, and append preparation; it does
+  not end when `RaftCore` dequeues the request.
+- **submitted**: just before `RaftCore` calls `append` on the log store.
+- **persisted**: when `RaftCore` handles the notification that the local log
+  write completed, not when the storage callback runs. The gap from
+  **submitted** includes storage I/O and the delivery of that notification.
+- **committed**: when `RaftCore` starts saving the committed log ID and
+  applying the entry. This is local commit processing, not the time a quorum
+  committed the entry.
+- **applied**: when `RaftCore` handles the state machine worker's apply
+  result, not when the worker finished applying the entry.
 
-Each stage records timestamps in a fixed-capacity ring buffer (configurable via
-`Config::log_stage_capacity`), enabling stage-to-stage duration histograms
-that reveal where latency accumulates (channel queueing, storage I/O, replication,
-and state machine apply time).
+Only the leader that proposed an entry observes **proposed** and **received**.
+A follower, and a leader for the blank entry it appends after its election,
+first observes an entry at **submitted**, and records that time for the two
+earlier stages too. The proposed→received and received→submitted samples of
+such an entry are zero because those intervals were not observed, not because
+they took no time, and its proposed→applied sample starts at local
+submission.
 
-The `RuntimeStats::lifecycle_latency` field
-contains computed `LifecycleLatencyHistograms` with percentile distributions for
-each stage transition.
+`RaftCore` merges queued client writes into one batch, and the batch keeps the
+proposal time of its first write. Every entry of the batch gets that time, so
+for a later write of the batch, proposed→received is measured from the first
+write's proposal, not its own.
+
+`RuntimeStats::log_stage`, a `LogStages`, keeps the most recent
+`Config::log_stage_capacity` records of each stage, 1024 by default. One record
+covers the entries that reached the stage together, such as one storage append
+or one apply result; recording one more evicts the oldest. Entries this node
+did not observe, such as those applied before it started or covered by an
+installed snapshot, are left out.
+
+Each call to `Raft::runtime_stats()` rebuilds
+`RuntimeStats::log_stage_histograms`, a `LogStageHistograms`, from the entries
+for which `log_stage` still holds all 6 stages: `proposed_to_received` through
+`committed_to_applied` for the adjacent stages, and `proposed_to_applied`, in
+microseconds, with one sample per entry. These histograms describe this
+retained window, not the node's lifetime: an evicted or not yet applied entry
+has no sample. The batch-size histograms, such as `apply_batch`, instead count
+every sample since the node started.
 
 
 ## feature-flag `serde`
