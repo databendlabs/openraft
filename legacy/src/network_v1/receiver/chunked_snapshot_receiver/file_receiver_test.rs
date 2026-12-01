@@ -2,10 +2,12 @@ use std::future::Future;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use futures::Stream;
 use openraft::Config;
+use openraft::LogState;
 use openraft::OptionalSend;
 use openraft::Raft;
 use openraft::RaftNetworkFactory;
@@ -21,8 +23,11 @@ use openraft::raft::SnapshotResponse;
 use openraft::raft::VoteRequest;
 use openraft::raft::VoteResponse;
 use openraft::storage::EntryResponder;
+use openraft::storage::IOFlushed;
+use openraft::storage::RaftLogStorage;
 use openraft::storage::RaftStateMachine;
 use openraft::type_config::TypeConfigExt;
+use openraft::type_config::alias::EntryOf;
 use openraft::type_config::alias::LogIdOf;
 use openraft::type_config::alias::SnapshotMetaOf;
 use openraft::type_config::alias::SnapshotOf;
@@ -30,6 +35,7 @@ use openraft::type_config::alias::StoredMembershipOf;
 use openraft::type_config::alias::VoteOf;
 use tokio::fs::File;
 use tokio::io::AsyncReadExt;
+use tokio::sync::oneshot;
 
 use crate::network_v1::ChunkedSnapshotReceiver;
 use crate::network_v1::InstallSnapshotRequest;
@@ -130,6 +136,73 @@ impl RaftNetworkV2<C> for UnusedNetwork {
     }
 }
 
+/// A held `save_vote()` call: the vote it writes, and the sender that lets it finish.
+type HeldVoteWrite = (VoteOf<C>, oneshot::Sender<()>);
+
+/// An in-memory log store that can hold the next `save_vote()` call until the test releases it.
+///
+/// `RaftCore` awaits each vote write, so a held write pauses `RaftCore` where the test chooses.
+#[derive(Clone, Default)]
+struct GatedLogStore {
+    inner: log_mem::LogStore<C>,
+    hold_next: Arc<Mutex<Option<oneshot::Sender<HeldVoteWrite>>>>,
+}
+
+impl GatedLogStore {
+    /// Hold the next `save_vote()` call; the returned receiver gets its vote and its release.
+    fn hold_next_vote_write(&self) -> oneshot::Receiver<HeldVoteWrite> {
+        let (tx, rx) = oneshot::channel();
+        *self.hold_next.lock().unwrap() = Some(tx);
+        rx
+    }
+}
+
+impl RaftLogStorage<C> for GatedLogStore {
+    type LogReader = log_mem::LogStore<C>;
+
+    async fn get_log_state(&mut self) -> Result<LogState<C>, io::Error> {
+        self.inner.get_log_state().await
+    }
+
+    async fn get_log_reader(&mut self) -> Self::LogReader {
+        self.inner.get_log_reader().await
+    }
+
+    async fn save_vote(&mut self, vote: &VoteOf<C>) -> Result<(), io::Error> {
+        let held = self.hold_next.lock().unwrap().take();
+        if let Some(held) = held {
+            let (release_tx, release_rx) = oneshot::channel();
+            held.send((*vote, release_tx)).unwrap();
+            release_rx.await.unwrap();
+        }
+        self.inner.save_vote(vote).await
+    }
+
+    async fn save_committed(&mut self, committed: Option<LogIdOf<C>>) -> Result<(), io::Error> {
+        self.inner.save_committed(committed).await
+    }
+
+    async fn read_committed(&mut self) -> Result<Option<LogIdOf<C>>, io::Error> {
+        self.inner.read_committed().await
+    }
+
+    async fn append<I>(&mut self, entries: I, callback: IOFlushed<C>) -> Result<(), io::Error>
+    where
+        I: IntoIterator<Item = EntryOf<C>> + OptionalSend,
+        I::IntoIter: OptionalSend,
+    {
+        self.inner.append(entries, callback).await
+    }
+
+    async fn truncate_after(&mut self, last_log_id: Option<LogIdOf<C>>) -> Result<(), io::Error> {
+        self.inner.truncate_after(last_log_id).await
+    }
+
+    async fn purge(&mut self, log_id: LogIdOf<C>) -> Result<(), io::Error> {
+        self.inner.purge(log_id).await
+    }
+}
+
 #[test]
 fn fresh_file_receiver_installs_all_chunks_from_the_start() {
     C::run(async {
@@ -191,6 +264,111 @@ fn fresh_file_receiver_installs_all_chunks_from_the_start() {
                 assert_eq!(expected, installed);
                 let exists = receive_dir.is_dir();
                 assert!(exists);
+            }
+            raft.shutdown().await.unwrap();
+            drop(raft);
+            std::fs::remove_dir_all(root).unwrap();
+        };
+        tokio::time::timeout(Duration::from_secs(10), test).await.unwrap();
+    });
+}
+
+/// The final chunk's reply carries the vote that installation returned, not the one in metrics.
+///
+/// `RaftCore` publishes metrics once per round, at its start. Here one round flushes the vote of a
+/// resent snapshot and the higher vote of an append, so metrics go from the first vote straight to
+/// the append's vote: a reply built from metrics never carries the resend's vote.
+#[test]
+fn final_chunk_replies_with_the_installation_vote_while_metrics_lag() {
+    C::run(async {
+        let test = async {
+            let root = tempfile::tempdir().unwrap().keep();
+            let config = Config {
+                enable_tick: false,
+                enable_heartbeat: false,
+                enable_elect: false,
+                ..Config::default()
+            };
+            let state_machine = FileStateMachine {
+                receive_dir: root.join("receiving"),
+                installed: None,
+            };
+            let log_store = GatedLogStore::default();
+            let raft = Raft::new(2, Arc::new(config), UnusedNetwork, log_store.clone(), state_machine).await.unwrap();
+
+            let last_log_id = openraft::testing::log_id::<C>(1, 1, 5);
+            let meta = SnapshotMetaOf::<C> {
+                last_log_id: Some(last_log_id),
+                last_membership: StoredMembershipOf::<C>::default(),
+            };
+            let final_chunk = |vote: VoteOf<C>| InstallSnapshotRequest::<C> {
+                vote,
+                meta: SnapshotMeta::new(meta.clone(), "snapshot-1".to_string()),
+                offset: 0,
+                data: b"snapshot data".to_vec(),
+                done: true,
+            };
+            let first_vote = VoteOf::<C>::new_committed(1, 1);
+            let resend_vote = VoteOf::<C>::new_committed(2, 1);
+            let append_vote = VoteOf::<C>::new_committed(3, 1);
+
+            tracing::info!(
+                vote = display(&first_vote),
+                "install the snapshot, so that a resend installs nothing"
+            );
+            {
+                let resp = raft.install_snapshot(final_chunk(first_vote)).await.unwrap();
+                assert_eq!(first_vote, resp.vote);
+                raft.wait(Some(Duration::from_secs(5)))
+                    .metrics(
+                        |m| m.vote == first_vote && m.snapshot == Some(last_log_id),
+                        "the installed vote and snapshot are published",
+                    )
+                    .await
+                    .unwrap();
+            }
+
+            tracing::info!(
+                vote = display(&resend_vote),
+                "a new leader resends the snapshot; hold its vote write to pause RaftCore in this round"
+            );
+            let (resend, release_resend) = {
+                let held = log_store.hold_next_vote_write();
+                let resend = tokio::spawn({
+                    let raft = raft.clone();
+                    let req = final_chunk(resend_vote);
+                    async move { raft.install_snapshot(req).await }
+                });
+                let (vote, release) = held.await.unwrap();
+                assert_eq!(resend_vote, vote);
+                (resend, release)
+            };
+
+            tracing::info!(
+                vote = display(&append_vote),
+                "queue a higher-vote append for the paused round, so that the round flushes both votes"
+            );
+            let mut append = Box::pin(raft.append_entries(AppendEntriesRequest {
+                vote: append_vote,
+                prev_log_id: Some(last_log_id),
+                entries: vec![],
+                leader_commit: None,
+            }));
+            {
+                let polled = futures::poll!(&mut append);
+                assert!(polled.is_pending());
+                release_resend.send(()).unwrap();
+            }
+
+            tracing::info!(
+                vote = display(&resend_vote),
+                "the resend's reply carries the vote that installation returned"
+            );
+            {
+                let resp = resend.await.unwrap().unwrap();
+                assert_eq!(resend_vote, resp.vote);
+                let res = append.await.unwrap();
+                assert_eq!(Ok(Some(last_log_id)), res);
             }
             raft.shutdown().await.unwrap();
             drop(raft);
