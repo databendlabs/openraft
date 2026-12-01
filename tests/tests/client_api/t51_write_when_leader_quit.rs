@@ -9,12 +9,14 @@ use openraft::errors::ForwardReason;
 use openraft::errors::ForwardToLeader;
 use openraft::errors::RaftError;
 use openraft::raft::AppendEntriesRequest;
+use openraft::raft::AppendError;
 use openraft::type_config::TypeConfigExt;
 use openraft_memstore::ClientRequest;
 use openraft_memstore::IntoMemClientRequest;
 use openraft_memstore::TypeConfig;
 
 use crate::fixtures::RaftRouter;
+use crate::fixtures::WAIT_TIMEOUT;
 use crate::fixtures::log_id;
 use crate::fixtures::ut_harness;
 
@@ -98,6 +100,72 @@ async fn write_when_leader_quit_and_log_revert() -> Result<()> {
         raft_err,
         RaftError::APIError(ClientWriteError::LogEntryDiscarded(forward))
     );
+
+    Ok(())
+}
+
+/// `RaftRouter::write_following_leader()` returns [`LogEntryDiscarded`] without resending the
+/// write, whose commit status is unknown.
+///
+/// A resend would reach node 1, a follower of the old leader, and bounce between the two nodes
+/// until the redirect limit returned a [`ForwardToLeader`] error instead.
+///
+/// [`LogEntryDiscarded`]: openraft::errors::ClientWriteError::LogEntryDiscarded
+/// [`ForwardToLeader`]: openraft::errors::ClientWriteError::ForwardToLeader
+#[tracing::instrument]
+#[test_harness::test(harness = ut_harness)]
+async fn write_following_leader_returns_log_entry_discarded() -> Result<()> {
+    let config = Config {
+        enable_tick: false,
+        enable_elect: false,
+        enable_heartbeat: false,
+        ..Default::default()
+    };
+
+    let mut router = RaftRouter::new(config)?;
+
+    tracing::info!("--- initializing cluster");
+    let log_index = router.new_cluster([0, 1], []).await?;
+
+    tracing::info!(log_index, "--- block replication so that no log will be committed");
+    router.set_unreachable(1, true);
+
+    tracing::info!(log_index, "--- write through the redirect helper in another task");
+    let write = {
+        let client = router.clone();
+        let write = TypeConfig::spawn(async move {
+            let request = ClientRequest::make_request("cli", 1);
+            client.write_following_leader(0, request).await
+        });
+        router.wait(&0).log_index(Some(log_index + 1), "write appended on node 0").await?;
+        write
+    };
+
+    tracing::info!(log_index, "--- force node 0 to give up leadership and revert the write");
+    {
+        let n0 = router.get_raft_handle(&0)?;
+        let response = n0
+            .append_entries(AppendEntriesRequest {
+                vote: Vote::new_committed(10, 1),
+                prev_log_id: Some(log_id(10, 1, log_index + 1)),
+                entries: vec![],
+                leader_commit: None,
+            })
+            .await?;
+        assert!(matches!(response, Err(AppendError::Conflict { .. })));
+    }
+
+    tracing::info!(log_index, "--- the helper returns the discarded write without a resend");
+    {
+        let result = TypeConfig::timeout(WAIT_TIMEOUT, write).await??;
+        let error = result.expect_err("the write was discarded");
+        let expected = ClientWriteError::LogEntryDiscarded(ForwardToLeader {
+            leader_id: Some(1),
+            leader_node: Some(()),
+            reason: ForwardReason::NotLeader,
+        });
+        assert_eq!(RaftError::APIError(expected), error);
+    }
 
     Ok(())
 }

@@ -125,7 +125,7 @@ async fn initialization() -> anyhow::Result<()> {
     }
 
     for i in [0, 1, 2] {
-        let (mut sto, mut sm) = router.get_storage_handle(&1)?;
+        let (mut sto, mut sm) = router.get_storage_handle(&i)?;
         let first = sto.try_get_log_entries(0..2).await?.into_iter().next();
 
         tracing::info!(
@@ -134,13 +134,19 @@ async fn initialization() -> anyhow::Result<()> {
             i,
             first
         );
-        let mem = match first.unwrap().payload {
+        let first = first.unwrap_or_else(|| panic!("node-{}: expect a first log entry", i));
+        let mem = match first.payload {
             EntryPayload::Membership(ref x) => x.clone(),
             _ => {
-                panic!("expect Membership payload")
+                panic!("node-{}: expect Membership payload", i)
             }
         };
-        assert_eq!(btreeset![0, 1, 2], mem.get_joint_config()[0].clone());
+        assert_eq!(
+            btreeset![0, 1, 2],
+            mem.get_joint_config()[0].clone(),
+            "node-{}: log membership",
+            i
+        );
 
         let sm_mem = sm.applied_state().await?.1;
         assert_eq!(
@@ -148,7 +154,9 @@ async fn initialization() -> anyhow::Result<()> {
                 Some(log_id(0, 0, 0)),
                 Membership::new_with_defaults(vec![btreeset! {0,1,2}], [])
             ),
-            sm_mem
+            sm_mem,
+            "node-{}: state machine membership",
+            i
         );
     }
 

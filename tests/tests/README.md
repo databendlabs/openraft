@@ -149,8 +149,9 @@ should hold, and update it right after each write:
   config.
 - `client_request()`: one strict write to the requested node, returning the full
   `ClientWriteResponse`. `write()` accepts an explicit `ClientRequest`.
-- `write_following_leader()`: follows up to three redirects when a workload
-  explicitly needs leader discovery.
+- `write_following_leader()`: follows up to three `ForwardToLeader` redirects
+  when a workload explicitly needs leader discovery. It returns any other
+  error unchanged, such as `LogEntryDiscarded`, whose write may still commit.
 - `client_request_many()`: stops on the first error and returns `WriteSummary`
   with the acknowledged count and final log ID (`None` for an empty workload).
 

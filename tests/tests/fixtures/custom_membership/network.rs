@@ -27,12 +27,16 @@ use openraft::raft::VoteResponse;
 
 use crate::fixtures::custom_membership::test_cluster::TestConfig;
 use crate::fixtures::custom_membership::test_cluster::TestRaft;
+use crate::fixtures::events::Events;
 use crate::fixtures::network_delay::apply_send_delay;
 
 /// One network client that a node created: `(source, target, factory method, target node)`.
 ///
 /// The factory method is `"new_client"` or `"new_heartbeat_client"`.
 pub type ClientRecord<C> = (u64, u64, &'static str, <C as RaftTypeConfig>::Node);
+
+/// One Pre-Vote response that a node received: `(source, target, response)`.
+pub type PreVoteRecord<C> = (u64, u64, VoteResponse<C>);
 
 /// Delivers RPCs among the nodes of one test, except between the two nodes of a cut link, and
 /// through a closed endpoint.
@@ -49,6 +53,9 @@ where C: TestConfig
     /// `(target, node)` pairs whose clients fail every RPC, as an address that no longer accepts
     /// connections.
     pub(super) closed_endpoints: Vec<(u64, C::Node)>,
+
+    /// Every Pre-Vote response that the router delivered back to its requester, in arrival order.
+    pub(super) pre_vote_responses: Events<PreVoteRecord<C>>,
 }
 
 /// The network that node `source` sends its RPCs through.
@@ -164,7 +171,14 @@ where C: TestConfig
         self.delay_send().await;
         let target = self.target()?;
         let response = target.pre_vote(request).await;
-        response.map_err(|error| RPCError::Unreachable(Unreachable::new(&error)))
+        let response = response.map_err(|error| RPCError::Unreachable(Unreachable::new(&error)))?;
+
+        let responses = {
+            let router = self.router.lock().unwrap();
+            router.pre_vote_responses.clone()
+        };
+        responses.push((self.source, self.target, response.clone()));
+        Ok(response)
     }
 
     async fn transfer_leader(
