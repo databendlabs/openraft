@@ -57,7 +57,10 @@ If a quorum would grant, the node runs the real election
 ([`elect`](`crate::Raft`)), incrementing its term and persisting its vote as
 usual. If a peer rejects with a higher vote, the requester adopts that vote in
 non-committed form so it can catch up to the cluster's term. Otherwise, nothing
-changed, and it retries on a later tick.
+changed, and the election timer retries: once the round has been pending for an
+election timeout, the node starts a new Pre-Vote round. This timer does not
+depend on [`Config::enable_tick`](`crate::Config::enable_tick`);
+[`Config::enable_elect`](`crate::Config::enable_elect`) turns it off.
 
 A single-voter cluster always wins its own Pre-Vote, so it skips the round and
 elects directly.
@@ -66,9 +69,19 @@ elects directly.
 ## Backward compatibility
 
 Pre-Vote uses a dedicated RPC,
-[`RaftNetworkV2::pre_vote`](`crate::network::v2::RaftNetworkV2::pre_vote`), which
-has a default implementation that returns
-[`Unreachable`](`crate::error::Unreachable`). A node treats an `Unreachable`
-Pre-Vote response as a grant, so a cluster whose peers have not implemented
-`pre_vote` — for example during a rolling upgrade — still makes progress by
-falling back to the normal election path.
+[`RaftNetworkV2::pre_vote`](`crate::network::v2::RaftNetworkV2::pre_vote`).
+Its default implementation does not contact the target: it returns a successful
+response that grants the vote, `Ok(VoteResponse::new(rpc.vote, None, true))`. A
+node whose network does not implement `pre_vote` therefore reaches the Pre-Vote
+quorum at once and falls back to the normal election path. Pre-Vote then no
+longer keeps its term from climbing.
+
+An error returned by `pre_vote`, such as
+[`Unreachable`](`crate::errors::Unreachable`), is not a grant: the node logs it
+and waits for grants from the other peers. This keeps an isolated node from
+reaching a Pre-Vote quorum on its own. A transport that sends the RPC to a peer
+without Pre-Vote support, for example an older node during a rolling upgrade,
+must return the same granting response for that peer instead of an error.
+Otherwise that peer never grants, and a node that needs its grant for a quorum
+never starts an election. Leaving `enable_pre_vote` off until every node
+supports the RPC avoids the problem as well.
