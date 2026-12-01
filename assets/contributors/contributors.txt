@@ -6,6 +6,7 @@ byronwasti
 caicancai
 CentRa-Linux
 chahat-101
+cjot
 claude
 cliff0412
 ClSlaid
@@ -15,6 +16,7 @@ Diggsey
 diptanu
 DRMacIver
 drmingdrmer
+el-bri-ga
 eliasyaoyc
 emmanuel-ferdman
 emon100
@@ -63,10 +65,12 @@ nremond
 othmanekn
 P47Phoenix
 pchrysostomou
+perfloop-agent
 PeterKnego
 pfwang80s
 Phoenix500526
 pinylin
+polaz
 ppamorim
 PsiACE
 Qian-Cheng-nju
@@ -93,6 +97,7 @@ undecidedapollo
 Veeupup
 VerifiedOrganic
 vigith
+wo1f
 wvwwvwwv
 xu-cheng
 Xuanwo
