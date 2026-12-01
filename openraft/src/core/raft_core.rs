@@ -40,10 +40,10 @@ use crate::core::PendingReadQueue;
 use crate::core::ServerState;
 use crate::core::SharedReplicateBatch;
 use crate::core::balancer::Balancer;
+use crate::core::batching_receiver::BatchingReceiver;
 use crate::core::core_state::CoreState;
 use crate::core::heartbeat::event::HeartbeatEvent;
 use crate::core::heartbeat::handle::HeartbeatWorkersHandle;
-use crate::core::merged_raft_msg_receiver::BatchRaftMsgReceiver;
 use crate::core::notification::Notification;
 use crate::core::notification_channel::NotificationChannel;
 use crate::core::raft_msg::AppendEntriesTx;
@@ -268,7 +268,8 @@ where
 
     #[allow(dead_code)]
     pub(crate) tx_api: MpscSenderOf<C, RaftMsg<C>>,
-    pub(crate) rx_api: BatchRaftMsgReceiver<C>,
+    /// Client writes and protocol requests; consecutive client writes merge into one batch.
+    pub(crate) rx_api: BatchingReceiver<C, RaftMsg<C>>,
 
     /// A self-held keepalive sender for the dedicated install-snapshot channel.
     ///
@@ -1515,7 +1516,7 @@ where
                 self.rx_control.changed(),
                 self.notifications.recv(),
                 self.rx_install_snapshot.recv(),
-                self.rx_api.ensure_buffered(),
+                self.rx_api.wait_pending(),
             )
             .await;
             busy_since = self.runtime_stats.begin_core_busy();
@@ -1550,8 +1551,11 @@ where
                     };
                 }
 
-                Select4::Fourth(msg_res) => {
-                    msg_res?;
+                Select4::Fourth(pending) => {
+                    if !pending {
+                        tracing::info!("all rx_api senders are dropped");
+                        return Err(Fatal::Stopped);
+                    }
                 }
             };
 
@@ -1608,9 +1612,13 @@ where
                 }
             }
 
-            let res = self.rx_api.try_recv().await?;
-            let Some(msg) = res else {
-                break;
+            let msg = match self.rx_api.try_recv().await {
+                Ok(msg) => msg,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    tracing::info!("all rx_api senders are dropped");
+                    return Err(Fatal::Stopped);
+                }
             };
 
             self.handle_api_msg(msg);

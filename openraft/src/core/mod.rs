@@ -24,11 +24,11 @@
 //! details.
 
 pub(crate) mod balancer;
+pub(crate) mod batching_receiver;
 pub(crate) mod core_state;
 pub(crate) mod heartbeat;
 pub(crate) mod io_broadcast;
 pub(crate) mod io_flush_tracking;
-pub(crate) mod merged_raft_msg_receiver;
 pub(crate) mod notification;
 pub(crate) mod notification_channel;
 pub(crate) mod raft_msg;

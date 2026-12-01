@@ -1,9 +1,12 @@
 use std::pin::pin;
 use std::task::Poll;
+use std::time::Duration;
 
-use super::*;
 use crate::async_runtime::MpscSender;
+use crate::async_runtime::TryRecvError;
 use crate::batch::Batch;
+use crate::core::batching_receiver::BatchingReceiver;
+use crate::core::raft_msg::RaftMsg;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
 use crate::entry::EntryPayload;
@@ -14,16 +17,19 @@ use crate::raft::responder::core_responder::CoreResponder;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::BatchOf;
 use crate::type_config::alias::CommittedLeaderIdOf;
+use crate::type_config::alias::MpscReceiverOf;
 use crate::type_config::alias::PayloadOf;
 
 type C = UTConfig<()>;
+
+type Receiver = BatchingReceiver<C, RaftMsg<C>>;
 
 fn committed_leader_id(term: u64, node_id: u64) -> CommittedLeaderIdOf<C> {
     *log_id(term, node_id, 0).committed_leader_id()
 }
 
-fn default_msg_receiver(receiver: MpscReceiverOf<C, RaftMsg<C>>) -> BatchRaftMsgReceiver<C> {
-    BatchRaftMsgReceiver::new(receiver, 4096, Duration::ZERO)
+fn default_msg_receiver(receiver: MpscReceiverOf<C, RaftMsg<C>>) -> Receiver {
+    Receiver::new(receiver, 4096, Duration::ZERO)
 }
 
 fn leader_option(leader: Option<CommittedLeaderIdOf<C>>) -> WriteOption<C> {
@@ -69,15 +75,15 @@ fn extract_payload_data(payloads: &BatchOf<C, PayloadOf<C>>) -> Vec<u64> {
 fn test_merge_consecutive_client_writes_with_same_leader() {
     C::run(async {
         let (tx, rx) = C::mpsc(100);
-        let mut receiver: BatchRaftMsgReceiver<C> = default_msg_receiver(rx);
+        let mut receiver = default_msg_receiver(rx);
 
         let leader = Some(committed_leader_id(1, 1));
         tx.send(client_write(1, leader)).await.unwrap();
         tx.send(client_write(2, leader)).await.unwrap();
         tx.send(client_write(3, leader)).await.unwrap();
 
-        receiver.ensure_buffered().await.unwrap();
-        let msg = receiver.try_recv().await.unwrap().unwrap();
+        assert!(receiver.wait_pending().await);
+        let msg = receiver.try_recv().await.unwrap();
 
         let RaftMsg::ClientWrite {
             payloads,
@@ -101,7 +107,7 @@ fn test_merge_consecutive_client_writes_with_same_leader() {
 fn test_merge_keeps_each_responder_with_its_payload() {
     C::run(async {
         let (tx, rx) = C::mpsc(100);
-        let mut receiver: BatchRaftMsgReceiver<C> = default_msg_receiver(rx);
+        let mut receiver = default_msg_receiver(rx);
 
         let (responder10, commit10, _) = ProgressResponder::new();
         let (responder20, commit20, _) = ProgressResponder::new();
@@ -129,8 +135,8 @@ fn test_merge_keeps_each_responder_with_its_payload() {
         tx.send(second).await.unwrap();
         tx.send(third).await.unwrap();
 
-        receiver.ensure_buffered().await.unwrap();
-        let msg = receiver.try_recv().await.unwrap().unwrap();
+        assert!(receiver.wait_pending().await);
+        let msg = receiver.try_recv().await.unwrap();
 
         let RaftMsg::ClientWrite {
             payloads,
@@ -162,8 +168,11 @@ fn test_merge_keeps_each_responder_with_its_payload() {
         let want = [10, 20, 31, 32].map(|index| log_id(1, 1, index));
         assert_eq!(committed, want);
 
-        let rest = receiver.try_recv().await.unwrap();
-        assert!(rest.is_none(), "the three writes are merged into one batch");
+        let rest = receiver.try_recv().await;
+        assert!(
+            matches!(rest, Err(TryRecvError::Empty)),
+            "the three writes are merged into one batch"
+        );
     });
 }
 
@@ -171,17 +180,17 @@ fn test_merge_keeps_each_responder_with_its_payload() {
 fn test_no_merge_when_expected_leader_differs() {
     C::run(async {
         let (tx, rx) = C::mpsc(100);
-        let mut receiver: BatchRaftMsgReceiver<C> = default_msg_receiver(rx);
+        let mut receiver = default_msg_receiver(rx);
 
         let leader1 = Some(committed_leader_id(1, 1));
         let leader2 = Some(committed_leader_id(2, 1));
         tx.send(client_write(1, leader1)).await.unwrap();
         tx.send(client_write(2, leader2)).await.unwrap();
 
-        receiver.ensure_buffered().await.unwrap();
+        assert!(receiver.wait_pending().await);
 
         // First message should not be merged with second
-        let msg1 = receiver.try_recv().await.unwrap().unwrap();
+        let msg1 = receiver.try_recv().await.unwrap();
         let RaftMsg::ClientWrite {
             payloads,
             responders,
@@ -195,8 +204,8 @@ fn test_no_merge_when_expected_leader_differs() {
         assert_eq!(responders.len(), payloads.len());
         assert_eq!(write_option, leader_option(leader1));
 
-        // Second message should be buffered and returned separately
-        let msg2 = receiver.try_recv().await.unwrap().unwrap();
+        // The second message stays pending and is returned separately
+        let msg2 = receiver.try_recv().await.unwrap();
         let RaftMsg::ClientWrite {
             payloads,
             responders,
@@ -219,7 +228,7 @@ fn test_no_merge_when_expected_leader_differs() {
 fn test_no_merge_with_expected_last_log_id() {
     C::run(async {
         let (tx, rx) = C::mpsc(100);
-        let mut receiver: BatchRaftMsgReceiver<C> = default_msg_receiver(rx);
+        let mut receiver = default_msg_receiver(rx);
 
         let expect2 = WriteOption::<C>::expect_last_log_id(log_id(1, 1, 2));
         let expect3 = WriteOption::<C>::expect_last_log_id(log_id(1, 1, 3));
@@ -230,7 +239,7 @@ fn test_no_merge_with_expected_last_log_id() {
         tx.send(client_write(5, None)).await.unwrap();
         tx.send(client_write(6, None)).await.unwrap();
 
-        receiver.ensure_buffered().await.unwrap();
+        assert!(receiver.wait_pending().await);
 
         let want = [
             (vec![1], WriteOption::default()),
@@ -240,7 +249,7 @@ fn test_no_merge_with_expected_last_log_id() {
             (vec![5, 6], WriteOption::default()),
         ];
         for (want_data, want_option) in want {
-            let msg = receiver.try_recv().await.unwrap().unwrap();
+            let msg = receiver.try_recv().await.unwrap();
             let RaftMsg::ClientWrite {
                 payloads,
                 responders,
@@ -261,17 +270,17 @@ fn test_no_merge_with_expected_last_log_id() {
 fn test_non_client_write_stops_merging() {
     C::run(async {
         let (tx, rx) = C::mpsc(100);
-        let mut receiver: BatchRaftMsgReceiver<C> = default_msg_receiver(rx);
+        let mut receiver = default_msg_receiver(rx);
 
         let leader = Some(committed_leader_id(1, 1));
         tx.send(client_write(1, leader)).await.unwrap();
         tx.send(RaftMsg::WithRaftState { req: Box::new(|_| {}) }).await.unwrap();
         tx.send(client_write(2, leader)).await.unwrap();
 
-        receiver.ensure_buffered().await.unwrap();
+        assert!(receiver.wait_pending().await);
 
         // First ClientWrite should not merge past the WithRaftState
-        let msg1 = receiver.try_recv().await.unwrap().unwrap();
+        let msg1 = receiver.try_recv().await.unwrap();
         let RaftMsg::ClientWrite {
             payloads, responders, ..
         } = msg1
@@ -282,11 +291,11 @@ fn test_non_client_write_stops_merging() {
         assert_eq!(responders.len(), payloads.len());
 
         // WithRaftState should be returned next
-        let msg2 = receiver.try_recv().await.unwrap().unwrap();
+        let msg2 = receiver.try_recv().await.unwrap();
         assert!(matches!(msg2, RaftMsg::WithRaftState { .. }));
 
         // Last ClientWrite should be returned
-        let msg3 = receiver.try_recv().await.unwrap().unwrap();
+        let msg3 = receiver.try_recv().await.unwrap();
         let RaftMsg::ClientWrite {
             payloads, responders, ..
         } = msg3
@@ -299,28 +308,28 @@ fn test_non_client_write_stops_merging() {
 }
 
 #[test]
-fn test_try_recv_returns_none_when_empty() {
+fn test_try_recv_returns_empty_when_no_message_is_pending() {
     C::run(async {
         let (_tx, rx) = C::mpsc::<RaftMsg<C>>(100);
-        let mut receiver: BatchRaftMsgReceiver<C> = default_msg_receiver(rx);
+        let mut receiver = default_msg_receiver(rx);
 
-        let result = receiver.try_recv().await.unwrap();
-        assert!(result.is_none());
+        let result = receiver.try_recv().await;
+        assert!(matches!(result, Err(TryRecvError::Empty)));
     });
 }
 
 #[test]
-fn test_ensure_buffered_waits_for_message() {
+fn test_wait_pending_waits_for_message() {
     C::run(async {
         let (tx, rx) = C::mpsc(100);
-        let mut receiver: BatchRaftMsgReceiver<C> = default_msg_receiver(rx);
+        let mut receiver = default_msg_receiver(rx);
 
         tx.send(client_write(42, None)).await.unwrap();
 
-        receiver.ensure_buffered().await.unwrap();
+        assert!(receiver.wait_pending().await);
 
-        // Message should be in buffer, try_recv should return it
-        let msg = receiver.try_recv().await.unwrap().unwrap();
+        // The message is pending, and try_recv returns it
+        let msg = receiver.try_recv().await.unwrap();
         let RaftMsg::ClientWrite {
             payloads, responders, ..
         } = msg
@@ -333,18 +342,18 @@ fn test_ensure_buffered_waits_for_message() {
 }
 
 #[test]
-fn test_ensure_buffered_returns_immediately_if_already_buffered() {
+fn test_wait_pending_returns_at_once_if_a_message_is_pending() {
     C::run(async {
         let (tx, rx) = C::mpsc(100);
-        let mut receiver: BatchRaftMsgReceiver<C> = default_msg_receiver(rx);
+        let mut receiver = default_msg_receiver(rx);
 
         let leader = Some(committed_leader_id(1, 1));
         tx.send(client_write(1, None)).await.unwrap();
         tx.send(client_write(2, leader)).await.unwrap();
 
-        receiver.ensure_buffered().await.unwrap();
-        // try_recv will buffer the second message (different leader)
-        let msg1 = receiver.try_recv().await.unwrap().unwrap();
+        assert!(receiver.wait_pending().await);
+        // try_recv keeps the second message pending (different leader)
+        let msg1 = receiver.try_recv().await.unwrap();
         let RaftMsg::ClientWrite {
             payloads,
             responders,
@@ -358,10 +367,10 @@ fn test_ensure_buffered_returns_immediately_if_already_buffered() {
         assert_eq!(responders.len(), payloads.len());
         assert_eq!(write_option, leader_option(None));
 
-        // ensure_buffered should return immediately since msg2 is buffered
-        receiver.ensure_buffered().await.unwrap();
+        // wait_pending returns at once, since msg2 is pending
+        assert!(receiver.wait_pending().await);
 
-        let msg2 = receiver.try_recv().await.unwrap().unwrap();
+        let msg2 = receiver.try_recv().await.unwrap();
         let RaftMsg::ClientWrite {
             payloads,
             responders,
@@ -385,17 +394,17 @@ fn test_try_recv_batch_up_to_max_capacity() {
 
     C::run(async {
         let (tx, rx) = C::mpsc(NUM_CLIENT_WRITES as usize);
-        let mut receiver: BatchRaftMsgReceiver<C> = BatchRaftMsgReceiver::new(rx, BATCH_CAPACITY, Duration::ZERO);
+        let mut receiver = Receiver::new(rx, BATCH_CAPACITY, Duration::ZERO);
 
         let leader = Some(committed_leader_id(1, 1));
         for index in 0..NUM_CLIENT_WRITES {
             tx.send(client_write(index, leader)).await.unwrap();
         }
 
-        receiver.ensure_buffered().await.unwrap();
+        assert!(receiver.wait_pending().await);
 
         for batch in 0..NUM_BATCHES {
-            let msg = receiver.try_recv().await.unwrap().unwrap();
+            let msg = receiver.try_recv().await.unwrap();
             let RaftMsg::ClientWrite {
                 payloads,
                 responders,
@@ -412,8 +421,11 @@ fn test_try_recv_batch_up_to_max_capacity() {
             assert_eq!(write_option, leader_option(leader));
         }
 
-        let rest = receiver.try_recv().await.unwrap();
-        assert!(rest.is_none(), "the two batches hold every write");
+        let rest = receiver.try_recv().await;
+        assert!(
+            matches!(rest, Err(TryRecvError::Empty)),
+            "the two batches hold every write"
+        );
     });
 }
 
@@ -460,7 +472,7 @@ fn write_contents(msg: RaftMsg<C>) -> (Vec<u64>, WriteOption<C>) {
 fn test_try_recv_flushes_at_the_deadline_of_the_first_write() {
     run_paused(async {
         let (tx, rx) = C::mpsc(16);
-        let mut receiver: BatchRaftMsgReceiver<C> = BatchRaftMsgReceiver::new(rx, 100, LINGER);
+        let mut receiver = Receiver::new(rx, 100, LINGER);
 
         let leader = Some(committed_leader_id(1, 1));
         tx.send(client_write(0, leader)).await.unwrap();
@@ -487,7 +499,7 @@ fn test_try_recv_flushes_at_the_deadline_of_the_first_write() {
         let Poll::Ready(received) = polled else {
             panic!("the batch is returned at the deadline of its first write");
         };
-        let (data, option) = write_contents(received.unwrap().unwrap());
+        let (data, option) = write_contents(received.unwrap());
         assert_eq!(data, vec![0, 1]);
         assert_eq!(option, leader_option(leader));
         assert_eq!(C::now() - start, LINGER);
@@ -499,7 +511,7 @@ fn test_try_recv_flushes_at_the_deadline_of_the_first_write() {
 fn test_try_recv_returns_a_full_batch_before_the_deadline() {
     run_paused(async {
         let (tx, rx) = C::mpsc(16);
-        let mut receiver: BatchRaftMsgReceiver<C> = BatchRaftMsgReceiver::new(rx, 3, LINGER);
+        let mut receiver = Receiver::new(rx, 3, LINGER);
 
         let leader = Some(committed_leader_id(1, 1));
         tx.send(client_write(0, leader)).await.unwrap();
@@ -516,7 +528,7 @@ fn test_try_recv_returns_a_full_batch_before_the_deadline() {
         let Poll::Ready(received) = polled else {
             panic!("a full batch is returned without waiting for its deadline");
         };
-        let (data, option) = write_contents(received.unwrap().unwrap());
+        let (data, option) = write_contents(received.unwrap());
         assert_eq!(data, vec![0, 1, 2]);
         assert_eq!(option, leader_option(leader));
         assert_eq!(C::now() - start, LINGER / 2);
@@ -524,11 +536,12 @@ fn test_try_recv_returns_a_full_batch_before_the_deadline() {
 }
 
 /// A message that is not a write ends a waiting batch at once, and is the next message received.
+/// It merges with nothing, but still waits for the next message until its own deadline.
 #[test]
 fn test_try_recv_non_write_ends_a_waiting_batch() {
     run_paused(async {
         let (tx, rx) = C::mpsc(16);
-        let mut receiver: BatchRaftMsgReceiver<C> = BatchRaftMsgReceiver::new(rx, 100, LINGER);
+        let mut receiver = Receiver::new(rx, 100, LINGER);
 
         let leader = Some(committed_leader_id(1, 1));
         tx.send(client_write(0, leader)).await.unwrap();
@@ -545,19 +558,21 @@ fn test_try_recv_non_write_ends_a_waiting_batch() {
             let Poll::Ready(received) = polled else {
                 panic!("a message that is not a write ends the batch before its deadline");
             };
-            let (data, option) = write_contents(received.unwrap().unwrap());
+            let (data, option) = write_contents(received.unwrap());
             assert_eq!(data, vec![0]);
             assert_eq!(option, leader_option(leader));
             assert_eq!(C::now() - start, LINGER / 2);
         }
 
-        let next = receiver.try_recv().await.unwrap().unwrap();
+        let next_start = C::now();
+        let next = receiver.try_recv().await.unwrap();
         assert!(
             matches!(next, RaftMsg::WithRaftState { .. }),
             "the message that ended the batch is next"
         );
-        let rest = receiver.try_recv().await.unwrap();
-        assert!(rest.is_none());
+        assert_eq!(C::now() - next_start, LINGER, "a lone message waits until its deadline");
+        let rest = receiver.try_recv().await;
+        assert!(matches!(rest, Err(TryRecvError::Empty)));
     });
 }
 
@@ -567,7 +582,7 @@ fn test_try_recv_non_write_ends_a_waiting_batch() {
 fn test_try_recv_unmergeable_write_ends_a_waiting_batch() {
     run_paused(async {
         let (tx, rx) = C::mpsc(16);
-        let mut receiver: BatchRaftMsgReceiver<C> = BatchRaftMsgReceiver::new(rx, 100, LINGER);
+        let mut receiver = Receiver::new(rx, 100, LINGER);
 
         let leader1 = Some(committed_leader_id(1, 1));
         let leader2 = Some(committed_leader_id(2, 1));
@@ -585,7 +600,7 @@ fn test_try_recv_unmergeable_write_ends_a_waiting_batch() {
             let Poll::Ready(received) = polled else {
                 panic!("a write that does not merge ends the batch before its deadline");
             };
-            let (data, option) = write_contents(received.unwrap().unwrap());
+            let (data, option) = write_contents(received.unwrap());
             assert_eq!(data, vec![0]);
             assert_eq!(option, leader_option(leader1));
             assert_eq!(C::now() - start, LINGER / 2);
@@ -604,7 +619,7 @@ fn test_try_recv_unmergeable_write_ends_a_waiting_batch() {
         let Poll::Ready(received) = polled else {
             panic!("the second batch is returned at its own deadline");
         };
-        let (data, option) = write_contents(received.unwrap().unwrap());
+        let (data, option) = write_contents(received.unwrap());
         assert_eq!(data, vec![1]);
         assert_eq!(option, leader_option(leader2));
         assert_eq!(C::now() - second_start, LINGER);
