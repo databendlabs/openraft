@@ -36,6 +36,7 @@ pub(crate) mod runtime_stats;
 pub(crate) mod sm;
 pub(crate) mod stage;
 
+mod batching_receiver;
 mod client_responder_queue;
 mod deadline_notifier;
 mod deadline_update;
