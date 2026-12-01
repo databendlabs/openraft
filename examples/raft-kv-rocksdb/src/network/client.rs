@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::io;
 
 use dir_transfer::DirFrameProducer;
 use openraft::NodeInfo;
@@ -13,6 +14,7 @@ use openraft::raft::TransferLeaderRequest;
 use openraft::raft::TransferLeaderResponse;
 use openraft::type_config::TypeConfigExt;
 use reqwest::Client as HttpClient;
+use tokio::sync::oneshot;
 
 use super::snapshot_stream;
 use crate::NodeId;
@@ -82,6 +84,22 @@ impl RaftNetworkV2<TypeConfig> for Network {
         let configured_chunk_size = option.snapshot_chunk_size().unwrap_or(DEFAULT_CHUNK_SIZE);
         let chunk_size = configured_chunk_size.min(dir_transfer::MAX_CHUNK_SIZE);
 
+        // A chunk size of 0 is a configuration error, which `DirFrameProducer::new` would also
+        // report. Reject it here, so that every error of the scan below comes from reading the
+        // checkpoint.
+        if chunk_size == 0 {
+            let message = "snapshot chunk size is 0";
+            return Err(StreamingError::Network(NetworkError::from_string(message)));
+        }
+
+        // A failure to read the local checkpoint is a failure of this node's storage: RaftCore
+        // stops on it, instead of retrying the transfer as it does for a transport failure.
+        let signature = snapshot.meta.signature();
+        let read_error = |error: &io::Error| {
+            let source = TypeConfig::err_from_error(error);
+            StreamingError::StorageError(StorageError::read_snapshot(Some(signature.clone()), source))
+        };
+
         // Scanning the checkpoint lists the directory and reads every file's metadata, so it runs
         // on the blocking pool instead of this runtime worker. The clone keeps the directory alive
         // until the scan ends, even if `cancel` resolves first.
@@ -89,19 +107,31 @@ impl RaftNetworkV2<TypeConfig> for Network {
         let scan = TypeConfig::spawn_blocking(move || DirFrameProducer::new(checkpoint.db_path(), chunk_size));
 
         tokio::pin!(cancel);
-        let producer = tokio::select! {
+        let scanned = tokio::select! {
             closed = &mut cancel => return Err(StreamingError::Closed(closed)),
-            scanned = scan => scanned.and_then(|producer| producer).map_err(|e| NetworkError::new(&e))?,
+            scanned = scan => scanned,
         };
+        // The outer error is a failure of the blocking task, such as a panic, not a failed read.
+        let scanned = scanned.map_err(|e| NetworkError::new(&e))?;
+        let producer = scanned.map_err(|e| read_error(&e))?;
 
+        let (read_failure_tx, mut read_failure_rx) = oneshot::channel();
+        let start = (vote, snapshot.meta);
         let body =
-            snapshot_stream::request_body(&(vote, snapshot.meta), producer).map_err(|e| NetworkError::new(&e))?;
+            snapshot_stream::request_body(&start, producer, read_failure_tx).map_err(|e| NetworkError::new(&e))?;
         let request = self.client.post(&self.snapshot_url).body(body).timeout(option.soft_ttl()).send();
 
         let response = tokio::select! {
             closed = &mut cancel => return Err(StreamingError::Closed(closed)),
             response = request => response,
         };
+
+        // When the body fails to read the checkpoint, the HTTP client fails the request with an
+        // error of its own. A body that failed was not delivered whole, so report the read
+        // failure, whatever the response is.
+        if let Ok(error) = read_failure_rx.try_recv() {
+            return Err(read_error(&error));
+        }
 
         let response = response.map_err(|e| {
             if e.is_connect() {
