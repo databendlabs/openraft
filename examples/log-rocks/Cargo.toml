@@ -17,11 +17,21 @@ repository = "https://github.com/databendlabs/openraft"
 [dependencies]
 openraft = { path = "../../openraft", version = "0.10.2", features = ["serde", "type-alias"] }
 
-byteorder  = { version = "1.4.3" }
-rocksdb    = { version = "0.22.0" }
-serde      = { version = "1.0.114" }
-serde_json = { version = "1.0.57" }
-tracing    = { version = "0.1.40" }
+byteorder    = { version = "1.4.3" }
+futures-util = { version = "0.3" }
+rocksdb      = { version = "0.22.0" }
+serde        = { version = "1.0.114" }
+serde_json   = { version = "1.0.57" }
+tracing      = { version = "0.1.40" }
+
+[dev-dependencies]
+criterion         = { version = "0.8.2" }
+openraft-memstore = { path = "../../stores/memstore", version = "0.10.2" }
+tempfile          = { version = "3.4.0" }
+
+[[bench]]
+name = "entries_stream"
+harness = false
 
 [features]
 bt = ["openraft/bt"]

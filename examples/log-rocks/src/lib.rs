@@ -1,13 +1,20 @@
 //! Provide a RocksDB-backed log storage implementation for examples.
 
 #![deny(unused_crate_dependencies)]
+// The unit tests do not use every dev-dependency: `criterion` is for `benches/`.
+#![cfg_attr(test, allow(unused_crate_dependencies))]
 #![deny(unused_qualifications)]
 #![allow(clippy::uninlined_format_args)]
+
+mod range_entries;
+#[cfg(test)]
+mod test;
 
 use std::error::Error;
 use std::fmt::Debug;
 use std::io;
 use std::marker::PhantomData;
+use std::ops::Bound;
 use std::ops::RangeBounds;
 use std::path::Path;
 use std::sync::Arc;
@@ -15,6 +22,8 @@ use std::sync::Arc;
 use byteorder::BigEndian;
 use byteorder::ReadBytesExt;
 use byteorder::WriteBytesExt;
+use futures_util::Stream;
+use futures_util::stream;
 use meta::StoreMeta;
 use openraft::LogState;
 use openraft::OptionalSend;
@@ -27,11 +36,12 @@ use openraft::entry::RaftEntry;
 use openraft::storage::IOFlushed;
 use openraft::storage::RaftLogStorage;
 use openraft::type_config::TypeConfigExt;
+use range_entries::RangeEntries;
 use rocksdb::ColumnFamily;
 use rocksdb::ColumnFamilyDescriptor;
 use rocksdb::DB;
-use rocksdb::Direction;
 use rocksdb::Options;
+use rocksdb::ReadOptions;
 use rocksdb::WriteBatch;
 
 #[derive(Debug, Clone)]
@@ -98,6 +108,33 @@ where C: RaftTypeConfig
 
         Ok(())
     }
+
+    /// Reads the entries of `range` lazily, in index order.
+    fn range_entries<RB>(&self, range: RB) -> RangeEntries<'_, C, RB>
+    where RB: RangeBounds<u64> {
+        let start = match range.start_bound() {
+            Bound::Included(x) => Some(*x),
+            Bound::Excluded(x) => x.checked_add(1),
+            Bound::Unbounded => Some(0),
+        };
+        let end = match range.end_bound() {
+            Bound::Included(x) => x.checked_add(1),
+            Bound::Excluded(x) => Some(*x),
+            Bound::Unbounded => None,
+        };
+
+        let mut read_options = ReadOptions::default();
+        if let Some(end) = end {
+            read_options.set_iterate_upper_bound(id_to_bin(end));
+        }
+
+        let mut it = self.db.raw_iterator_cf_opt(self.cf_logs(), read_options);
+        // A range that starts after `u64::MAX` is empty: the iterator stays unpositioned.
+        if let Some(start) = start {
+            it.seek(id_to_bin(start));
+        }
+        RangeEntries::new(it, range)
+    }
 }
 
 impl<C> RaftLogReader<C> for RocksLogStore<C>
@@ -107,30 +144,20 @@ where C: RaftTypeConfig
         &mut self,
         range: RB,
     ) -> Result<Vec<C::Entry>, io::Error> {
-        let start = match range.start_bound() {
-            std::ops::Bound::Included(x) => id_to_bin(*x),
-            std::ops::Bound::Excluded(x) => id_to_bin(*x + 1),
-            std::ops::Bound::Unbounded => id_to_bin(0),
-        };
+        self.range_entries(range).collect()
+    }
 
-        let mut res = Vec::new();
-
-        let it = self.db.iterator_cf(self.cf_logs(), rocksdb::IteratorMode::From(&start, Direction::Forward));
-        for item_res in it {
-            let (id, val) = item_res.map_err(read_logs_err)?;
-
-            let id = bin_to_id(&id);
-            if !range.contains(&id) {
-                break;
-            }
-
-            let entry: EntryOf<C> = serde_json::from_slice(&val).map_err(read_logs_err)?;
-
-            assert_eq!(id, entry.index());
-
-            res.push(entry);
-        }
-        Ok(res)
+    /// Streams the entries straight from a RocksDB iterator.
+    ///
+    /// The default implementation collects the whole range into a `Vec` first, then streams it.
+    async fn entries_stream<RB>(
+        &mut self,
+        range: RB,
+    ) -> impl Stream<Item = Result<EntryOf<C>, io::Error>> + OptionalSend
+    where
+        RB: RangeBounds<u64> + Clone + Debug + OptionalSend,
+    {
+        stream::iter(self.range_entries(range))
     }
 
     async fn read_vote(&mut self) -> Result<Option<VoteOf<C>>, io::Error> {
