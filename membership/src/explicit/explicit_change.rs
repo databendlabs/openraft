@@ -26,10 +26,17 @@ use crate::quorum::ExplicitQuorumSet;
 /// that misses a write quorum, makes `apply()` return [`MembershipError::UserDefined`]. A voter
 /// without a node makes `apply()` return [`MembershipError::NodeNotFound`].
 ///
-/// A node of the result takes the role that `node_change.roles` or the last config sets for it, and
-/// otherwise the default for its status in the result: [`NodeRole::Campaigner`] `|`
-/// [`NodeRole::ReceiveLogs`] for a voter, and [`NodeRole::ReceiveLogs`] for every other node. A set
-/// role stays until a change sets another one: a voter with only [`NodeRole::ReceiveLogs`] that
+/// A change that sets a quorum list gives the result one config. A change that sets neither list,
+/// such as the one from [`add_learner()`], changes only nodes and roles, and keeps every config of
+/// a joint membership with its lists: it demotes no voter, so `retain` has no effect. It adds a new
+/// node to the last config, removes a node from every config, and sets each role of
+/// `node_change.roles` in every config that holds the node, so the node takes that role in the
+/// result.
+///
+/// A node of a result with one config takes the role that `node_change.roles` or the last config
+/// sets for it, and otherwise the default for its status in the result: [`NodeRole::Campaigner`]
+/// `|` [`NodeRole::ReceiveLogs`] for a voter, and [`NodeRole::ReceiveLogs`] for every other node. A
+/// set role stays until a change sets another one: a voter with only [`NodeRole::ReceiveLogs`] that
 /// becomes a learner, and later a voter again, still does not campaign. A role of
 /// `node_change.roles` equal to the default for the node's status clears the set role. A node of
 /// `node_change.roles` that the result lacks makes `apply()` return
@@ -63,6 +70,11 @@ use crate::quorum::ExplicitQuorumSet;
 /// [`MembershipError::UserDefined`]: openraft::errors::MembershipError::UserDefined
 /// [`MembershipError::NodeNotFound`]: openraft::errors::MembershipError::NodeNotFound
 /// [`MembershipError::WriteVoterWithoutReceiveLogs`]: openraft::errors::MembershipError::WriteVoterWithoutReceiveLogs
+/// [`add_learner()`]: RaftMembershipEditOps::add_learner
+#[since(
+    version = "0.10.3",
+    change = "a change of only nodes and roles keeps every config of a joint membership"
+)]
 #[since(version = "0.10.0")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExplicitChange<NID, N>
@@ -150,7 +162,7 @@ where
     }
 }
 
-/// `add_learner()` adds one node and keeps the quorum lists.
+/// `add_learner()` adds one node and keeps every config with its quorum lists.
 impl<NID, N> RaftMembershipEdit<ExplicitMembership<NID, N>> for ExplicitChange<NID, N>
 where
     NID: NodeId,
@@ -168,6 +180,15 @@ where
         let Some(last) = membership.parts.last() else {
             return Err(EmptyMembership {}.into());
         };
+
+        // Only a change of a quorum list replaces the configs. A change of only nodes and roles
+        // keeps all of them, so it demotes no voter of an earlier config of a joint membership.
+        let changes_lists = self.read.is_some() || self.write.is_some();
+        if !changes_lists {
+            let target = membership.edit_nodes(self.node_change)?;
+            tracing::debug!("target membership: {}", target);
+            return Ok(target);
+        }
 
         let read = match self.read {
             None => last.read().clone(),

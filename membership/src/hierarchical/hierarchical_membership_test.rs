@@ -663,6 +663,106 @@ fn test_apply_edits_nodes() {
 }
 
 #[test]
+fn test_change_of_nodes_keeps_joint_configs() {
+    type StringChange = HierarchicalChange<u64, String>;
+    type Target = HierarchicalMembership<u64, String>;
+
+    let named = |ids: &[u64]| -> BTreeMap<u64, String> { ids.iter().map(|id| (*id, format!("n{id}"))).collect() };
+
+    // The two configs differ in groups and write sizes. Voters 1 and 2 are only in the old config,
+    // the goal holds learner 6, and old voter 2 and new voter 4 have set roles.
+    let old = Target::new(Group::of_voters(2, [1, 2, 3]), named(&[1, 2, 3])).unwrap();
+    let old = old.with_roles(btreemap! {2 => NodeRole::ReceiveLogs}).unwrap();
+    let goal_groups = Group::of_groups(2, [("a", Group::of_voters(1, [3])), ("b", Group::of_voters(2, [4, 5]))]);
+    let goal_with = |ids: &[u64]| {
+        let goal = Target::new(goal_groups.clone(), named(ids)).unwrap();
+        goal.with_roles(btreemap! {4 => NodeRole::ReceiveLogs}).unwrap()
+    };
+    let joint = RaftMembership::joint_with(&old, &goal_with(&[3, 4, 5, 6]));
+
+    for retain in [true, false] {
+        tracing::info!(retain, "Adding learner 7 keeps both trees and the voters of each");
+        {
+            let add = <StringChange as RaftMembershipEditOps<Target>>::add_learner(7, "n7".to_string());
+            let got = add.apply(&joint, retain).unwrap();
+            let want = RaftMembership::joint_with(&old, &goal_with(&[3, 4, 5, 6, 7]));
+            assert_eq!(want, got);
+
+            let voters: BTreeSet<u64> = got.read_quorum_set().ids().collect();
+            assert_eq!(btreeset! {1, 2, 3, 4, 5}, voters);
+            let learner = NodeRef {
+                node: &"n7".to_string(),
+                role: NodeRole::ReceiveLogs,
+                is_read_voter: false,
+                is_write_voter: false,
+            };
+            assert_eq!(Some(learner), got.get_node(&7));
+
+            // The quorums are unchanged, so OpenRaft appends the result without another joint.
+            let direct = joint.supports_direct_transition_to(&got);
+            assert!(direct);
+        }
+    }
+
+    tracing::info!("Adding a known node keeps its metadata and role: old voters 1, 2, new voter 4, learner 6");
+    {
+        for node_id in [1, 2, 4, 6] {
+            let add = <StringChange as RaftMembershipEditOps<Target>>::add_learner(node_id, "z".to_string());
+            let res = add.apply(&joint, true);
+            assert_eq!(Ok(joint.clone()), res, "add node {node_id}");
+        }
+    }
+
+    tracing::info!("A role set without a root group applies in every config: voter 5, old voter 1, voter 3 of both");
+    {
+        let roles = btreemap! {5 => NodeRole::ReceiveLogs};
+        let res = StringChange::default().with_roles(roles.clone()).apply(&joint, true);
+        let goal = goal_with(&[3, 4, 5, 6]).with_roles(roles).unwrap();
+        let want = RaftMembership::joint_with(&old, &goal);
+        assert_eq!(Ok(want), res);
+
+        let roles = btreemap! {1 => NodeRole::ReceiveLogs, 3 => NodeRole::ReceiveLogs};
+        let got = StringChange::default().with_roles(roles.clone()).apply(&joint, true).unwrap();
+        let old_with_roles = old.clone().with_roles(roles).unwrap();
+        let goal = goal_with(&[3, 4, 5, 6]).with_roles(btreemap! {3 => NodeRole::ReceiveLogs}).unwrap();
+        let want = RaftMembership::joint_with(&old_with_roles, &goal);
+        assert_eq!(want, got);
+        for node_id in [1, 3] {
+            let node = got.get_node(&node_id).unwrap();
+            assert_eq!(NodeRole::ReceiveLogs, node.role, "node {node_id}");
+        }
+    }
+
+    tracing::info!("Removing learner 6 drops it, and removing the node of old voter 1 fails");
+    {
+        let remove = |node_id: u64| StringChange {
+            node_change: NodeChange {
+                remove_nodes: btreeset! {node_id},
+                ..NodeChange::default()
+            },
+            ..StringChange::default()
+        };
+
+        let res = remove(6).apply(&joint, true);
+        let want = RaftMembership::joint_with(&old, &goal_with(&[3, 4, 5]));
+        assert_eq!(Ok(want), res);
+
+        let res = remove(1).apply(&joint, true);
+        let want = Err(MembershipError::from(NodeNotFound::new(1, Operation::None)));
+        assert_eq!(want, res);
+    }
+
+    tracing::info!("A change of the root group still gives one config, built from every known node");
+    {
+        let res = StringChange::groups(goal_groups.clone()).apply(&joint, true);
+        assert_eq!(Ok(goal_with(&[1, 2, 3, 4, 5, 6])), res);
+
+        let res = StringChange::groups(goal_groups.clone()).apply(&joint, false);
+        assert_eq!(Ok(goal_with(&[3, 4, 5, 6])), res);
+    }
+}
+
+#[test]
 fn test_removing_groups_retains_old_voters_as_learners() {
     let old = nine_voters();
 

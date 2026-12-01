@@ -24,10 +24,16 @@ use crate::errors::InvalidGrid;
 /// both. An invalid grid makes `apply()` return [`MembershipError::UserDefined`]. A voter without a
 /// node makes `apply()` return [`MembershipError::NodeNotFound`].
 ///
-/// A node of the result takes the role that `node_change.roles` or the last config sets for it, and
-/// otherwise the default for its status in the result: [`NodeRole::Campaigner`] `|`
-/// [`NodeRole::ReceiveLogs`] for a voter, and [`NodeRole::ReceiveLogs`] for every other node. A set
-/// role stays until a change sets another one: a voter with only [`NodeRole::ReceiveLogs`] that
+/// A change that sets a grid gives the result one config. A change that sets no grid, such as the
+/// one from [`add_learner()`], changes only nodes and roles, and keeps every config of a joint
+/// membership with its grid: it demotes no voter, so `retain` has no effect. It adds a new node to
+/// the last config, removes a node from every config, and sets each role of `node_change.roles` in
+/// every config that holds the node, so the node takes that role in the result.
+///
+/// A node of a result with one config takes the role that `node_change.roles` or the last config
+/// sets for it, and otherwise the default for its status in the result: [`NodeRole::Campaigner`]
+/// `|` [`NodeRole::ReceiveLogs`] for a voter, and [`NodeRole::ReceiveLogs`] for every other node. A
+/// set role stays until a change sets another one: a voter with only [`NodeRole::ReceiveLogs`] that
 /// becomes a learner, and later a voter again, still does not campaign. A role of
 /// `node_change.roles` equal to the default for the node's status clears the set role. A node of
 /// `node_change.roles` that the result lacks makes `apply()` return
@@ -63,6 +69,11 @@ use crate::errors::InvalidGrid;
 /// [`MembershipError::UserDefined`]: openraft::errors::MembershipError::UserDefined
 /// [`MembershipError::NodeNotFound`]: openraft::errors::MembershipError::NodeNotFound
 /// [`MembershipError::WriteVoterWithoutReceiveLogs`]: openraft::errors::MembershipError::WriteVoterWithoutReceiveLogs
+/// [`add_learner()`]: RaftMembershipEditOps::add_learner
+#[since(
+    version = "0.10.3",
+    change = "a change that sets no grid keeps every config of a joint membership"
+)]
 #[since(version = "0.10.0")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GridChange<NID, N>
@@ -128,7 +139,7 @@ where
     }
 }
 
-/// `add_learner()` adds one node and keeps the grid.
+/// `add_learner()` adds one node and keeps every config with its grid.
 impl<NID, N> RaftMembershipEdit<GridMembership<NID, N>> for GridChange<NID, N>
 where
     NID: NodeId,
@@ -143,14 +154,18 @@ where
     ) -> Result<GridMembership<NID, N>, MembershipError<NID, Self::Error>> {
         tracing::debug!("GridChange::apply: change: {}", self);
 
-        let Some(last) = membership.parts.last() else {
+        if membership.parts.is_empty() {
             return Err(EmptyMembership {}.into());
-        };
+        }
 
-        let (read, write) = match self.grid {
-            None => (last.read().clone(), last.write().clone()),
-            Some(grid) => GridMembership::<NID, N>::rules_from_grid(grid)?,
+        // Only a change of the grid replaces the configs. A change of only nodes and roles keeps
+        // all of them, so it demotes no voter of an earlier config of a joint membership.
+        let Some(grid) = self.grid else {
+            let target = membership.edit_nodes(self.node_change)?;
+            tracing::debug!("target membership: {}", target);
+            return Ok(target);
         };
+        let (read, write) = GridMembership::<NID, N>::rules_from_grid(grid)?;
 
         let target = membership.replace_config((read, write), self.node_change, retain)?;
         tracing::debug!("target membership: {}", target);

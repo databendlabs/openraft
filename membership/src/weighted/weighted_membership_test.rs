@@ -513,6 +513,109 @@ fn test_apply() {
 }
 
 #[test]
+fn test_change_of_nodes_keeps_joint_configs() {
+    type Change = WeightedChange<u64, String>;
+    type Target = WeightedMembership<u64, String>;
+
+    let named = |ids: &[u64]| -> BTreeMap<u64, String> { ids.iter().map(|id| (*id, format!("n{id}"))).collect() };
+
+    // The two configs differ in weights and write weight. Voters 1 and 2 are only in the old
+    // config, the goal holds learner 6, and old voter 2 and new voter 4 have set roles.
+    let old = Target::new(btreemap! {1 => 1, 2 => 1, 3 => 1}, 2, named(&[1, 2, 3])).unwrap();
+    let old = old.with_roles(btreemap! {2 => NodeRole::ReceiveLogs}).unwrap();
+    let goal_weights = btreemap! {3 => 2, 4 => 1, 5 => 1};
+    let goal_with = |write_weight: u64, ids: &[u64]| {
+        let goal = Target::new(goal_weights.clone(), write_weight, named(ids)).unwrap();
+        goal.with_roles(btreemap! {4 => NodeRole::ReceiveLogs}).unwrap()
+    };
+    let joint = RaftMembership::joint_with(&old, &goal_with(3, &[3, 4, 5, 6]));
+
+    for retain in [true, false] {
+        tracing::info!(retain, "Adding learner 7 keeps both configs and the voters of each");
+        {
+            let add = <Change as RaftMembershipEditOps<Target>>::add_learner(7, "n7".to_string());
+            let got = add.apply(&joint, retain).unwrap();
+            let want = RaftMembership::joint_with(&old, &goal_with(3, &[3, 4, 5, 6, 7]));
+            assert_eq!(want, got);
+
+            let voters: BTreeSet<u64> = got.read_quorum_set().ids().collect();
+            assert_eq!(btreeset! {1, 2, 3, 4, 5}, voters);
+            let learner = NodeRef {
+                node: &"n7".to_string(),
+                role: NodeRole::ReceiveLogs,
+                is_read_voter: false,
+                is_write_voter: false,
+            };
+            assert_eq!(Some(learner), got.get_node(&7));
+
+            // The quorums are unchanged, so OpenRaft appends the result without another joint.
+            let direct = joint.supports_direct_transition_to(&got);
+            assert!(direct);
+        }
+    }
+
+    tracing::info!("Adding a known node keeps its metadata and role: old voters 1, 2, new voter 4, learner 6");
+    {
+        for node_id in [1, 2, 4, 6] {
+            let add = <Change as RaftMembershipEditOps<Target>>::add_learner(node_id, "z".to_string());
+            let res = add.apply(&joint, true);
+            assert_eq!(Ok(joint.clone()), res, "add node {node_id}");
+        }
+    }
+
+    tracing::info!("Removing learner 6 drops it, and removing the node of old voter 1 fails");
+    {
+        let remove = |node_id: u64| WeightedChange {
+            node_change: NodeChange {
+                remove_nodes: btreeset! {node_id},
+                ..NodeChange::default()
+            },
+            ..WeightedChange::default()
+        };
+
+        let res = remove(6).apply(&joint, true);
+        let want = RaftMembership::joint_with(&old, &goal_with(3, &[3, 4, 5]));
+        assert_eq!(Ok(want), res);
+
+        let res = remove(1).apply(&joint, true);
+        let want = Err(MembershipError::from(NodeNotFound::new(1, Operation::None)));
+        assert_eq!(want, res);
+    }
+
+    tracing::info!("A role applies in every config that holds the node: old voter 1 and voter 3 stop campaigning");
+    {
+        let roles = btreemap! {1 => NodeRole::ReceiveLogs, 3 => NodeRole::ReceiveLogs};
+        let change = WeightedChange {
+            node_change: NodeChange::default().with_roles(roles.clone()),
+            ..WeightedChange::default()
+        };
+        let got = change.apply(&joint, true).unwrap();
+
+        let old_with_roles = old.clone().with_roles(roles).unwrap();
+        let goal = goal_with(3, &[3, 4, 5, 6]);
+        let goal_with_roles = goal.with_roles(btreemap! {3 => NodeRole::ReceiveLogs}).unwrap();
+        let want = RaftMembership::joint_with(&old_with_roles, &goal_with_roles);
+        assert_eq!(want, got);
+
+        for node_id in [1, 3] {
+            let role = got.get_node(&node_id).map(|node| node.role);
+            assert_eq!(Some(NodeRole::ReceiveLogs), role, "role of node {node_id}");
+        }
+    }
+
+    tracing::info!("A change of the write weight still gives one config, built from the last config");
+    {
+        let res = WeightedChange::write_weight(2).apply(&joint, true);
+        let want = goal_with(2, &[1, 2, 3, 4, 5, 6]);
+        assert_eq!(Ok(want), res);
+
+        let res = WeightedChange::write_weight(2).apply(&joint, false);
+        let want = goal_with(2, &[3, 4, 5, 6]);
+        assert_eq!(Ok(want), res);
+    }
+}
+
+#[test]
 fn test_joint_keeps_old_roles_and_target_restores_new_roles() {
     let old = Membership::new(btreemap! {1 => 2, 2 => 1}, 2, btreeset! {1, 2, 3}).unwrap();
 

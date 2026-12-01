@@ -383,6 +383,53 @@ fn test_apply() {
 }
 
 #[test]
+fn test_add_learner_keeps_joint_configs() {
+    type Members = ExplicitMembership<u64, u64>;
+    type Change = ExplicitChange<u64, u64>;
+
+    // Voter 1 only votes and voter 3 only stores entries in the old config. In the goal, voter 3
+    // only votes and voter 5 only stores entries.
+    let nodes = btreemap! {1 => 10, 2 => 20, 3 => 30};
+    let old = Members::new([btreeset! {1, 2}], [btreeset! {2, 3}], nodes).unwrap();
+    let nodes = btreemap! {3 => 30, 4 => 40, 5 => 50};
+    let goal = Members::new([btreeset! {3, 4}], [btreeset! {4, 5}], nodes).unwrap();
+    let joint = old.joint_with(&goal);
+
+    tracing::info!("A new learner joins the last config, and every config keeps its lists");
+    {
+        let nodes = btreemap! {3 => 30, 4 => 40, 5 => 50, 7 => 70};
+        let goal_with_seven = Members::new([btreeset! {3, 4}], [btreeset! {4, 5}], nodes).unwrap();
+        let want = old.joint_with(&goal_with_seven);
+        for retain in [true, false] {
+            let change = <Change as RaftMembershipEditOps<Members>>::add_learner(7, 70);
+            let got = change.apply(&joint, retain).unwrap();
+            assert_eq!(want, got, "retain: {retain}");
+
+            let read_voter = got.get_node(&1).unwrap();
+            assert!(read_voter.is_read_voter && !read_voter.is_write_voter);
+            let direct = joint.supports_direct_transition_to(&got);
+            assert!(direct);
+        }
+    }
+
+    tracing::info!("Adding a voter of the old config only, or of both configs, changes nothing");
+    {
+        for (node_id, node) in [(1, 11), (3, 31)] {
+            let change = <Change as RaftMembershipEditOps<Members>>::add_learner(node_id, node);
+            let res = change.apply(&joint, true);
+            assert_eq!(Ok(joint.clone()), res, "node {node_id}");
+        }
+    }
+
+    tracing::info!("A change of the lists still gives the result one config");
+    {
+        let change = Change::quorums(vec![btreeset! {3, 4}], vec![btreeset! {4, 5}]);
+        let res = change.apply(&joint, false);
+        assert_eq!(Ok(goal), res);
+    }
+}
+
+#[test]
 fn test_joint_keeps_old_roles_and_target_restores_new_roles() {
     let nodes = btreeset! {1, 2, 3};
     let old = Membership::new([btreeset! {1, 2}], [btreeset! {1, 2}], nodes.clone()).unwrap();

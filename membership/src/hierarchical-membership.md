@@ -272,9 +272,10 @@ change builds it:
   other pair. The read rule and the write rule of a config exceed every member
   count by exactly 1, so [`read_write_quorums_intersect()`] returns
   `Some(true)` for the target of every change.
-- [`HierarchicalChange`] builds a new write rule from the root group that it
-  sets, or keeps the write rule of the last config. It then derives the read
-  rule from the write rule.
+- [`HierarchicalChange`] builds one config with a new write rule from the root
+  group that it sets, and derives the read rule from the write rule. A change
+  that sets no root group edits only nodes and roles: it keeps every config
+  with its rules, also the earlier configs of a joint config.
 
 [`HierarchicalMembership`]: crate::HierarchicalMembership
 [`HierarchicalMembership::new()`]: crate::HierarchicalMembership::new

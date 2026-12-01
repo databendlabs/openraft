@@ -27,6 +27,11 @@ use crate::quorum::QuorumSet;
 /// [`MembershipError::UserDefined`]. A voter without a node makes `apply()` return
 /// [`MembershipError::NodeNotFound`].
 ///
+/// A change that sets the voters or the write size gives the target one config: the voters and
+/// the write size of the last config, with the ones that the change sets replaced. A change that
+/// sets neither, such as the one from [`add_learner()`], changes only nodes: it keeps every config
+/// of a joint membership with its write size, so it demotes no voter and `retain` has no effect.
+///
 /// # Examples
 ///
 /// ```
@@ -54,6 +59,11 @@ use crate::quorum::QuorumSet;
 /// [`ThresholdMembership`]: crate::ThresholdMembership
 /// [`MembershipError::UserDefined`]: openraft::errors::MembershipError::UserDefined
 /// [`MembershipError::NodeNotFound`]: openraft::errors::MembershipError::NodeNotFound
+/// [`add_learner()`]: RaftMembershipEditOps::add_learner
+#[since(
+    version = "0.10.3",
+    change = "a change of only nodes keeps every config of a joint membership"
+)]
 #[since(version = "0.10.0")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThresholdChange<NID, N>
@@ -165,16 +175,27 @@ where
         let mut nodes = membership.nodes.clone();
         node_change.edit_nodes(&mut nodes);
 
-        let voters = match self.voters {
-            None => last_write.id_set().clone(),
-            Some(voters) => Arc::new(voters),
+        // Only a change of the voters or the write size replaces the configs. A change of only
+        // nodes keeps all of them, so it demotes no voter of an earlier config of a joint.
+        let changes_configs = self.voters.is_some() || self.write_size.is_some();
+        let mut target = if changes_configs {
+            let voters = match self.voters {
+                None => last_write.id_set().clone(),
+                Some(voters) => Arc::new(voters),
+            };
+
+            let write_size = self.write_size.unwrap_or(last_write.quorum_size());
+            let voter_count = voters.len() as u64;
+            let write_size = ThresholdMembership::<NID, N>::check_write_size(voter_count, write_size)?;
+
+            ThresholdMembership::from_configs([(voters, write_size)], nodes)
+        } else {
+            ThresholdMembership {
+                read: membership.read.clone(),
+                write: membership.write.clone(),
+                nodes,
+            }
         };
-
-        let write_size = self.write_size.unwrap_or(last_write.quorum_size());
-        let voter_count = voters.len() as u64;
-        let write_size = ThresholdMembership::<NID, N>::check_write_size(voter_count, write_size)?;
-
-        let mut target = ThresholdMembership::from_configs([(voters, write_size)], nodes);
         target.ensure_voters_have_nodes()?;
 
         if !retain {

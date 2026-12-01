@@ -152,6 +152,48 @@ where
         Ok(target)
     }
 
+    /// Returns this membership with the node edits in `change` applied to every config, keeping
+    /// the rules of each config, so no node changes its voter status.
+    ///
+    /// A node of `change.add_nodes` that is not active joins the last config with no set role,
+    /// and an active node keeps its metadata and its roles. A membership without a config gains no
+    /// node. A node of `change.remove_nodes` leaves every config, so a node in both is removed.
+    /// Each node of `change.roles` takes its role in every config that holds it, so `get_node()`
+    /// gives it that role even where an earlier config counts it as a voter.
+    ///
+    /// Returns [`NodeNotFound`] for a voter whose node the edit removes, and then for the first
+    /// node of `change.roles` that the result does not hold as an active node.
+    pub(crate) fn edit_nodes(&self, change: NodeChange<Q::Id, N>) -> Result<Self, NodeNotFound<Q::Id>> {
+        let mut target = self.clone();
+
+        if let Some(last) = target.parts.last_mut() {
+            for (node_id, node) in change.add_nodes {
+                if self.get_node(&node_id).is_none() {
+                    last.nodes.insert(node_id, (node, None));
+                }
+            }
+        }
+
+        for config in &mut target.parts {
+            for node_id in &change.remove_nodes {
+                config.nodes.remove(node_id);
+            }
+            config.ensure_voters_have_nodes()?;
+        }
+
+        for node_id in change.roles.keys() {
+            if target.get_node(node_id).is_none() {
+                return Err(NodeNotFound::new(node_id.clone(), Operation::None));
+            }
+        }
+        for config in &mut target.parts {
+            let mut roles = change.roles.clone();
+            roles.retain(|node_id, _| config.nodes.contains_key(node_id));
+            config.set_roles(roles)?;
+        }
+        Ok(target)
+    }
+
     /// Returns `goal` without the voters of this membership that are learners of `goal`, as
     /// [`NodeRef::is_learner()`] defines them. Such a node leaves every config of `goal`.
     pub(crate) fn drop_voters_demoted_to_learners(&self, mut goal: Self) -> Self {
