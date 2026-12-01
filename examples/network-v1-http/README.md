@@ -41,13 +41,13 @@ therefore wraps the V1 implementation with `into_v2()`:
 ```rust
 impl<C, SD> RaftNetworkFactory<C> for NetworkFactory<SD>
 where
-    C: RaftTypeConfig<Node = BasicNode>,
+    C: RaftTypeConfig<Node = NodeInfo>,
     SD: AsyncRead + AsyncWrite + AsyncSeek + Unpin + OptionalSend + 'static,
 {
     type Network = Adapter<C, Network<C>, SD>;
 
-    async fn new_client(&mut self, target: C::NodeId, node: &BasicNode) -> Self::Network {
-        let addr = node.addr.clone();
+    async fn new_client(&mut self, target: C::NodeId, node: &NodeInfo) -> Self::Network {
+        let addr = node.raft_addr.clone();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
 
         Network { addr, client, target }.into_v2()
