@@ -76,7 +76,10 @@ where C: RaftTypeConfig
     ///
     /// # Returns
     ///
-    /// - `Ok(response)` with the current vote on success
+    /// - `Ok(response)` for the final `done` chunk: the response that
+    ///   `Raft::install_full_snapshot()` returned, whose vote tells the sender whether a higher
+    ///   vote rejected the snapshot
+    /// - `Ok(response)` with the current vote for any other chunk
     /// - `Err(RaftError::APIError(InstallSnapshotError::SnapshotMismatch(...)))` if chunks arrive
     ///   out of order
     /// - `Err(RaftError::Fatal(...))` on fatal errors
@@ -165,10 +168,14 @@ where
                 snapshot: data,
             };
 
-            self.install_full_snapshot(vote.clone(), snapshot).await.map_err(RaftError::Fatal)?;
+            let resp = self.install_full_snapshot(vote, snapshot).await.map_err(RaftError::Fatal)?;
+
+            // Return the installation's own response: metrics are published later, so they can
+            // still hold an older vote and hide a rejection by a higher vote.
+            return Ok(resp.into());
         }
 
-        // Return response with current vote from metrics
+        // An intermediate chunk installs nothing: reply with the current vote from metrics.
         let my_vote = self.metrics().borrow_watched().vote.clone();
 
         Ok(InstallSnapshotResponse { vote: my_vote })
