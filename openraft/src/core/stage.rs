@@ -24,11 +24,13 @@ pub enum Stage {
     /// The gap from `Received` includes the wait for the core to run the queued append command.
     Submitted = 2,
 
-    /// When `RaftCore` handles the notification that local log I/O has completed,
+    /// When `RaftCore` handles the notification that a log store append has completed,
     /// not when the storage callback runs.
     ///
-    /// For a storage append, the gap from `Submitted` includes both storage I/O and the
-    /// time it takes for the completion notification to reach and be processed by the core.
+    /// The gap from `Submitted` includes both storage I/O and the time it takes for the
+    /// completion notification to reach and be processed by the core. An I/O progress update
+    /// that writes no log, such as for a new leader's empty append over stored logs, records
+    /// nothing.
     Persisted = 3,
 
     /// When `RaftCore` starts `SaveCommittedAndApply` for the entry, before saving the

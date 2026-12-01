@@ -2313,7 +2313,7 @@ where
                 return Err(Fatal::StorageError(error));
             }
 
-            Notification::LocalIO { io_id } => self.handle_local_io(io_id),
+            Notification::LocalIO { io_id, appended } => self.handle_local_io(io_id, appended),
             Notification::LogPurged { upto } => {
                 self.engine.state.purge_progress_mut().flush(upto);
             }
@@ -2473,15 +2473,22 @@ where
         Some(wake_at)
     }
 
-    /// Handle [`Notification::LocalIO`]: a local log or vote write reached the disk.
-    fn handle_local_io(&mut self, io_id: IOId<C>) {
+    /// Handle [`Notification::LocalIO`]: a local log or vote write reached the disk, or an IO
+    /// progress update that writes no log ran. `appended` is `true` only for a log append.
+    fn handle_local_io(&mut self, io_id: IOId<C>, appended: bool) {
         self.engine.state.log_progress_mut().try_flush(io_id.clone());
 
         match io_id {
             IOId::Log(log_io_id) => {
+                // Only an append persists logs. An IO progress update, such as for a new leader's
+                // empty append, covers logs that an earlier append persisted and recorded:
+                // recording them again would move their persisted time past their apply, or drop
+                // the records of the logs after them.
+                //
                 // A flush of logs that a truncation discarded meanwhile records nothing: it would
                 // give their timestamps to the logs that replace them.
-                if let Some(ref log_id) = log_io_id.log_id
+                if appended
+                    && let Some(ref log_id) = log_io_id.log_id
                     && self.engine.state.has_log_id(log_id.clone())
                 {
                     self.runtime_stats.record_log_stage_now(Stage::Persisted, log_id.index() + 1);
@@ -2736,7 +2743,7 @@ where
 
         self.engine.state.log_progress_mut().submit(io_id.clone());
 
-        let notify = Notification::LocalIO { io_id };
+        let notify = Notification::LocalIO { io_id, appended: false };
 
         self.notifications.enqueue(notify);
     }
@@ -2799,7 +2806,7 @@ where
         self.engine.state.log_progress_mut().submit(io_id.clone());
         self.log_store.save_vote(&vote).await.sto_write_vote()?;
 
-        self.notifications.enqueue(Notification::LocalIO { io_id });
+        self.notifications.enqueue(Notification::LocalIO { io_id, appended: false });
 
         // If a non-committed vote is saved,
         // there may be a candidate waiting for the response.

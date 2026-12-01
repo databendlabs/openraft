@@ -389,6 +389,82 @@ async fn runtime_stats_replacement_before_the_retained_history_is_observed() -> 
     Ok(())
 }
 
+/// A new leader's empty append after a follower's applied log writes no log, so it records no
+/// stage: the applied log keeps the persisted time its write recorded. A replacement that the
+/// leader then writes at a reused index is observed.
+#[tracing::instrument]
+#[test_harness::test(harness = ut_harness)]
+async fn runtime_stats_empty_append_of_a_new_leader_records_no_stage() -> Result<()> {
+    let config = Config {
+        enable_tick: false,
+        enable_elect: false,
+        enable_heartbeat: false,
+        snapshot_policy: SnapshotPolicy::Never,
+        ..Default::default()
+    };
+    let mut router = RaftRouter::new(config)?;
+    router.new_raft_node(1).await?;
+    let n1 = router.get_raft_handle(&1)?;
+
+    tracing::info!("--- append a committed log 0 and an uncommitted log 1 of term 1, and keep their stages");
+    let before = {
+        append_blank(&n1, 1, None, 0, true).await?;
+        router.wait(&1).applied_index(Some(0), "log 0 is applied").await?;
+        append_blank(&n1, 1, Some(log_id(1, 0, 0)), 1, false).await?;
+
+        let stats = n1.runtime_stats().await?;
+        assert_eq!(vec![0..1], log_stage_ranges(&stats), "segments: {}", stats.log_stage);
+        assert_eq!([1; 6], log_stage_totals(&stats));
+        stats
+    };
+
+    tracing::info!("--- the leader of term 2 sends an empty append after log 0, which writes no log");
+    {
+        let request = AppendEntriesRequest {
+            vote: Vote::new_committed(2, 0),
+            prev_log_id: Some(log_id(1, 0, 0)),
+            entries: vec![],
+            leader_commit: Some(log_id(1, 0, 0)),
+        };
+        let reply = n1.append_entries(request).await?;
+        assert_eq!(Ok(Some(log_id(1, 0, 0))), reply);
+    }
+
+    tracing::info!("--- the empty append leaves the stages and the histograms unchanged");
+    {
+        let after = n1.runtime_stats().await?;
+        assert_eq!(
+            before.log_stage, after.log_stage,
+            "before: {}\nafter: {}",
+            before.log_stage, after.log_stage
+        );
+        assert_eq!(before.log_stage_histograms, after.log_stage_histograms);
+    }
+
+    tracing::info!("--- the leader of term 2 replaces log 1 with a committed log 1 of term 2, which writes a log");
+    {
+        append_blank(&n1, 2, Some(log_id(1, 0, 0)), 1, true).await?;
+        router.wait(&1).applied_index(Some(1), "the replacement is applied").await?;
+    }
+
+    tracing::info!("--- the replacement adds a segment, and log 0 keeps its stages");
+    {
+        let stats = n1.runtime_stats().await?;
+        assert_eq!(
+            vec![0..1, 1..2],
+            log_stage_ranges(&stats),
+            "segments: {}",
+            stats.log_stage
+        );
+        assert_eq!([2; 6], log_stage_totals(&stats));
+
+        let log_0 = |stats: &RuntimeStats<TypeConfig>| stats.log_stage.segments().next().map(|seg| seg.values);
+        assert_eq!(log_0(&before), log_0(&stats));
+    }
+
+    Ok(())
+}
+
 /// A log store that hands the flush callbacks of its first `held` appends to the test, in order,
 /// and flushes the later ones at once.
 ///

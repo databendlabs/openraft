@@ -486,9 +486,10 @@ async fn io_completion_forwarder<C>(
             break;
         };
 
-        // Forward the result to notification channel
+        // Forward the result to notification channel. The watch carries only the completions of
+        // log store appends.
         let notification = match result {
-            Ok(io_id) => Notification::LocalIO { io_id },
+            Ok(io_id) => Notification::LocalIO { io_id, appended: true },
             Err(storage_error) => Notification::StorageError { error: storage_error },
         };
 
