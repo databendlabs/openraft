@@ -2,10 +2,12 @@ use std::collections::BTreeMap;
 
 use futures::StreamExt;
 use futures::channel::mpsc;
+use openraft::type_config::TypeConfigExt;
 
 use crate::GroupId;
 use crate::NodeId;
 use crate::StateMachineStore;
+use crate::TypeConfig;
 use crate::api;
 use crate::append_batcher::AppendBatcher;
 use crate::encode;
@@ -65,6 +67,11 @@ impl Node {
 
     /// Run the node message dispatcher.
     /// Routes incoming messages to the correct group based on group_id.
+    ///
+    /// It handles one message at a time, in arrival order, so that each group submits its
+    /// AppendEntries requests in the order they arrive. A transfer-leader request is the exception:
+    /// its handler runs in a task of its own, because on the designated successor it waits for log
+    /// entries that may arrive through this same inbox after the request.
     pub async fn run(mut self) -> Option<()> {
         loop {
             let msg = self.rx.next().await?;
@@ -113,7 +120,15 @@ impl Node {
                 "/raft/snapshot" => api::snapshot(group, payload).await,
                 "/raft/vote" => api::vote(group, payload).await,
                 "/raft/pre-vote" => api::pre_vote(group, payload).await,
-                "/raft/transfer_leader" => api::transfer_leader(&group.raft, payload).await,
+                "/raft/transfer_leader" => {
+                    // Its wait may need messages queued behind it, so run it outside this loop.
+                    let raft = group.raft.clone();
+                    TypeConfig::spawn(async move {
+                        let res = api::transfer_leader(&raft, payload).await;
+                        let _ = response_tx.send(res);
+                    });
+                    continue;
+                }
 
                 // Management API
                 "/mng/add-learner" => api::add_learner(group, payload).await,
