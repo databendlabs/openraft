@@ -1,4 +1,5 @@
-//! Exercise retry timing at stream setup, before the transport polls any input.
+//! Exercise retry timing: at stream setup, before the transport polls any input, and after a
+//! session whose answers confirm no log beyond the matching point the task knew.
 
 use std::time::Duration;
 
@@ -19,13 +20,17 @@ use super::expect_failed;
 use super::spawn_replication;
 use super::spawn_replication_with_config;
 use crate::Config;
+use crate::core::notification::Notification;
 use crate::engine::testing::log_id;
 use crate::errors::RPCError;
 use crate::errors::Unreachable;
+use crate::log_id_range::LogIdRange;
 use crate::progress::inflight_id::InflightId;
 use crate::replication::EXHAUSTED_BACKOFF_DELAY;
 use crate::replication::replicate::Replicate;
+use crate::replication::response::ReplicationResult;
 use crate::type_config::TypeConfigExt;
+use crate::type_config::alias::MpscReceiverOf;
 
 const TIMER_SLACK: Duration = Duration::from_millis(10);
 
@@ -51,6 +56,37 @@ fn publish_plan(h: &Harness, attempt: u64) -> InflightId {
     plan
 }
 
+/// Wait for the report that the target acknowledged the plan `inflight_id` through `index`,
+/// skipping the heartbeat progress that comes before it.
+async fn expect_acked(notifications: &mut MpscReceiverOf<C, Notification<C>>, inflight_id: InflightId, index: u64) {
+    let notification = loop {
+        let notification = C::timeout(TIMER_SLACK, notifications.recv()).await.unwrap().unwrap();
+        if !matches!(notification, Notification::HeartbeatProgress { .. }) {
+            break notification;
+        }
+    };
+
+    let acked = match &notification {
+        Notification::ReplicationProgress {
+            progress,
+            inflight_id: id,
+            ..
+        } => {
+            let matching = match &progress.result {
+                Ok(ReplicationResult(Ok(matching))) => *matching,
+                _ => None,
+            };
+            *id == Some(inflight_id) && matching == Some(log_id(1, 1, index))
+        }
+        _ => false,
+    };
+    assert!(
+        acked,
+        "expect plan {} acknowledged through index {}, got: {}",
+        inflight_id, index, notification
+    );
+}
+
 #[test]
 fn failed_stream_setup_backs_off_before_retrying() {
     let custom_delay = Duration::from_millis(100);
@@ -64,7 +100,11 @@ fn failed_stream_setup_backs_off_before_retrying() {
                 backoff: Some("150ms ...150ms".to_string()),
                 ..Default::default()
             };
-            let session = Session::SetupThenSequential { failures: 2, backoff };
+            let session = Session::SetupThenSequential {
+                failures: 2,
+                backoff,
+                accept_entries: true,
+            };
             let (mut h, _channels) = spawn_replication_with_config(true, false, session, config);
 
             tracing::info!(?delays, "--- fail the initial setup before the transport polls input");
@@ -120,6 +160,7 @@ fn stream_setup_backoff_can_be_reset_or_canceled() {
             let session = Session::SetupThenSequential {
                 failures: 1,
                 backoff: Some(vec![Duration::from_secs(5)]),
+                accept_entries: true,
             };
             let (mut h, _channels) = spawn_replication(true, false, session);
 
@@ -263,4 +304,99 @@ fn failed_pipelined_session_does_not_skip_backoff_step() {
             );
         }
     });
+}
+
+/// RaftCore sends a probe again when its answer leaves the matching point where it was. Here the
+/// target accepts no entry and confirms only the probe's `prev`, the matching point the task
+/// already knew, which completes the probe. The task must wait on the backoff before it sends the
+/// probe again: the network's policy, or `Config::backoff` when the network has none.
+#[test]
+fn probe_that_confirms_nothing_new_backs_off() {
+    let custom_delay = Duration::from_millis(100);
+    let config_delay = Duration::from_millis(150);
+    for (backoff, delay) in [(Some(vec![custom_delay]), custom_delay), (None, config_delay)] {
+        run_paused(async move {
+            let config = Config {
+                backoff: Some("150ms ...150ms".to_string()),
+                ..Default::default()
+            };
+            let session = Session::SetupThenSequential {
+                failures: 0,
+                backoff,
+                accept_entries: false,
+            };
+            let (mut h, _channels) = spawn_replication_with_config(true, false, session, config);
+            let probe = LogIdRange::new(Some(log_id(1, 1, 5)), Some(log_id(1, 1, 9)));
+
+            tracing::info!(
+                %probe,
+                "--- probe after index 5, the matching point the task knows: the target confirms only index 5"
+            );
+            {
+                let start = Instant::now();
+                let plan = InflightId::new(1);
+                h.replicate_tx.send(Some(Replicate::new_probe(probe, plan))).unwrap();
+                expect_acked(&mut h.notifications, plan, 5).await;
+                assert!(start.elapsed() < TIMER_SLACK, "the first probe is not delayed");
+            }
+
+            tracing::info!(
+                %probe,
+                ?delay,
+                "--- RaftCore sends the same probe again: it waits for the backoff delay"
+            );
+            {
+                let start = Instant::now();
+                let plan = InflightId::new(2);
+                h.replicate_tx.send(Some(Replicate::new_probe(probe, plan))).unwrap();
+                C::timeout(delay + TIMER_SLACK, h.opened.wait_until_ge(&2)).await.unwrap().unwrap();
+                assert!(
+                    start.elapsed() >= delay,
+                    "the probe was sent again before its backoff delay"
+                );
+                expect_acked(&mut h.notifications, plan, 5).await;
+            }
+        });
+    }
+}
+
+/// A probe whose answer raises the matching point moves RaftCore's search, so the next plan opens
+/// at once, under a backoff policy of 5 seconds. The target either accepts an entry after the
+/// probe's `prev`, or confirms only a `prev` above the matching point the task knew.
+#[test]
+fn probe_that_raises_matching_does_not_back_off() {
+    // The `prev` of the probe, whether the target accepts entries, and the index it acknowledges.
+    for (prev, accept_entries, acked) in [(5, true, 6), (9, false, 9)] {
+        run_paused(async move {
+            let session = Session::SetupThenSequential {
+                failures: 0,
+                backoff: Some(vec![Duration::from_secs(5)]),
+                accept_entries,
+            };
+            let (mut h, _channels) = spawn_replication(true, false, session);
+
+            tracing::info!(
+                prev,
+                accept_entries,
+                acked,
+                "--- probe after index {prev}; the task knows matching through index 5"
+            );
+            {
+                let probe = LogIdRange::new(Some(log_id(1, 1, prev)), Some(log_id(1, 1, prev + 4)));
+                let plan = InflightId::new(1);
+                h.replicate_tx.send(Some(Replicate::new_probe(probe, plan))).unwrap();
+                expect_acked(&mut h.notifications, plan, acked).await;
+            }
+
+            tracing::info!(
+                acked,
+                "--- the next probe starts at the raised matching point: it opens at once"
+            );
+            {
+                let probe = LogIdRange::new(Some(log_id(1, 1, acked)), Some(log_id(1, 1, acked + 4)));
+                h.replicate_tx.send(Some(Replicate::new_probe(probe, InflightId::new(2)))).unwrap();
+                C::timeout(TIMER_SLACK, h.opened.wait_until_ge(&2)).await.unwrap().unwrap();
+            }
+        });
+    }
 }
