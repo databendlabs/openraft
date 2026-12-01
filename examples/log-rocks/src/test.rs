@@ -1,21 +1,31 @@
+use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::ops::Bound;
 use std::ops::RangeBounds;
+use std::path::Path;
 use std::pin::pin;
 use std::sync::Arc;
 
 use futures_util::StreamExt;
+use futures_util::stream;
+use openraft::LogState;
 use openraft::OptionalSend;
 use openraft::RaftLogReader;
+use openraft::RaftSnapshotBuilder;
+use openraft::RaftState;
 use openraft::StorageError;
+use openraft::StorageHelper;
+use openraft::Vote;
 use openraft::alias::LogIdOf;
 use openraft::entry::RaftEntry;
 use openraft::storage::IOFlushed;
 use openraft::storage::RaftLogStorage;
+use openraft::storage::RaftStateMachine;
 use openraft::testing::blank_ent;
 use openraft::testing::log::StoreBuilder;
 use openraft::testing::log::Suite;
 use openraft::testing::log_id;
+use openraft::testing::membership_ent;
 use openraft::type_config::TypeConfigExt;
 use openraft_memstore::BlockConfig;
 use openraft_memstore::MemStateMachine;
@@ -24,6 +34,7 @@ use tempfile::TempDir;
 
 use crate::RocksLogStore;
 use crate::id_to_bin;
+use crate::meta;
 
 /// Builds a `RocksLogStore` in a fresh temporary directory, which lives as long as the test.
 struct RocksStoreBuilder {}
@@ -80,6 +91,35 @@ where RB: RangeBounds<u64> + Clone + Debug + OptionalSend {
 async fn read_indexes<RB>(store: &mut RocksLogStore<TypeConfig>, range: RB) -> Vec<u64>
 where RB: RangeBounds<u64> + Clone + Debug + OptionalSend {
     read_log_ids(store, range).await.iter().map(|log_id| log_id.index()).collect()
+}
+
+fn log_state(
+    last_purged_log_id: Option<LogIdOf<TypeConfig>>,
+    last_log_id: Option<LogIdOf<TypeConfig>>,
+) -> LogState<TypeConfig> {
+    LogState {
+        last_purged_log_id,
+        last_log_id,
+    }
+}
+
+/// Closes `store` and opens it again at `path`, as a restart does. Then it recovers the initial
+/// state with a state machine that has applied a membership entry at index 10 of term 1 and holds
+/// a snapshot through it.
+async fn restart_with_snapshot_at_10(
+    store: RocksLogStore<TypeConfig>,
+    path: &Path,
+) -> (RocksLogStore<TypeConfig>, RaftState<TypeConfig>) {
+    drop(store);
+    let mut store = RocksLogStore::<TypeConfig>::open(path).unwrap();
+
+    let mut sm = Arc::new(MemStateMachine::new(BlockConfig::default()));
+    let entry = membership_ent::<TypeConfig>(1, 1, 10, vec![BTreeSet::from([1])]);
+    sm.apply(stream::iter([Ok((entry, None))])).await.unwrap();
+    sm.get_snapshot_builder().await.build_snapshot().await.unwrap();
+
+    let state = StorageHelper::new(&mut store, &mut sm).with_id(1).get_initial_state().await.unwrap();
+    (store, state)
 }
 
 /// Every kind of range bound reads exactly the stored entries inside it, including around purged
@@ -189,6 +229,156 @@ fn test_entries_stream_returns_a_read_error_then_ends() {
         {
             let res = store.try_get_log_entries(1..=5).await;
             assert!(res.is_err());
+        }
+    });
+}
+
+/// A purge removes the entries through its log ID. Once no entry is left after it, the purge point
+/// is also the last log ID, and the store reports the same state after it is reopened.
+#[test]
+fn test_purge_below_at_and_beyond_the_tail() {
+    TypeConfig::run(async {
+        let temp_dir = TempDir::new().unwrap();
+        let mut store = RocksLogStore::<TypeConfig>::open(temp_dir.path()).unwrap();
+        append(&mut store, 1, 1..=5).await;
+
+        tracing::info!("--- purge below the tail, through index 2: entries 3..=5 remain");
+        {
+            store.purge(log_id_1(1, 2)).await.unwrap();
+            let want = log_state(Some(log_id_1(1, 2)), Some(log_id_1(1, 5)));
+            assert_eq!(want, store.get_log_state().await.unwrap());
+            assert_eq!(vec![3, 4, 5], read_indexes(&mut store, ..).await);
+        }
+
+        tracing::info!("--- purge at the tail, through index 5: no entry remains");
+        {
+            store.purge(log_id_1(1, 5)).await.unwrap();
+            let want = log_state(Some(log_id_1(1, 5)), Some(log_id_1(1, 5)));
+            assert_eq!(want, store.get_log_state().await.unwrap());
+            assert_eq!(Vec::<u64>::new(), read_indexes(&mut store, ..).await);
+        }
+
+        tracing::info!("--- purge beyond the tail, through index 10 of term 2, as a snapshot install does");
+        {
+            store.purge(log_id_1(2, 10)).await.unwrap();
+            let want = log_state(Some(log_id_1(2, 10)), Some(log_id_1(2, 10)));
+            assert_eq!(want, store.get_log_state().await.unwrap());
+            assert_eq!(Vec::<u64>::new(), read_indexes(&mut store, ..).await);
+        }
+
+        tracing::info!("--- reopen the store: it reports the same state");
+        {
+            drop(store);
+            let mut store = RocksLogStore::<TypeConfig>::open(temp_dir.path()).unwrap();
+            let want = log_state(Some(log_id_1(2, 10)), Some(log_id_1(2, 10)));
+            assert_eq!(want, store.get_log_state().await.unwrap());
+            assert_eq!(Vec::<u64>::new(), read_indexes(&mut store, ..).await);
+        }
+    });
+}
+
+/// Earlier versions of `purge()` wrote the purge point, then deleted the entries in a second
+/// write. `get_log_state()` ignores the entries that a crash between the two writes left at or
+/// before the purge point, and still reports an entry after it as the tail.
+#[test]
+fn test_log_state_after_an_interrupted_two_write_purge() {
+    TypeConfig::run(async {
+        tracing::info!("--- the purge point is past every entry: it is the tail");
+        {
+            let temp_dir = TempDir::new().unwrap();
+            let mut store = RocksLogStore::<TypeConfig>::open(temp_dir.path()).unwrap();
+            append(&mut store, 1, 1..=2).await;
+            store.put_meta::<meta::LastPurged>(&log_id_1(1, 10)).unwrap();
+
+            let want = log_state(Some(log_id_1(1, 10)), Some(log_id_1(1, 10)));
+            assert_eq!(want, store.get_log_state().await.unwrap());
+        }
+
+        tracing::info!("--- purge point inside the entries: 11..=12 remain; the next purge drops the rest");
+        {
+            let temp_dir = TempDir::new().unwrap();
+            let mut store = RocksLogStore::<TypeConfig>::open(temp_dir.path()).unwrap();
+            append(&mut store, 1, 1..=12).await;
+            store.put_meta::<meta::LastPurged>(&log_id_1(1, 10)).unwrap();
+
+            let want = log_state(Some(log_id_1(1, 10)), Some(log_id_1(1, 12)));
+            assert_eq!(want, store.get_log_state().await.unwrap());
+            assert_eq!(vec![11, 12], read_indexes(&mut store, 11..).await);
+
+            store.purge(log_id_1(1, 11)).await.unwrap();
+            let want = log_state(Some(log_id_1(1, 11)), Some(log_id_1(1, 12)));
+            assert_eq!(want, store.get_log_state().await.unwrap());
+            assert_eq!(vec![12], read_indexes(&mut store, ..).await);
+        }
+
+        tracing::info!("--- an entry after the purge point has a smaller log ID: the range stays inverted");
+        {
+            let temp_dir = TempDir::new().unwrap();
+            let mut store = RocksLogStore::<TypeConfig>::open(temp_dir.path()).unwrap();
+            append(&mut store, 1, 1..=12).await;
+            store.put_meta::<meta::LastPurged>(&log_id_1(2, 10)).unwrap();
+
+            let want = log_state(Some(log_id_1(2, 10)), Some(log_id_1(1, 12)));
+            assert_eq!(want, store.get_log_state().await.unwrap());
+
+            let mut sm = Arc::new(MemStateMachine::new(BlockConfig::default()));
+            let res = StorageHelper::new(&mut store, &mut sm).with_id(1).get_initial_state().await;
+            let err = res.unwrap_err();
+            assert!(err.to_string().contains("inverted log order"), "{err}");
+        }
+    });
+}
+
+/// A follower with entries 1..=2 installs a snapshot through index 10, then purges through it.
+/// Wherever a crash stops the purge, the node restarts from the snapshot.
+#[test]
+fn test_restart_from_a_snapshot_beyond_the_tail() {
+    TypeConfig::run(async {
+        tracing::info!("--- crash before the purge: entries 1..=2 remain without a purge point");
+        {
+            let temp_dir = TempDir::new().unwrap();
+            let mut store = RocksLogStore::<TypeConfig>::open(temp_dir.path()).unwrap();
+            store.save_vote(&Vote::new_committed(1, 1)).await.unwrap();
+            append(&mut store, 1, 1..=2).await;
+
+            let (mut store, state) = restart_with_snapshot_at_10(store, temp_dir.path()).await;
+            assert_eq!(Some(&log_id_1(1, 10)), state.log_ids.purged());
+            assert_eq!(Some(&log_id_1(1, 10)), state.log_ids.last());
+            let want = log_state(Some(log_id_1(1, 10)), Some(log_id_1(1, 10)));
+            assert_eq!(want, store.get_log_state().await.unwrap());
+            assert_eq!(Vec::<u64>::new(), read_indexes(&mut store, ..).await);
+        }
+
+        tracing::info!("--- crash in an earlier two-write purge: the purge point is written, 1..=2 remain");
+        {
+            let temp_dir = TempDir::new().unwrap();
+            let mut store = RocksLogStore::<TypeConfig>::open(temp_dir.path()).unwrap();
+            store.save_vote(&Vote::new_committed(1, 1)).await.unwrap();
+            append(&mut store, 1, 1..=2).await;
+            store.put_meta::<meta::LastPurged>(&log_id_1(1, 10)).unwrap();
+
+            let (mut store, state) = restart_with_snapshot_at_10(store, temp_dir.path()).await;
+            assert_eq!(Some(&log_id_1(1, 10)), state.log_ids.purged());
+            assert_eq!(Some(&log_id_1(1, 10)), state.log_ids.last());
+            let want = log_state(Some(log_id_1(1, 10)), Some(log_id_1(1, 10)));
+            assert_eq!(want, store.get_log_state().await.unwrap());
+            assert_eq!(Vec::<u64>::new(), read_indexes(&mut store, 11..).await);
+        }
+
+        tracing::info!("--- crash after the purge: the purge point is written and entries 1..=2 are deleted");
+        {
+            let temp_dir = TempDir::new().unwrap();
+            let mut store = RocksLogStore::<TypeConfig>::open(temp_dir.path()).unwrap();
+            store.save_vote(&Vote::new_committed(1, 1)).await.unwrap();
+            append(&mut store, 1, 1..=2).await;
+            store.purge(log_id_1(1, 10)).await.unwrap();
+
+            let (mut store, state) = restart_with_snapshot_at_10(store, temp_dir.path()).await;
+            assert_eq!(Some(&log_id_1(1, 10)), state.log_ids.purged());
+            assert_eq!(Some(&log_id_1(1, 10)), state.log_ids.last());
+            let want = log_state(Some(log_id_1(1, 10)), Some(log_id_1(1, 10)));
+            assert_eq!(want, store.get_log_state().await.unwrap());
+            assert_eq!(Vec::<u64>::new(), read_indexes(&mut store, ..).await);
         }
     });
 }

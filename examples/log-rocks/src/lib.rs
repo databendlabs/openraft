@@ -186,9 +186,19 @@ where C: RaftTypeConfig
 
         let last_purged_log_id = self.get_meta::<meta::LastPurged>()?;
 
+        // The last entry is the tail only when it is after the purge point. Earlier versions of
+        // `purge()` recorded the purge point and deleted the entries in two writes, so a crash
+        // between them can leave entries at or before the purge point. Those entries are purged,
+        // and the purge point is the tail. An entry after the purge point stays the tail even when
+        // its log ID is smaller than the purge point: Openraft refuses to start from such an
+        // inverted range.
+        let is_purged =
+            |log_id: &LogIdOf<C>| last_purged_log_id.as_ref().is_some_and(|purged| log_id.index() <= purged.index());
+
         let last_log_id = match last_log_id {
-            None => last_purged_log_id.clone(),
-            Some(x) => Some(x),
+            Some(x) if !is_purged(&x) => Some(x),
+            // Either no entry was written, or every entry is purged.
+            _ => last_purged_log_id.clone(),
         };
 
         Ok(LogState {
@@ -254,16 +264,17 @@ where C: RaftTypeConfig
     async fn purge(&mut self, log_id: LogIdOf<C>) -> Result<(), io::Error> {
         tracing::debug!("delete_log: [0, {:?}]", log_id);
 
-        // Write the last-purged log id before purging the logs.
-        // The logs at and before last-purged log id will be ignored by openraft.
-        // Therefore, there is no need to do it in a transaction.
-        self.put_meta::<meta::LastPurged>(&log_id)?;
+        // Record the purge point and delete the entries in one atomic batch, so that a crash keeps
+        // both or neither. Two separate writes can leave the purge point together with entries it
+        // covers, which `get_log_state()` must then ignore.
+        let purged = serde_json::to_vec(&log_id).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let mut batch = WriteBatch::default();
+        batch.put_cf(self.cf_meta(), <meta::LastPurged as StoreMeta<C>>::KEY, purged);
+        batch.delete_range_cf(self.cf_logs(), id_to_bin(0), id_to_bin(log_id.index() + 1));
+        self.db.write(batch).map_err(|e| io::Error::other(e.to_string()))?;
 
-        let from = id_to_bin(0);
-        let to = id_to_bin(log_id.index() + 1);
-        self.db.delete_range_cf(self.cf_logs(), &from, &to).map_err(|e| io::Error::other(e.to_string()))?;
-
-        // Purging does not need to be persistent.
+        // Purging does not need to be persistent: a crash that loses the batch brings back the
+        // entries together with the previous purge point, and Openraft purges them again later.
         Ok(())
     }
 }
