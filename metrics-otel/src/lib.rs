@@ -40,9 +40,10 @@
 //! The following metrics are exported:
 //!
 //! ## Histograms
-//! - `openraft.log.apply.batch_size` - Distribution of log entry counts in Apply commands
+//! - `openraft.log.apply.batch_size` - Distribution of log entry counts per successful
+//!   [`RaftStateMachine::apply()`] call. The state-machine worker merges queued Apply commands, so
+//!   one sample may cover several commands.
 //! - `openraft.storage.append.batch_size` - Distribution of log entry counts when appending
-//! - `openraft.replication.batch_size` - Distribution of log entry counts in replication RPCs
 //! - `openraft.write.batch_size` - Distribution of client write entries merged together
 //!
 //! ## Gauges
@@ -53,15 +54,22 @@
 //! - `openraft.log.index.applied` - Index of last applied log entry
 //! - `openraft.snapshot.index` - Index of last snapshot
 //! - `openraft.log.index.purged` - Index of last purged log entry
-//! - `openraft.server.state` - Server state (0=Learner, 1=Follower, 2=Candidate, 3=Leader)
+//! - `openraft.server.state` - Server state (0=Learner, 1=Follower, 2=Candidate, 3=Leader,
+//!   4=Shutdown)
 //!
 //! ## Counters
 //!
-//! - `openraft.operation.vote.total` - Vote operations
-//! - `openraft.operation.heartbeat.total` - Heartbeat operations
-//! - `openraft.operation.append.total` - Append entries operations
+//! - `openraft.operation.vote.total` - Vote requests this node receives. Pre-Vote requests and the
+//!   vote requests this node sends are not counted.
+//! - `openraft.operation.heartbeat.total` - Heartbeat broadcasts this node starts as leader, when
+//!   the heartbeat timer finds one due or on a [`Trigger::heartbeat()`] call. One broadcast counts
+//!   once, however many followers it reaches. Heartbeats that a linearizable read sends are not
+//!   counted.
+//! - `openraft.operation.append.total` - AppendEntries requests this node receives
 //!
 //! [`MetricsRecorder`]: openraft::metrics::MetricsRecorder
+//! [`RaftStateMachine::apply()`]: openraft::storage::RaftStateMachine::apply
+//! [`Trigger::heartbeat()`]: openraft::raft::trigger::Trigger::heartbeat
 
 use openraft::metrics::MetricsRecorder;
 use opentelemetry::global;
@@ -124,7 +132,7 @@ impl Instruments {
 
         let apply_batch_size = meter
             .u64_histogram("openraft.log.apply.batch_size")
-            .with_description("Distribution of log entry counts in Apply commands")
+            .with_description("Distribution of log entry counts per successful state machine apply() call")
             .build();
 
         let storage_append_batch_size = meter
@@ -162,22 +170,22 @@ impl Instruments {
 
         let server_state = meter
             .u64_gauge("openraft.server.state")
-            .with_description("Server state (0=Learner, 1=Follower, 2=Candidate, 3=Leader)")
+            .with_description("Server state (0=Learner, 1=Follower, 2=Candidate, 3=Leader, 4=Shutdown)")
             .build();
 
         let vote_total = meter
             .u64_counter("openraft.operation.vote.total")
-            .with_description("Total vote requests sent or received")
+            .with_description("Total vote requests received, excluding Pre-Vote requests")
             .build();
 
         let heartbeat_total = meter
             .u64_counter("openraft.operation.heartbeat.total")
-            .with_description("Total heartbeats sent")
+            .with_description("Total leader heartbeat broadcasts, one per broadcast rather than per follower")
             .build();
 
         let append_total = meter
             .u64_counter("openraft.operation.append.total")
-            .with_description("Total append entries operations")
+            .with_description("Total AppendEntries requests received")
             .build();
 
         Self {
