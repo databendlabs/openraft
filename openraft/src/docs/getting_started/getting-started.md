@@ -131,9 +131,15 @@ The macro call above leaves each of them at its default value, and
 Openraft provides default implementations for mostly used types:
 - `Node`: [`EmptyNode`], [`BasicNode`] and [`NodeInfo`],
 - log `Entry`: [`Entry`],
-- `AsyncRuntime`: [`TokioRuntime`], which is a wrapper of tokio runtime,
+- `AsyncRuntime`: [`openraft_rt_tokio::TokioRuntime`], which is a wrapper of tokio runtime,
 - `Responder`: [`ProgressResponder`], the default, which notifies the caller both when the entry is committed and when it is applied;
   and [`OneshotResponder`], which is a wrapper of oneshot sender and receiver provided by [`AsyncRuntime`].
+
+`TokioRuntime` is the default `AsyncRuntime` only with the `tokio-rt` feature,
+which is enabled by default. The default names the deprecated alias
+`openraft::impls::TokioRuntime`, which exists only with that feature. The
+examples on this page leave `AsyncRuntime` unset, so they need `tokio-rt`.
+Without that feature, set `AsyncRuntime` explicitly in [`declare_raft_types!`].
 
 You can use these implementations directly or define your own custom types.
 The canonical example overrides one of these defaults, `Node`, because each
@@ -772,7 +778,7 @@ library suite does not verify application storage or network adapters.
 [`NodeId`]:                             `crate::node::NodeId`
 [`Responder`]:                          `crate::raft::responder::Responder`
 
-[`TokioRuntime`]:                       `crate::impls::TokioRuntime`
+[`openraft_rt_tokio::TokioRuntime`]:    https://docs.rs/openraft-rt-tokio/latest/openraft_rt_tokio/struct.TokioRuntime.html
 [`OneshotResponder`]:                   `crate::impls::OneshotResponder`
 [`ProgressResponder`]:                  `crate::impls::ProgressResponder`
 

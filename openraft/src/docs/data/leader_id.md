@@ -40,16 +40,24 @@ only a single `Leader` is elected per `term`.
 ### Default: advanced mode
 
 Use `openraft::impls::leader_id_adv::LeaderId` for [`RaftTypeConfig::LeaderId`] or leave it to default to switch to advanced mode.
-`LeaderId` is defined as the following, and it is a **totally ordered** value (two or more leaders can be granted in the same term):
+In both modes, `LeaderId` takes two type parameters, `LeaderId<Term, NID>`,
+which are the configured [`RaftTypeConfig::Term`] and [`RaftTypeConfig::NodeId`].
 
-```ignore
-// Advanced mode(default):
-#[derive(PartialOrd, Ord)]
-pub struct LeaderId<NID: NodeId>
-{
-  pub term: u64,
-  pub node_id: NID,
-}
+In advanced mode, [`leader_id_adv::LeaderId`] has the fields `term` and `node_id`.
+It derives `PartialOrd` and `Ord`, comparing `term` first and then `node_id`,
+so it is a **totally ordered** value (two or more leaders can be granted in the same term):
+
+```rust
+use openraft::impls::leader_id_adv::LeaderId;
+
+let lid = |term: u64, node_id: u64| LeaderId { term, node_id };
+
+// Different terms: the greater term is greater, whatever the node.
+assert!(lid(3, 1) > lid(2, 2));
+// Same term, same node: equal.
+assert!(lid(3, 1) == lid(3, 1));
+// Same term, different nodes: the greater node ID is greater.
+assert!(lid(3, 2) > lid(3, 1));
 ```
 
 Which means, in a single `term`, there could be more than one leader
@@ -66,48 +74,31 @@ elected (although only the last is valid and can commit logs).
 #### Standard mode
 
 Use `openraft::impls::leader_id_std::LeaderId` for [`RaftTypeConfig::LeaderId`] to switch to standard mode.
-In the standard mode, `LeaderId` is defined as the following, and it is a **partially ordered** value (no two leaders can be granted in the same term):
+In the standard mode, [`leader_id_std::LeaderId`] has the fields `term` and `voted_for`, the candidate that it votes for in that term.
+`voted_for` is a plain `NID`, not an `Option`: every `LeaderId` names a candidate.
+`LeaderId` is a **partially ordered** value (no two leaders can be granted in the same term):
+a greater `term` is greater, whatever the candidate.
+In the same `term`, two `LeaderId`s are equal if they name the same candidate, and incomparable otherwise.
 
-```ignore
-// Standard raft mode:
-pub struct LeaderId<NID: NodeId>
-{
-  pub term: u64,
-  pub voted_for: Option<NID>,
-}
+```rust
+use openraft::impls::leader_id_std::LeaderId;
 
-impl<NID: NodeId> PartialOrd for LeaderId<NID> {
+let lid = |term: u64, voted_for: u64| LeaderId { term, voted_for };
 
-  fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-    match PartialOrd::partial_cmp(&self.term, &other.term) {
-    
-      Some(Ordering::Equal) => {
-        match (&self.voted_for, &other.voted_for) {
-          (None, None) => Some(Ordering::Equal),
-          (Some(_), None) => Some(Ordering::Greater),
-          (None, Some(_)) => Some(Ordering::Less),
-          (Some(a), Some(b)) => { if a == b { Some(Ordering::Equal) } else { None } }
-        }
-      }
-      cmp => cmp,
-    }
-  }
-}
+// Different terms: the greater term is greater, whatever the node.
+assert!(lid(3, 1) > lid(2, 2));
+// Same term, same node: equal.
+assert!(lid(3, 1) == lid(3, 1));
+// Same term, different nodes: incomparable.
+assert_eq!(lid(3, 1).partial_cmp(&lid(3, 2)), None);
 ```
 
 In this mode, only one leader can be elected in each `term`.
 
-The partial order relation of `LeaderId`:
-
-```ignore
-LeaderId(3, None)    >  LeaderId(2, None):    true
-LeaderId(3, None)    >  LeaderId(2, Some(y)): true
-LeaderId(3, None)    == LeaderId(3, None):    true
-LeaderId(3, Some(x)) >  LeaderId(2, Some(y)): true
-LeaderId(3, Some(x)) >  LeaderId(3, None):    true
-LeaderId(3, Some(x)) == LeaderId(3, Some(x)): true
-LeaderId(3, Some(x)) >  LeaderId(3, Some(y)): false
-```
+With the `serde` feature, `voted_for` is still encoded as `Option<NID>`,
+the encoding of openraft-0.9 and earlier, in which this field was an `Option`.
+This keeps the encoding identical to earlier versions, so a stored `LeaderId` that names a candidate needs no migration.
+It does not make the field optional: decoding a `None` fails.
 
 The partial order between `Vote` is defined as:
 Given two `Vote` `a` and `b`:
@@ -133,5 +124,7 @@ So letting a committed `Vote` override an incomparable non-committed vote is saf
 
 
 [`RaftTypeConfig::LeaderId`]: crate::RaftTypeConfig::LeaderId
+[`RaftTypeConfig::NodeId`]: crate::RaftTypeConfig::NodeId
+[`RaftTypeConfig::Term`]: crate::RaftTypeConfig::Term
 [`leader_id_adv::LeaderId`]: `crate::impls::leader_id_adv::LeaderId`
 [`leader_id_std::LeaderId`]: `crate::impls::leader_id_std::LeaderId`
