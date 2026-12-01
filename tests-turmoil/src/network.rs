@@ -89,9 +89,9 @@ impl TurmoilConnection {
         match tokio::time::timeout(ttl, self.send_rpc_attempts(rpc_type, req)).await {
             Ok(result) => result,
             Err(_elapsed) => {
-                // The response may still arrive later; drop the stream so it
+                // The response may still arrive later. The timed-out attempt
+                // owned the stream and dropped it, so the late response
                 // cannot desync the framing of the next request.
-                self.stream = None;
                 let e = io::Error::new(ErrorKind::TimedOut, format!("{rpc_type:?} RPC timed out after {ttl:?}"));
                 Err(to_unreachable(&e))
             }
@@ -108,29 +108,27 @@ impl TurmoilConnection {
 
         let was_connected = self.stream.is_some();
         match self.send_payload(rpc_type, &payload).await {
-            Ok(resp) => Ok(resp),
-            Err(_) if was_connected => {
-                self.stream = None;
-                let result = self.send_payload(rpc_type, &payload).await;
-                if result.is_err() {
-                    self.stream = None;
-                }
-                result
-            }
-            Err(e) => {
-                self.stream = None;
-                Err(e)
-            }
+            Err(_) if was_connected => self.send_payload(rpc_type, &payload).await,
+            result => result,
         }
     }
 
+    /// Send one request and read its response on the cached stream, or on a
+    /// new connection when none is cached.
+    ///
+    /// The attempt owns the stream and caches it again only after the
+    /// complete exchange succeeds. An attempt that fails, or whose future is
+    /// dropped mid-exchange by a timeout, a cancellation, or the caller, drops
+    /// the stream with it: its request or response may be partly transferred,
+    /// or its response may still arrive, so the stream is unsafe for the next
+    /// request.
     async fn send_payload<Resp>(&mut self, rpc_type: RpcType, payload: &[u8]) -> Result<Resp, RPCError<TypeConfig>>
     where Resp: for<'de> Deserialize<'de> {
-        if self.stream.is_none() {
-            self.stream = Some(TcpStream::connect(&self.addr).await.map_err(|e| to_unreachable(&e))?);
-        }
+        let mut stream = match self.stream.take() {
+            Some(stream) => stream,
+            None => TcpStream::connect(&self.addr).await.map_err(|e| to_unreachable(&e))?,
+        };
 
-        let stream = self.stream.as_mut().expect("stream must be initialized");
         stream.write_u8(rpc_type as u8).await.map_err(|e| to_unreachable(&e))?;
         stream.write_u32(payload.len() as u32).await.map_err(|e| to_unreachable(&e))?;
         stream.write_all(payload).await.map_err(|e| to_unreachable(&e))?;
@@ -139,7 +137,9 @@ impl TurmoilConnection {
         let mut resp_buf = vec![0u8; resp_len as usize];
         stream.read_exact(&mut resp_buf).await.map_err(|e| to_unreachable(&e))?;
 
-        bincode::deserialize(&resp_buf).map_err(|e| to_unreachable(&*e))
+        let resp = bincode::deserialize(&resp_buf).map_err(|e| to_unreachable(&*e))?;
+        self.stream = Some(stream);
+        Ok(resp)
     }
 }
 
@@ -169,7 +169,7 @@ impl RaftNetworkV2<TypeConfig> for TurmoilConnection {
         &mut self,
         vote: Vote,
         snapshot: Snapshot,
-        _cancel: impl Future<Output = ReplicationClosed> + Send + 'static,
+        cancel: impl Future<Output = ReplicationClosed> + Send + 'static,
         option: RPCOption,
     ) -> Result<SnapshotResponse, StreamingError<TypeConfig>> {
         let req = SnapshotRequest {
@@ -178,7 +178,16 @@ impl RaftNetworkV2<TypeConfig> for TurmoilConnection {
             data: snapshot.snapshot.into_inner(),
         };
 
-        self.send_rpc(RpcType::InstallSnapshot, &req, option.soft_ttl()).await.map_err(|e| match e {
+        // Poll `cancel` first, so a transfer that is canceled stops even when
+        // its response is ready. Losing the race drops the exchange together
+        // with its stream, see `send_payload`.
+        let result = tokio::select! {
+            biased;
+            closed = cancel => return Err(StreamingError::Closed(closed)),
+            result = self.send_rpc(RpcType::InstallSnapshot, &req, option.soft_ttl()) => result,
+        };
+
+        result.map_err(|e| match e {
             RPCError::Unreachable(u) => StreamingError::Unreachable(u),
             RPCError::Network(n) => StreamingError::Network(n),
             RPCError::Timeout(t) => StreamingError::Timeout(t),
@@ -246,3 +255,6 @@ pub async fn handle_rpc(raft: Arc<Raft>, mut stream: TcpStream) -> io::Result<()
         stream.write_all(&response).await?;
     }
 }
+
+#[cfg(test)]
+mod network_test;
