@@ -59,6 +59,7 @@ mod tests {
     mod initialize_test;
     mod install_full_snapshot_test;
     mod is_removed_leader_test;
+    mod on_building_snapshot_done_test;
     mod pre_elect_test;
     mod refresh_server_state_test;
     mod startup_test;
