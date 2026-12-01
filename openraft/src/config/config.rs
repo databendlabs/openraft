@@ -372,10 +372,16 @@ pub struct Config {
     #[cfg_attr(feature = "clap", clap(long, default_value = "4096"))]
     pub api_batch_capacity: Option<u64>,
 
-    /// Maximum amount of milliseconds to wait for additional client requests before
-    /// flushing a partially filled batch.
+    /// Maximum amount of milliseconds that RaftCore waits for the next API message before it
+    /// handles the message it received.
     ///
-    /// Defaults to 0 if not specified.
+    /// Consecutive client writes merge into one batch, which RaftCore handles once it is full,
+    /// once the next message does not merge into it, or once this time has passed since its
+    /// first write. Every other API message, such as `AppendEntries` or a vote request, merges
+    /// with nothing, but also waits until the next message arrives or this time passes.
+    ///
+    /// Defaults to 0 if not specified: RaftCore merges only the messages already queued.
+    #[since(version = "0.10.3", change = "every API message waits, not only client writes")]
     #[since(version = "0.10.0")]
     #[cfg_attr(feature = "clap", clap(long, default_value = "0"))]
     pub api_batch_linger_ms: Option<u64>,
@@ -926,7 +932,7 @@ impl Config {
         self.api_batch_capacity.unwrap_or(DEFAULTS.api_batch_capacity)
     }
 
-    /// Get the milliseconds to wait for more client writes before processing a partial batch.
+    /// Get the milliseconds to wait for the next API message before handling the received one.
     ///
     /// Defaults to 0 if not specified.
     pub(crate) fn api_batch_linger_ms(&self) -> u64 {
