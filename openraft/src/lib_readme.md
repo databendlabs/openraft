@@ -26,11 +26,16 @@ Each commit message begins with a keyword indicating the type of change:
 
 Openraft supports several feature flags to customize functionality:
 
-**Default features**: `tokio-rt`
+**Default features**: `tokio-rt`, `clap`
 
 **Runtime**:
 - `tokio-rt` - Enable Tokio async runtime support (default)
 - `single-threaded` - Disallow sharing Raft instance across threads
+
+**Configuration**:
+- `clap` - Build a [`Config`](crate::Config) from command-line arguments with
+  `Config::build` (default). Without it, construct `Config` in code, such as
+  with `Config::default()`.
 
 **Serialization**:
 - `serde` - Add `serde::Serialize` and `serde::Deserialize` bounds to data types
@@ -39,9 +44,13 @@ Openraft supports several feature flags to customize functionality:
 - `bt` - Enable error backtraces (requires nightly Rust)
 
 **Development**:
-- `bench` - Enable benchmarks in unit tests (requires `RUSTC_BOOTSTRAP=1` with stable Rust)
+- `bench` - Expose crate internals to the Criterion benchmarks in `openraft/benches/`,
+  and enable `tokio-rt`. Run them with `cargo bench --features bench -p openraft`.
 
 **Compatibility**:
 - `compat` - Provide basic compatible types for upgrades
 - `type-alias` - Enable `openraft::alias::*` type shortcuts (unstable)
+
+[Feature flags](crate::docs::feature_flags) describes every flag, including the
+ones not listed here.
 
