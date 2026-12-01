@@ -77,9 +77,16 @@ fn test_handle_message_vote_reject_smaller_vote() -> anyhow::Result<()> {
 fn test_handle_message_vote_committed_vote() -> anyhow::Result<()> {
     let mut eng = eng();
     eng.state.log_ids = LogIdList::new(None, vec![log_id(2, 1, 3)]);
-    let now = UTConfig::<()>::now();
+    // Seed the old timestamp before `before`, so a vote that is not refreshed fails the check.
+    eng.state.vote = Leased::new(
+        UTConfig::<()>::now() - Duration::from_secs(1),
+        Duration::from_millis(500),
+        Vote::new(2, 1),
+    );
 
+    let before = UTConfig::<()>::now();
     let resp = eng.vote_handler().update_vote(&Vote::new_committed(3, 2));
+    let after = UTConfig::<()>::now();
 
     assert_eq!(Ok(()), resp);
 
@@ -88,8 +95,9 @@ fn test_handle_message_vote_committed_vote() -> anyhow::Result<()> {
 
     assert_eq!(ServerState::Follower, eng.state.server_state);
 
-    assert!(Some(now) <= eng.state.vote_last_modified());
-    assert!(eng.state.vote_last_modified() <= Some(now + Duration::from_millis(20)));
+    let last_modified = eng.state.vote_last_modified();
+    assert!(Some(before) <= last_modified);
+    assert!(last_modified <= Some(after));
     assert_eq!(
         vec![Command::FailPendingReads, Command::SaveVote {
             vote: Vote::new_committed(3, 2)
@@ -106,9 +114,16 @@ fn test_handle_message_vote_granted_equal_vote() -> anyhow::Result<()> {
 
     let mut eng = eng();
     eng.state.log_ids = LogIdList::new(None, vec![log_id(2, 1, 3)]);
-    let now = UTConfig::<()>::now();
+    // Seed the old timestamp before `before`, so a vote that is not refreshed fails the check.
+    eng.state.vote = Leased::new(
+        UTConfig::<()>::now() - Duration::from_secs(1),
+        Duration::from_millis(500),
+        Vote::new(2, 1),
+    );
 
+    let before = UTConfig::<()>::now();
     let resp = eng.vote_handler().update_vote(&Vote::new(2, 1));
+    let after = UTConfig::<()>::now();
 
     assert_eq!(Ok(()), resp);
 
@@ -117,8 +132,9 @@ fn test_handle_message_vote_granted_equal_vote() -> anyhow::Result<()> {
 
     assert_eq!(ServerState::Follower, eng.state.server_state);
 
-    assert!(Some(now) <= eng.state.vote_last_modified());
-    assert!(eng.state.vote_last_modified() <= Some(now + Duration::from_millis(20)));
+    let last_modified = eng.state.vote_last_modified();
+    assert!(Some(before) <= last_modified);
+    assert!(last_modified <= Some(after));
 
     assert_eq!(vec![Command::FailPendingReads], eng.output.take_commands());
     Ok(())
