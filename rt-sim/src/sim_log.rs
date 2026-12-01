@@ -91,12 +91,19 @@ where
     }
 }
 
-/// Replaces the two formats `DisplayInstant` renders a wall-clock time in: `%H:%M:%S%.6f` and
-/// `%Y-%m-%dT%H:%M:%S%.6fZ%z`.
+/// Replaces the two formats `DisplayInstant` renders a wall-clock time in: `HH:MM:SS.ffffff` and
+/// `yyyy-mm-ddTHH:MM:SS.ffffffZ`.
+///
+/// Openraft 0.10.0 and earlier append a UTC offset to the full format, as in `...Z+0800`. This
+/// crate also runs with those releases, so the offset is masked as well.
 fn mask_wall_clock(line: &str) -> String {
-    // '9' stands for a digit and 'S' for a sign; every other byte must match literally.
-    const FULL: &[u8] = b"9999-99-99T99:99:99.999999ZS9999";
-    const SIMPLE: &[u8] = b"99:99:99.999999";
+    // '9' stands for a digit and 'S' for a sign; every other byte must match literally. A pattern
+    // that extends another comes first, so that the longest match wins.
+    const PATTERNS: &[&[u8]] = &[
+        b"9999-99-99T99:99:99.999999ZS9999",
+        b"9999-99-99T99:99:99.999999Z",
+        b"99:99:99.999999",
+    ];
 
     fn matches_at(bytes: &[u8], at: usize, pattern: &[u8]) -> bool {
         bytes.len() >= at + pattern.len()
@@ -112,17 +119,13 @@ fn mask_wall_clock(line: &str) -> String {
     let mut copied_to = 0;
     let mut at = 0;
     while at < bytes.len() {
-        let len = if matches_at(bytes, at, FULL) {
-            FULL.len()
-        } else if matches_at(bytes, at, SIMPLE) {
-            SIMPLE.len()
-        } else {
+        let Some(pattern) = PATTERNS.iter().find(|p| matches_at(bytes, at, p)) else {
             at += 1;
             continue;
         };
         masked.push_str(&line[copied_to..at]);
         masked.push_str("<wall-clock>");
-        at += len;
+        at += pattern.len();
         copied_to = at;
     }
     masked.push_str(&line[copied_to..]);
@@ -136,12 +139,40 @@ mod tests {
     #[test]
     fn masks_both_instant_formats() {
         assert_eq!(
-            mask_wall_clock("sent at 08:12:33.123456, lease 2026-09-14T08:12:33.123456Z+0300 ok"),
+            mask_wall_clock("sent at 08:12:33.123456, lease 2026-09-14T08:12:33.123456Z ok"),
             "sent at <wall-clock>, lease <wall-clock> ok"
         );
         assert_eq!(
             mask_wall_clock("0.000006000 DEBUG no instants: 12:3"),
             "0.000006000 DEBUG no instants: 12:3"
+        );
+    }
+
+    #[test]
+    fn full_instants_on_different_dates_mask_alike() {
+        let a = mask_wall_clock("lease 2026-09-14T08:12:33.123456Z ok");
+        let b = mask_wall_clock("lease 2027-01-02T23:59:59.000001Z ok");
+        assert_eq!(a, "lease <wall-clock> ok");
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn masks_the_utc_offset_of_old_full_instants() {
+        assert_eq!(
+            mask_wall_clock("lease 2026-09-14T08:12:33.123456Z+0300, until 2026-09-14T08:12:34.000000Z-0500."),
+            "lease <wall-clock>, until <wall-clock>."
+        );
+        assert_eq!(
+            mask_wall_clock("2026-09-14T08:12:33.123456Z+03 2026-09-14T08:12:33.123456Z-x"),
+            "<wall-clock>+03 <wall-clock>-x"
+        );
+    }
+
+    #[test]
+    fn keeps_the_text_around_masked_instants() {
+        assert_eq!(
+            mask_wall_clock("é08:12:33.123456ü2026-09-14T08:12:33.123456Zß08:12:33.1234"),
+            "é<wall-clock>ü<wall-clock>ß08:12:33.1234"
         );
     }
 }
