@@ -1,3 +1,5 @@
+use std::any::Any;
+use std::any::TypeId;
 use std::cmp::Ordering;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -17,6 +19,8 @@ use crate::base::shared_id_generator::SharedIdGenerator;
 use crate::engine::LogIdList;
 use crate::entry::RaftEntry;
 use crate::errors::StorageIOResult;
+use crate::impls::leader_id_adv;
+use crate::impls::leader_id_std;
 use crate::raft_state::IOState;
 use crate::storage::RaftLogStorage;
 use crate::storage::RaftStateMachine;
@@ -30,7 +34,9 @@ use crate::type_config::alias::StoredMembershipOf;
 use crate::type_config::alias::VoteOf;
 use crate::utime::Leased;
 use crate::vote::RaftLeaderId;
+use crate::vote::RaftTerm;
 use crate::vote::RaftVote;
+use crate::vote::leader_id_std::CommittedLeaderId;
 use crate::vote::raft_vote::RaftVoteExt;
 
 /// StorageHelper provides additional methods to access a [`RaftLogStorage`] and
@@ -283,8 +289,7 @@ where
             stale_vote => stale_vote,
         };
 
-        let recovered = LeaderIdOf::<C>::recover_vote(applied_leader, self.id.as_ref());
-        let recovered_vote = recovered.map(|(leader_id, committed)| VoteOf::<C>::from_leader_id(leader_id, committed));
+        let recovered_vote = self.vote_from_applied_leader(applied_leader);
         let Some(vote) = recovered_vote.filter(covers_applied) else {
             let err = C::err_from_string(format!(
                 "cannot recover a vote covering last_applied({}) from saved vote({})",
@@ -297,6 +302,28 @@ where
         tracing::warn!(saved = %stale_vote.display(), %vote, %applied, "Repairing vote at startup");
         self.log_store.save_vote(&vote).await.sto_write_vote()?;
         Ok(vote)
+    }
+
+    /// Reconstruct a vote only for leader ID formats whose contents we know.
+    fn vote_from_applied_leader(&self, applied_leader: &CommittedLeaderIdOf<C>) -> Option<VoteOf<C>> {
+        let applied_leader: &dyn Any = applied_leader;
+        let leader_id_type = TypeId::of::<LeaderIdOf<C>>();
+
+        if leader_id_type == TypeId::of::<leader_id_adv::LeaderId<C::Term, C::NodeId>>() {
+            // The advanced log ID retains the elected leader's full ID.
+            let leader_id = applied_leader.downcast_ref::<LeaderIdOf<C>>()?;
+            Some(VoteOf::<C>::from_leader_id(leader_id.clone(), true))
+        } else if leader_id_type == TypeId::of::<leader_id_std::LeaderId<C::Term, C::NodeId>>() {
+            // The standard log ID retains just the term. Do not guess who won it.
+            let applied_leader = applied_leader.downcast_ref::<CommittedLeaderId<C::Term>>()?;
+            let local_id = self.id.as_ref()?;
+            Some(VoteOf::<C>::from_term_node_id(
+                applied_leader.term.next(),
+                local_id.clone(),
+            ))
+        } else {
+            None
+        }
     }
 
     /// Restore state machine by installing snapshot if available and newer than last_applied.

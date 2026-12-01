@@ -75,10 +75,6 @@ where
     fn to_committed(&self) -> Self::Committed {
         self.clone()
     }
-
-    fn recover_vote(committed: &Self::Committed, _local_id: Option<&NID>) -> Option<(Self, bool)> {
-        Some((committed.clone(), true))
-    }
 }
 
 #[cfg(test)]

@@ -161,11 +161,12 @@ the log store with `last_applied` at startup similarly to snapshot installation:
 If no persistent snapshot covers the purged `last_applied`, startup rebuilds one
 from the state machine.
 
-The saved vote does not govern log reconciliation. If it is missing or older
-than the committed leader ID of the recovered `last_applied`, startup persists a
-vote at least as high. When the log ID records only a term, startup saves an
+The saved vote does not govern log reconciliation. An already newer vote is
+preserved, even if the state machine did not advance. If the saved vote is
+missing or too old, startup repairs it for Openraft's built-in leader ID types.
+With standard leader IDs, the log ID records only a term, so startup saves an
 uncommitted vote in the next term rather than guessing who led the applied term.
-An already newer vote is preserved, even if the state machine did not advance.
+If startup cannot reconstruct a vote, it returns a storage error.
 
 A node that installs a snapshot after it stopped leading may still run the
 replication tasks of its leadership, which read its log. It purges only once
