@@ -105,6 +105,41 @@ impl NetworkConnection {
             payload: Some(pb::snapshot_request::Payload::Chunk(chunk.to_vec())),
         })
     }
+
+    /// Sends a snapshot in one snapshot call and returns the target's response.
+    async fn send_snapshot(&self, vote: Vote, snapshot: Snapshot) -> Result<SnapshotResponse, StreamingError> {
+        let mut client = self.make_client().await?;
+
+        // 1. Meta chunk
+        let meta = &snapshot.meta;
+
+        let meta_request = pb::SnapshotRequest {
+            payload: Some(pb::snapshot_request::Payload::Meta(pb::SnapshotRequestMeta {
+                vote: Some(vote),
+                last_log_id: meta.last_log_id.map(|log_id| log_id.into()),
+                last_membership_log_id: meta.last_membership.log_id().map(|log_id| log_id.into()),
+                last_membership: Some(meta.last_membership.membership().clone().into()),
+            })),
+        };
+
+        // 2. Data chunks
+        let requests: Vec<_> = std::iter::once(meta_request).chain(Self::snapshot_chunks(&snapshot.snapshot)).collect();
+
+        // 3. Send the requests and receive the response.
+        // The call returns only after the server answers, and the server answers only after the
+        // request stream ends. So the stream given to the call already holds every request.
+        let response = client
+            .snapshot(futures::stream::iter(requests))
+            .await
+            .map_err(|e| NetworkError::<TypeConfig>::new(&e))?;
+        let message = response.into_inner();
+
+        Ok(SnapshotResponse {
+            vote: message.vote.ok_or_else(|| {
+                NetworkError::<TypeConfig>::new(&AnyError::error("Missing `vote` in snapshot response"))
+            })?,
+        })
+    }
 }
 
 // =============================================================================
@@ -184,37 +219,7 @@ impl NetSnapshot<TypeConfig> for NetworkConnection {
         _cancel: impl Future<Output = ReplicationClosed> + OptionalSend + 'static,
         _option: RPCOption,
     ) -> Result<SnapshotResponse, StreamingError> {
-        let mut client = self.make_client().await?;
-
-        // 1. Meta chunk
-        let meta = &snapshot.meta;
-
-        let meta_request = pb::SnapshotRequest {
-            payload: Some(pb::snapshot_request::Payload::Meta(pb::SnapshotRequestMeta {
-                vote: Some(vote),
-                last_log_id: meta.last_log_id.map(|log_id| log_id.into()),
-                last_membership_log_id: meta.last_membership.log_id().map(|log_id| log_id.into()),
-                last_membership: Some(meta.last_membership.membership().clone().into()),
-            })),
-        };
-
-        // 2. Data chunks
-        let requests: Vec<_> = std::iter::once(meta_request).chain(Self::snapshot_chunks(&snapshot.snapshot)).collect();
-
-        // 3. Send the requests and receive the response.
-        // The call returns only after the server answers, and the server answers only after the
-        // request stream ends. So the stream given to the call already holds every request.
-        let response = client
-            .snapshot(futures::stream::iter(requests))
-            .await
-            .map_err(|e| NetworkError::<TypeConfig>::new(&e))?;
-        let message = response.into_inner();
-
-        Ok(SnapshotResponse {
-            vote: message.vote.ok_or_else(|| {
-                NetworkError::<TypeConfig>::new(&AnyError::error("Missing `vote` in snapshot response"))
-            })?,
-        })
+        self.send_snapshot(vote, snapshot).await
     }
 }
 
