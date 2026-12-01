@@ -24,6 +24,10 @@ use crate::vote::RaftCommittedLeaderId;
 /// It derives `Default` for building an uninitialized membership state, e.g., when a raft-node is
 /// just created.
 #[since(
+    version = "0.10.3",
+    change = "`is_quorum()` accepts no candidate set when the membership has no config"
+)]
+#[since(
     version = "0.10.0",
     change = "from `StoredMembership<C>` to `StoredMembership<CLID, Mem>`"
 )]
