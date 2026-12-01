@@ -23,6 +23,8 @@ use crate::errors::RPCError;
 use crate::errors::ReplicationClosed;
 use crate::errors::StreamingError;
 use crate::errors::Timeout;
+use crate::errors::Unreachable;
+use crate::network::Backoff;
 use crate::network::RPCOption;
 use crate::network::RPCTypes;
 use crate::network::RaftNetworkV2;
@@ -198,6 +200,9 @@ fn cancel_snapshot_acquisition_before_delivery_or_response() {
 struct ScriptedNetwork {
     results: VecDeque<Result<SnapshotResponse<C>, StreamingError<C>>>,
     sent: Arc<Mutex<Vec<Option<LogIdOf<C>>>>>,
+
+    /// The delays of this network's backoff policy, or `None` to leave the policy to `Config`.
+    backoff: Option<Vec<Duration>>,
 }
 
 impl RaftNetworkFactory<C> for ScriptedNetwork {
@@ -232,6 +237,11 @@ impl RaftNetworkV2<C> for ScriptedNetwork {
     ) -> Result<SnapshotResponse<C>, StreamingError<C>> {
         self.sent.lock().unwrap().push(snapshot.meta.last_log_id);
         self.results.pop_front().expect("every transfer has a scripted result")
+    }
+
+    fn backoff(&self) -> Option<Backoff> {
+        let delays = self.backoff.clone()?;
+        Some(Backoff::new(delays.into_iter()))
     }
 }
 
@@ -307,8 +317,12 @@ impl Harness {
 }
 
 /// Spawn the transmitter of inflight operation 7, which sends a snapshot from the leader of
-/// [`leader_vote()`] to node 1 over a network whose transfers return `results` in order.
-fn spawn_transmitter(results: impl IntoIterator<Item = Result<SnapshotResponse<C>, StreamingError<C>>>) -> Harness {
+/// [`leader_vote()`] to node 1 over a network whose transfers return `results` in order. The
+/// network's backoff policy returns the delays of `backoff`, or leaves the policy to `Config`.
+fn spawn_transmitter(
+    results: impl IntoIterator<Item = Result<SnapshotResponse<C>, StreamingError<C>>>,
+    backoff: Option<Vec<Duration>>,
+) -> Harness {
     let (cmd_tx, cmd_rx) = C::mpsc(1);
     let snapshot_reader = SnapshotReader {
         cmd_tx: cmd_tx.downgrade(),
@@ -333,6 +347,7 @@ fn spawn_transmitter(results: impl IntoIterator<Item = Result<SnapshotResponse<C
     let network = ScriptedNetwork {
         results: results.into_iter().collect(),
         sent: sent.clone(),
+        backoff,
     };
     let transmitter = SnapshotTransmitter::<C, ScriptedNetwork>::spawn(
         context,
@@ -372,7 +387,7 @@ fn expect_matching(notification: Option<Notification<C>>) -> (Option<LogIdOf<C>>
 #[test]
 fn successful_transfer_credits_the_sent_snapshot() {
     C::run(async {
-        let mut h = spawn_transmitter([Ok(SnapshotResponse::new(leader_vote()))]);
+        let mut h = spawn_transmitter([Ok(SnapshotResponse::new(leader_vote()))], None);
 
         tracing::info!("--- the state machine hands over its snapshot through log 5, and node 1 installs it");
         {
@@ -422,7 +437,7 @@ fn failed_transfer_credits_nothing() {
         });
         let network = StreamingError::Network(NetworkError::from_string("connection reset"));
         let succeed = Ok(SnapshotResponse::new(leader_vote()));
-        let mut h = spawn_transmitter([Err(timeout), Err(network), succeed]);
+        let mut h = spawn_transmitter([Err(timeout), Err(network), succeed], None);
 
         tracing::info!("--- the transfers of the snapshots through logs 5 and 6 fail");
         {
@@ -473,7 +488,7 @@ fn failed_transfer_credits_nothing() {
 fn transfer_answered_with_a_higher_vote_credits_nothing() {
     C::run(async {
         let higher = VoteOf::<C>::new_committed(2, 1);
-        let mut h = spawn_transmitter([Ok(SnapshotResponse::new(higher))]);
+        let mut h = spawn_transmitter([Ok(SnapshotResponse::new(higher))], None);
 
         tracing::info!("--- node 1 has voted for a newer leader, and rejects the snapshot through log 5");
         {
@@ -499,6 +514,90 @@ fn transfer_answered_with_a_higher_vote_credits_nothing() {
                 notification.display()
             );
             h.join().await;
+        }
+    });
+}
+
+/// A transfer that finds the target unreachable holds back the next transfer for the delay that
+/// the network's backoff policy chooses, and cancellation during that delay ends the transmitter.
+#[test]
+fn unreachable_transfer_waits_for_the_network_backoff() {
+    C::run(async {
+        // Longer than the 200 ms of the default `Config::backoff`, so a wait this long shows that
+        // the network's policy applies.
+        let first_delay = Duration::from_millis(300);
+        // Longer than any test timeout, so only cancellation can end this wait.
+        let second_delay = Duration::from_secs(3600);
+        let unreachable = StreamingError::Unreachable(Unreachable::from_string("node 1 is down"));
+        let backoff = Some(vec![first_delay, second_delay]);
+        let mut h = spawn_transmitter([Err(unreachable.clone()), Err(unreachable)], backoff);
+
+        tracing::info!(
+            ?first_delay,
+            "--- the transfer of the snapshot through log 5 finds node 1 unreachable"
+        );
+        let handed_at = {
+            let tx = h.snapshot_request().await;
+            let handed_at = C::now();
+            tx.send(Some(snapshot(5))).unwrap();
+            handed_at
+        };
+
+        tracing::info!("--- the transmitter asks for the next snapshot only after the first delay");
+        {
+            let tx = h.snapshot_request().await;
+            let waited = C::now() - handed_at;
+            assert!(
+                waited >= first_delay,
+                "expect a wait of at least {:?}, waited: {:?}",
+                first_delay,
+                waited
+            );
+            tx.send(Some(snapshot(6))).unwrap();
+        }
+
+        tracing::info!(
+            ?second_delay,
+            "--- cancel the transmitter after node 1 is unreachable again, during the second delay"
+        );
+        let Harness {
+            mut cmd_rx,
+            mut rx_notify,
+            sent,
+            transmitter,
+            senders,
+        } = h;
+        {
+            let second_transfer = async {
+                while sent.lock().unwrap().len() < 2 {
+                    C::sleep(Duration::from_millis(1)).await;
+                }
+            };
+            C::timeout(TEST_TIMEOUT, second_transfer).await.unwrap();
+
+            let SnapshotTransmitterHandle {
+                _join_handle: join,
+                _tx_cancel: cancel,
+            } = transmitter;
+            drop(cancel);
+            let joined = C::timeout(TEST_TIMEOUT, join).await;
+            let returned = joined.expect("cancellation must end the backoff delay");
+            returned.expect("the transmitter must return without panicking");
+        }
+
+        tracing::info!("--- the canceled transmitter reports nothing and asks for no more snapshots");
+        {
+            let notification = C::timeout(TEST_TIMEOUT, rx_notify.recv()).await.unwrap();
+            assert!(
+                notification.is_none(),
+                "expect no notification, got: {}",
+                notification.display()
+            );
+            let requested = cmd_rx.try_recv();
+            assert!(requested.is_err(), "expect no more snapshot requests");
+            let expected = vec![Some(log_id(1, 0, 5)), Some(log_id(1, 0, 6))];
+            assert_eq!(expected, *sent.lock().unwrap());
+            drop(senders);
         }
     });
 }
