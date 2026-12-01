@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,11 +27,11 @@ use crate::type_config::alias::LeaderIdOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::MembershipStateOf;
 use crate::type_config::alias::StoredMembershipOf;
-use crate::type_config::alias::TermOf;
 use crate::type_config::alias::VoteOf;
 use crate::utime::Leased;
 use crate::vote::RaftLeaderId;
 use crate::vote::RaftVote;
+use crate::vote::raft_vote::RaftVoteExt;
 
 /// StorageHelper provides additional methods to access a [`RaftLogStorage`] and
 /// [`RaftStateMachine`] implementation.
@@ -254,37 +255,48 @@ where
         })
     }
 
-    /// Persist a vote no older than the elected leader that proposed the last applied log.
+    /// Reuse the saved vote if it covers the applied log, or persist a replacement.
+    /// With no applied log, use the saved vote or the default without writing to storage.
     async fn reconcile_vote(
         &mut self,
         saved_vote: Option<VoteOf<C>>,
         last_applied: Option<&LogIdOf<C>>,
     ) -> Result<VoteOf<C>, StorageError<C>> {
-        if let Some(applied) = last_applied {
-            let leader = applied.committed_leader_id();
-            let covers_applied =
-                |vote: &VoteOf<C>| (&vote.leader_id().to_committed(), vote.is_committed()) >= (leader, true);
-            if !saved_vote.as_ref().is_some_and(covers_applied) {
-                let vote = LeaderIdOf::<C>::recover_vote(leader, self.id.as_ref())
-                    .map(|(leader_id, committed)| VoteOf::<C>::from_leader_id(leader_id, committed))
-                    .filter(covers_applied)
-                    .ok_or_else(|| {
-                        StorageError::read_vote(C::err_from_string(format!(
-                            "cannot recover a vote covering last_applied({}) from saved vote({})",
-                            applied,
-                            saved_vote.display(),
-                        )))
-                    })?;
-                tracing::warn!(saved = %saved_vote.display(), %vote, %applied, "Repairing vote at startup");
-                self.log_store.save_vote(&vote).await.sto_write_vote()?;
-                return Ok(vote);
-            }
-        }
+        let Some(applied) = last_applied else {
+            let vote = saved_vote.unwrap_or_else(|| VoteOf::<C>::new_with_default_term(self.id.clone().unwrap()));
+            return Ok(vote);
+        };
 
-        Ok(saved_vote.unwrap_or_else(|| {
-            let leader_id = LeaderIdOf::<C>::new(TermOf::<C>::default(), self.id.clone().unwrap());
-            VoteOf::<C>::from_leader_id(leader_id, false)
-        }))
+        let applied_leader = applied.committed_leader_id();
+        let covers_applied = |vote: &VoteOf<C>| {
+            let vote_leader = vote.leader_id().to_committed();
+            let is_committed = vote.is_committed();
+            match vote_leader.cmp(applied_leader) {
+                Ordering::Less => false,
+                Ordering::Equal => is_committed,
+                Ordering::Greater => true,
+            }
+        };
+
+        let stale_vote = match saved_vote {
+            Some(vote) if covers_applied(&vote) => return Ok(vote),
+            stale_vote => stale_vote,
+        };
+
+        let recovered = LeaderIdOf::<C>::recover_vote(applied_leader, self.id.as_ref());
+        let recovered_vote = recovered.map(|(leader_id, committed)| VoteOf::<C>::from_leader_id(leader_id, committed));
+        let Some(vote) = recovered_vote.filter(covers_applied) else {
+            let err = C::err_from_string(format!(
+                "cannot recover a vote covering last_applied({}) from saved vote({})",
+                applied,
+                stale_vote.display(),
+            ));
+            return Err(StorageError::read_vote(err));
+        };
+
+        tracing::warn!(saved = %stale_vote.display(), %vote, %applied, "Repairing vote at startup");
+        self.log_store.save_vote(&vote).await.sto_write_vote()?;
+        Ok(vote)
     }
 
     /// Restore state machine by installing snapshot if available and newer than last_applied.
