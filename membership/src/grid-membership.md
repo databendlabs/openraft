@@ -202,7 +202,8 @@ builds it:
   returns `Some(true)` for the target of every change. The impl returns `None`
   for two `OnePerRow` rules, which OpenRaft never compares.
 - [`GridChange`] builds both rules from the grid that it sets. A change that
-  sets no grid keeps both rules of the last config.
+  sets no grid changes only nodes and roles: it keeps every config with both of
+  its rules, also the earlier configs of a joint membership.
 
 [`GridMembership`]: crate::GridMembership
 [`GridMembership::new()`]: crate::GridMembership::new

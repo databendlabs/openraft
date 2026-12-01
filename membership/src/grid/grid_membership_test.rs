@@ -411,6 +411,113 @@ fn test_apply() {
 }
 
 #[test]
+fn test_change_of_nodes_keeps_joint_configs() {
+    type Members = GridMembership<u64, u64>;
+    type Change = GridChange<u64, u64>;
+
+    // The goal moves voters 3 and 4 to its first row and adds voters 5 and 6, so voters 1 and 2
+    // are only in the old config. Old voter 1 and new voter 5 stop campaigning, and the goal holds
+    // learner 7.
+    let nodes = btreemap! {1 => 10, 2 => 20, 3 => 30, 4 => 40};
+    let old = Members::new(vec![vec![1, 2], vec![3, 4]], nodes).unwrap();
+    let old = old.with_roles(btreemap! {1 => NodeRole::ReceiveLogs}).unwrap();
+    let goal_with = |nodes: BTreeMap<u64, u64>| {
+        let goal = Members::new(vec![vec![3, 4], vec![5, 6]], nodes).unwrap();
+        goal.with_roles(btreemap! {5 => NodeRole::ReceiveLogs}).unwrap()
+    };
+    let goal_nodes = btreemap! {3 => 30, 4 => 40, 5 => 50, 6 => 60, 7 => 70};
+    let joint = RaftMembership::joint_with(&old, &goal_with(goal_nodes.clone()));
+
+    for retain in [true, false] {
+        tracing::info!(retain, "Adding learner 8 keeps both grids and the voters of each");
+        {
+            let add = <Change as RaftMembershipEditOps<Members>>::add_learner(8, 80);
+            let got = add.apply(&joint, retain).unwrap();
+            let mut nodes = goal_nodes.clone();
+            nodes.insert(8, 80);
+            let want = RaftMembership::joint_with(&old, &goal_with(nodes));
+            assert_eq!(want, got);
+
+            let read_voters: BTreeSet<u64> = got.read_quorum_set().ids().collect();
+            assert_eq!(btreeset! {1, 2, 3, 4, 5, 6}, read_voters);
+            let write_voters: BTreeSet<u64> = got.write_quorum_set().ids().collect();
+            assert_eq!(btreeset! {1, 2, 3, 4, 5, 6}, write_voters);
+            let old_voter = NodeRef {
+                node: &10,
+                role: NodeRole::ReceiveLogs,
+                is_read_voter: true,
+                is_write_voter: true,
+            };
+            assert_eq!(Some(old_voter), got.get_node(&1));
+            let learner = NodeRef {
+                node: &80,
+                role: NodeRole::ReceiveLogs,
+                is_read_voter: false,
+                is_write_voter: false,
+            };
+            assert_eq!(Some(learner), got.get_node(&8));
+
+            // The quorums are unchanged, so OpenRaft appends the result without another joint.
+            let direct = joint.supports_direct_transition_to(&got);
+            assert!(direct);
+        }
+    }
+
+    tracing::info!("Adding a known node keeps its metadata and role: old voter 1, voters 3 and 5, learner 7");
+    {
+        for node_id in [1, 3, 5, 7] {
+            let add = <Change as RaftMembershipEditOps<Members>>::add_learner(node_id, 99);
+            let res = add.apply(&joint, true);
+            assert_eq!(Ok(joint.clone()), res, "add node {node_id}");
+        }
+    }
+
+    tracing::info!("Removing learner 7 drops it, and removing the node of old voter 2 fails");
+    {
+        let remove = |node_id: u64| Change {
+            node_change: NodeChange {
+                remove_nodes: btreeset! {node_id},
+                ..NodeChange::default()
+            },
+            ..Change::default()
+        };
+
+        let res = remove(7).apply(&joint, true);
+        let nodes = btreemap! {3 => 30, 4 => 40, 5 => 50, 6 => 60};
+        let want = RaftMembership::joint_with(&old, &goal_with(nodes));
+        assert_eq!(Ok(want), res);
+
+        let res = remove(2).apply(&joint, true);
+        let want = Err(MembershipError::from(NodeNotFound::new(2, Operation::None)));
+        assert_eq!(want, res);
+    }
+
+    tracing::info!("A role set without a grid applies to old voter 2 and to voter 3 of both grids");
+    {
+        let roles = btreemap! {2 => NodeRole::ReceiveLogs, 3 => NodeRole::ReceiveLogs};
+        let got = Change::default().with_roles(roles).apply(&joint, true).unwrap();
+        for node_id in [2, 3] {
+            let node = got.get_node(&node_id).unwrap();
+            assert_eq!(NodeRole::ReceiveLogs, node.role, "node {node_id}");
+        }
+        assert_eq!(2, got.configs().len());
+    }
+
+    tracing::info!("A change of the grid still gives one config, the final target");
+    {
+        let change = GridChange::grid(vec![vec![3, 4], vec![5, 6]]);
+        let res = change.apply(&joint, true);
+        let mut nodes = goal_nodes.clone();
+        nodes.extend([(1, 10), (2, 20)]);
+        assert_eq!(Ok(goal_with(nodes)), res);
+
+        let change = GridChange::grid(vec![vec![3, 4], vec![5, 6]]);
+        let res = change.apply(&joint, false);
+        assert_eq!(Ok(goal_with(goal_nodes)), res);
+    }
+}
+
+#[test]
 fn test_joint_keeps_old_roles_and_target_restores_new_roles() {
     let old = Membership::new(vec![vec![1, 2]], btreeset! {1, 2, 3}).unwrap();
 
