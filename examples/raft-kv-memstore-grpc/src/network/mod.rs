@@ -6,10 +6,12 @@ use futures::StreamExt;
 use openraft::AnyError;
 use openraft::OptionalSend;
 use openraft::RaftNetworkFactory;
+use openraft::async_runtime::Select2;
 use openraft::base::BoxFuture;
 use openraft::base::BoxStream;
 use openraft::errors::NetworkError;
 use openraft::errors::ReplicationClosed;
+use openraft::errors::Timeout;
 use openraft::errors::Unreachable;
 use openraft::network::Backoff;
 use openraft::network::NetBackoff;
@@ -18,9 +20,11 @@ use openraft::network::NetStreamAppend;
 use openraft::network::NetTransferLeader;
 use openraft::network::NetVote;
 use openraft::network::RPCOption;
+use openraft::network::RPCTypes;
 use openraft::raft::AppendError;
 use openraft::raft::TransferLeaderRequest;
 use openraft::raft::TransferLeaderResponse;
+use openraft::type_config::TypeConfigExt;
 use tonic::transport::Channel;
 
 use crate::NodeId;
@@ -31,9 +35,15 @@ use crate::protobuf::VoteResponse as PbVoteResponse;
 use crate::protobuf::raft_service_client::RaftServiceClient;
 use crate::typ::*;
 
+#[cfg(test)]
+mod full_snapshot_test;
+
 /// Network implementation for gRPC-based Raft communication.
 /// Provides the networking layer for Raft nodes to communicate with each other.
-pub struct Network {}
+pub struct Network {
+    /// The ID of the local node, which a [`Timeout`] error names as the sender.
+    pub id: NodeId,
+}
 
 impl Network {}
 
@@ -44,20 +54,22 @@ impl RaftNetworkFactory<TypeConfig> for Network {
 
     #[tracing::instrument(level = "debug", skip_all)]
     async fn new_client(&mut self, _: NodeId, node: &Node) -> Self::Network {
-        NetworkConnection::new(node.clone())
+        NetworkConnection::new(self.id, node.clone())
     }
 }
 
 /// Represents an active network connection to a remote Raft node.
 /// Handles serialization and deserialization of Raft messages over gRPC.
 pub struct NetworkConnection {
+    /// The ID of the local node.
+    id: NodeId,
     target_node: pb::Node,
 }
 
 impl NetworkConnection {
-    /// Creates a new NetworkConnection with the provided gRPC client.
-    pub fn new(target_node: Node) -> Self {
-        NetworkConnection { target_node }
+    /// Creates a connection from the local node `id` to `target_node`.
+    pub fn new(id: NodeId, target_node: Node) -> Self {
+        NetworkConnection { id, target_node }
     }
 
     /// Creates a gRPC client to the target node.
@@ -216,10 +228,25 @@ impl NetSnapshot<TypeConfig> for NetworkConnection {
         &mut self,
         vote: Vote,
         snapshot: Snapshot,
-        _cancel: impl Future<Output = ReplicationClosed> + OptionalSend + 'static,
-        _option: RPCOption,
+        cancel: impl Future<Output = ReplicationClosed> + OptionalSend + 'static,
+        option: RPCOption,
     ) -> Result<SnapshotResponse, StreamingError> {
-        self.send_snapshot(vote, snapshot).await
+        // The timeout covers connecting, sending the snapshot, and the target installing it.
+        let timeout = option.soft_ttl();
+        let send = TypeConfig::timeout(timeout, self.send_snapshot(vote, snapshot));
+
+        // `send` owns the connection and the request stream: dropping it on cancel or timeout
+        // closes the connection and stops sending.
+        match TypeConfig::select2(cancel, send).await {
+            Select2::First(closed) => Err(StreamingError::Closed(closed)),
+            Select2::Second(Ok(result)) => result,
+            Select2::Second(Err(_elapsed)) => Err(StreamingError::Timeout(Timeout {
+                action: RPCTypes::InstallSnapshot,
+                id: self.id,
+                target: self.target_node.node_id,
+                timeout,
+            })),
+        }
     }
 }
 
