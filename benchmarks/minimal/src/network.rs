@@ -637,7 +637,8 @@ where
 /// network link with that latency.
 ///
 /// A spawned task pulls `input` as soon as the link has room, up to [`PIPELINE_CAPACITY`] items
-/// in flight, so an item does not wait for the delivery of the items before it.
+/// in flight, so an item does not wait for the delivery of the items before it. Dropping the
+/// output stops the task, which drops `input`, also while `input` has no item to yield.
 fn delayed<T>(input: impl Stream<Item = T> + Send + 'static, delay: Duration) -> BoxStream<'static, T>
 where T: Send + 'static {
     if delay.is_zero() {
@@ -647,7 +648,15 @@ where T: Send + 'static {
     let (tx, rx) = tokio::sync::mpsc::channel(PIPELINE_CAPACITY);
     tokio::spawn(async move {
         let mut input = std::pin::pin!(input);
-        while let Some(item) = input.next().await {
+        loop {
+            let item = tokio::select! {
+                biased;
+                _ = tx.closed() => return,
+                item = input.next() => item,
+            };
+            let Some(item) = item else {
+                return;
+            };
             // Wait for room before stamping, so a full link does not shorten the delay.
             let Ok(permit) = tx.reserve().await else {
                 return;
@@ -732,6 +741,8 @@ mod cancellation_tests {
     use std::task::Context;
     use std::task::Poll;
 
+    use openraft::async_runtime::WatchReceiver;
+
     use super::*;
 
     struct Input {
@@ -803,6 +814,93 @@ mod cancellation_tests {
         let report = link.report();
         assert_eq!(0, report["current_encoded_buffer_bytes"]);
         router.get_raft(0).shutdown().await?;
+        Ok(())
+    }
+
+    /// Dropping the output of a delayed link drops its input, also while the input has no item.
+    #[tokio::test]
+    async fn dropping_delayed_output_drops_an_idle_input() -> anyhow::Result<()> {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let request = AppendEntriesRequest {
+            vote: openraft::impls::Vote::new_committed(1, 0),
+            prev_log_id: None,
+            entries: vec![],
+            leader_commit: None,
+        };
+        let input = Input {
+            request: Some(request),
+            dropped: dropped.clone(),
+        };
+        let mut output = delayed(input, Duration::from_millis(10));
+
+        tracing::info!("--- deliver the only item: the producer then waits on the idle input");
+        {
+            let item = tokio::time::timeout(Duration::from_secs(1), output.next()).await?;
+            assert!(item.is_some(), "the link ended before its first item");
+            assert!(!dropped.load(Ordering::SeqCst));
+        }
+
+        tracing::info!("--- drop the output: the producer must drop the input without another item");
+        {
+            drop(output);
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while !dropped.load(Ordering::SeqCst) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Dropping the responses of the delayed `stream_append()` drops the follower's stream, which
+    /// drops the idle request stream, through both delayed links.
+    #[tokio::test]
+    async fn dropping_delayed_responses_drops_an_idle_request_stream() -> anyhow::Result<()> {
+        let config = Config {
+            enable_tick: false,
+            enable_heartbeat: false,
+            enable_elect: false,
+            ..Config::default()
+        };
+        let mut router = Router::with_delays(Duration::ZERO, Duration::ZERO, Duration::from_millis(10));
+        router.new_cluster(Arc::new(config.validate()?), BTreeSet::from([0, 1])).await?;
+        let vote = router.get_raft(0).metrics().borrow_watched().vote;
+        let mut network = router.new_client(1, &()).await;
+        let dropped = Arc::new(AtomicBool::new(false));
+        let request = AppendEntriesRequest {
+            vote,
+            prev_log_id: None,
+            entries: vec![],
+            leader_commit: None,
+        };
+        let input = Input {
+            request: Some(request),
+            dropped: dropped.clone(),
+        };
+        let mut output = network.stream_append(input, RPCOption::new(Duration::from_secs(30))).await?;
+
+        tracing::info!("--- receive the only response: both links' producers then wait on idle input");
+        {
+            let response = tokio::time::timeout(Duration::from_secs(1), output.next()).await?;
+            assert!(matches!(response, Some(Ok(Ok(_)))), "{response:?}");
+            assert!(!dropped.load(Ordering::SeqCst));
+        }
+
+        tracing::info!("--- drop the responses: the request stream must be dropped without another item");
+        {
+            drop(output);
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while !dropped.load(Ordering::SeqCst) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+        }
+
+        for id in [0, 1] {
+            router.get_raft(id).shutdown().await?;
+        }
         Ok(())
     }
 }
