@@ -105,6 +105,7 @@ use crate::core::PendingReadQueue;
 use crate::core::RaftCore;
 use crate::core::SharedReplicateBatch;
 use crate::core::StepDownWatcher;
+use crate::core::batching_receiver::BatchingReceiver;
 use crate::core::heartbeat::handle::HeartbeatWorkersHandle;
 pub use crate::core::io_flush_tracking::AppliedProgress;
 pub use crate::core::io_flush_tracking::CommitProgress;
@@ -113,7 +114,6 @@ use crate::core::io_flush_tracking::IoProgressWatcher;
 pub use crate::core::io_flush_tracking::LogProgress;
 pub use crate::core::io_flush_tracking::SnapshotProgress;
 pub use crate::core::io_flush_tracking::VoteProgress;
-use crate::core::merged_raft_msg_receiver::BatchRaftMsgReceiver;
 use crate::core::notification::Notification;
 use crate::core::notification_channel::NotificationChannel;
 use crate::core::raft_msg::RaftMsg;
@@ -720,7 +720,7 @@ where
 
                     heartbeat_handle: HeartbeatWorkersHandle::new(id.clone(), config.clone()),
                     tx_api: tx_api.clone(),
-                    rx_api: BatchRaftMsgReceiver::new(
+                    rx_api: BatchingReceiver::new(
                         rx_api,
                         config.api_batch_capacity(),
                         Duration::from_millis(config.api_batch_linger_ms()),
