@@ -1,6 +1,8 @@
 //! Bounded MPSC channel traits.
 
+mod batching_receiver;
 mod buffered_receiver;
+mod merge;
 mod peekable_receiver;
 mod send_error;
 mod try_recv_error;
@@ -8,7 +10,9 @@ mod try_recv_error;
 use std::future::Future;
 use std::ops::RangeInclusive;
 
+pub use batching_receiver::BatchingReceiver;
 pub use buffered_receiver::BufferedReceiver;
+pub use merge::Merge;
 use openraft_macros::since;
 pub use peekable_receiver::PeekableReceiver;
 pub use send_error::SendError;
