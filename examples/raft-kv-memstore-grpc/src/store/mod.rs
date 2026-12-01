@@ -16,6 +16,9 @@ use crate::protobuf as pb;
 use crate::protobuf::Response;
 use crate::typ::*;
 
+#[cfg(test)]
+mod snapshot_test;
+
 pub type LogStore = log_mem::LogStore<TypeConfig>;
 
 #[derive(Debug)]
@@ -35,6 +38,10 @@ pub struct StateMachineStore {
 
     /// The last received snapshot.
     current_snapshot: StdMutex<Option<StoredSnapshot>>,
+
+    /// Holds a build after it captures the state machine and before it publishes its snapshot.
+    #[cfg(test)]
+    publish_gate: snapshot_test::PublishGate,
 }
 
 impl RaftSnapshotBuilder<TypeConfig> for Arc<StateMachineStore> {
@@ -68,10 +75,27 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<StateMachineStore> {
             data: data.clone(),
         };
 
+        #[cfg(test)]
+        self.publish_gate.wait().await;
+
         // Emulation of storing snapshot locally
         {
             let mut current_snapshot = self.current_snapshot.lock().unwrap();
-            *current_snapshot = Some(stored);
+
+            // Another runtime worker may have installed a newer snapshot after the state machine
+            // lock was released. Compare under the lock that installation takes to select its
+            // snapshot, so that no installation lands between the comparison and the selection.
+            let newer_selected =
+                current_snapshot.as_ref().is_some_and(|current| current.meta.last_log_id > meta.last_log_id);
+
+            if newer_selected {
+                tracing::info!(
+                    "a newer snapshot is selected, keep it instead of the built one: {}",
+                    meta
+                );
+            } else {
+                *current_snapshot = Some(stored);
+            }
         }
 
         Ok(Snapshot { meta, snapshot: data })
