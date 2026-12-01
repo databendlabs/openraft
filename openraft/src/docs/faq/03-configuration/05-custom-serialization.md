@@ -10,9 +10,10 @@ OpenRaft does not dictate how data is serialized on the wire or in storage. The
 associated types on [`RaftTypeConfig`][] — [`D`][`RaftTypeConfig::D`],
 [`R`][`RaftTypeConfig::R`], [`NodeId`][`RaftTypeConfig::NodeId`],
 [`Node`][`RaftTypeConfig::Node`], [`LeaderId`][`RaftTypeConfig::LeaderId`],
-[`Vote`][`RaftTypeConfig::Vote`], and [`Entry`][`RaftTypeConfig::Entry`] — only
-require trait bounds like `Debug`, `Clone`, and `Send`. Serialization is entirely
-your responsibility.
+[`Vote`][`RaftTypeConfig::Vote`], and [`Entry`][`RaftTypeConfig::Entry`] — require
+trait bounds like `Debug`, `Clone`, and `Send`. They require no serialization
+trait unless OpenRaft's `serde` feature is enabled, as described below.
+Serialization is your responsibility.
 
 **Steps**:
 
@@ -25,9 +26,22 @@ your responsibility.
    request/response types using your chosen format. The network layer is fully
    under your control.
 
-The `serde` feature flag in OpenRaft only adds `serde::Serialize`/`serde::Deserialize`
-derives to the built-in types. If you provide your own types, you don't need to
-enable the `serde` feature at all.
+**The `serde` feature**:
+
+Enabling OpenRaft's `serde` feature has two effects:
+
+- It derives `serde::Serialize` and `serde::Deserialize` for the built-in types,
+  such as [`Vote`][] and [`AppendEntriesRequest`][].
+- It adds `serde::Serialize + for<'de> serde::Deserialize<'de>` to the bounds of
+  the associated types listed above, and of others such as `Term`, `Membership`,
+  and `Payload`, through [`OptionalSerde`][]. Each custom type you assign to
+  them must then implement both traits, or your type config fails to compile.
+
+These bounds do not choose your format: you can still store and send data with
+bitcode or any other format. If your custom types do not implement serde's
+traits, keep the `serde` feature disabled. Cargo enables a feature for the whole
+build when any crate in the dependency graph requests it, and OpenRaft's
+`compat` feature also enables `serde`.
 
 [`RaftTypeConfig`]: `crate::RaftTypeConfig`
 [`RaftTypeConfig::D`]: `crate::RaftTypeConfig::D`
@@ -38,3 +52,6 @@ enable the `serde` feature at all.
 [`RaftTypeConfig::Vote`]: `crate::RaftTypeConfig::Vote`
 [`RaftTypeConfig::Entry`]: `crate::RaftTypeConfig::Entry`
 [`RaftNetworkV2`]: `crate::network::RaftNetworkV2`
+[`Vote`]: `crate::vote::Vote`
+[`AppendEntriesRequest`]: `crate::raft::AppendEntriesRequest`
+[`OptionalSerde`]: `crate::OptionalSerde`

@@ -55,9 +55,15 @@ Delete all non-committed logs then install snapshot.
 
 4) Snapshot last log id is after local last log id:
 
-Delete all non-committed logs then install snapshot.
-Because any log before snapshot.last_log_id are committed (store on a quorum),
-thus are safe to delete.
+Nothing is truncated before installing snapshot, because there is no local log
+at the snapshot's last index to conflict with; case 3 truncates first. The
+snapshot is installed, then logs are purged up to [`snapshot_meta.last_log_id`].
+The purge deletes every local log, including the non-committed ones. It waits
+until the snapshot is installed, and the log writes after it wait for the
+purge, so that no hole is left in the log, as section 3 explains.
+Every log up to [`snapshot_meta.last_log_id`] is committed (stored on a
+quorum), so the local logs at these indexes are safe to delete, whether or not
+they match the leader's.
 
 ```text
      snapshot ----.
@@ -66,9 +72,15 @@ thus are safe to delete.
 ```
 
 To summarize the above four cases:
-- If snapshot last log id matches: nothing to do.
-- If snapshot last log id does not match (conflict or no such log): delete all
-  non-committed logs.
+- If the local log at the snapshot's last index matches: nothing to do before
+  installing snapshot.
+- If the local log at the snapshot's last index conflicts: delete all
+  non-committed logs, then install snapshot.
+- If there is no local log at the snapshot's last index: install snapshot. The
+  purge that follows the installation deletes all local logs.
+
+In every case, the logs up to [`snapshot_meta.last_log_id`] are purged once the
+snapshot is installed.
 
 ### Rationale of Conflicting Logs Handling
 

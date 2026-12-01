@@ -10,7 +10,7 @@ Openraft provides APIs to manage cluster membership, handle node lifecycle, and 
 
 **Leader**: Single node handling all client requests and coordinating log replication.
 
-**Follower**: Accepts logs from the leader and has a campaign, read voter, or write voter role.
+**Follower**: A node of the effective membership that is not a learner, a candidate, or the leader. A follower need not receive logs: a read voter that is not a write voter may lack [`NodeRole::ReceiveLogs`], and the leader sends no logs to such a node.
 
 **Learner**: Receives replicated logs with no campaign, read voter, or write voter role. Useful for adding capacity or testing before promoting to voter.
 
@@ -89,6 +89,7 @@ Keep a voter from campaigning, hand over leadership and check that it moved, and
 
 **Monitor state**: `Raft::metrics()` - Track node roles and cluster health
 
+[`NodeRole::ReceiveLogs`]: `crate::membership::NodeRole::ReceiveLogs`
 [`cluster_formation`]: `crate::docs::cluster_control::cluster_formation`
 [`leadership`]: `crate::docs::cluster_control::leadership`
 [`dynamic_membership`]: `crate::docs::cluster_control::dynamic_membership`
