@@ -1,4 +1,5 @@
 // Measure the size of error types to guide optimization
+use std::any::type_name;
 use std::mem::size_of;
 
 use openraft::BasicNode;
@@ -29,17 +30,13 @@ fn measure_storage_error_size() {
     );
     println!("ErrorVerb:                        {} bytes", size_of::<ErrorVerb>());
     println!(
-        "Box<anyerror::AnyError>:          {} bytes",
-        size_of::<Box<anyerror::AnyError>>()
-    );
-    println!(
-        "Option<String>:                   {} bytes",
-        size_of::<Option<String>>()
+        "TestConfig::ErrorSource:          {} bytes ({})",
+        size_of::<<TestConfig as openraft::RaftTypeConfig>::ErrorSource>(),
+        type_name::<<TestConfig as openraft::RaftTypeConfig>::ErrorSource>()
     );
 
     println!("\n--- ErrorSubject Variants ---");
     use openraft::LogId;
-    use openraft::SnapshotId;
     use openraft::storage::SnapshotSignature;
     use openraft::vote::RaftLeaderId;
 
@@ -49,10 +46,6 @@ fn measure_storage_error_size() {
     println!(
         "LogIdOf<TestConfig>:              {} bytes",
         size_of::<LogIdOf<TestConfig>>()
-    );
-    println!(
-        "Option<LogIdOf<TestConfig>>:      {} bytes",
-        size_of::<Option<LogIdOf<TestConfig>>>()
     );
     println!(
         "SnapshotSignature<Clid>:          {} bytes",
@@ -65,10 +58,13 @@ fn measure_storage_error_size() {
 
     println!("\n--- SnapshotSignature Components ---");
     println!(
+        "Option<LogIdOf<TestConfig>>:      {} bytes",
+        size_of::<Option<LogIdOf<TestConfig>>>()
+    );
+    println!(
         "Option<Box<LogIdOf<TestConfig>>>: {} bytes",
         size_of::<Option<Box<LogIdOf<TestConfig>>>>()
     );
-    println!("SnapshotId (String):              {} bytes", size_of::<SnapshotId>());
 
     println!("\n--- Related Types ---");
     use openraft::errors::Fatal;
@@ -83,12 +79,15 @@ fn measure_storage_error_size() {
         size_of::<Fatal<TestConfig>>()
     );
 
+    // The target is strictly below this size: at exactly `TARGET_BELOW` bytes, one byte must go.
+    const TARGET_BELOW: usize = 32;
+
     println!("\n=== Target ===");
     println!("Current:                          {storage_error_size} bytes");
-    println!("Target:                           < 32 bytes");
+    println!("Target:                           < {TARGET_BELOW} bytes");
     println!(
         "Reduction needed:                 {} bytes\n",
-        storage_error_size.saturating_sub(32)
+        storage_error_size.saturating_sub(TARGET_BELOW - 1)
     );
 
     // Fail the test if size is too large (for tracking)

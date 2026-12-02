@@ -39,13 +39,16 @@ fn eng() -> Engine<UTConfig> {
         Duration::from_millis(500),
         Vote::new_committed(4, 1),
     );
-    eng.state.apply_progress_mut().accept(log_id(4, 1, 5));
+    let committed = log_id(3, 1, 5);
+    eng.state.apply_progress_mut().accept(committed);
     eng.state.log_ids = LogIdList::new(None, vec![
         //
         log_id(2, 1, 4),
         log_id(3, 1, 5),
         log_id(4, 1, 8),
     ]);
+    let local = eng.state.log_ids.get(committed.index());
+    assert_eq!(Some(committed), local, "the committed entry is in the local log");
     eng.state.snapshot_meta = SnapshotMetaOf::<UTConfig> {
         last_log_id: Some(log_id(2, 1, 2)),
         last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m12()),

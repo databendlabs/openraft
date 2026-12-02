@@ -178,36 +178,45 @@ fn test_handle_pre_vote_resp_reject_seen_greater_log() -> anyhow::Result<()> {
 
 #[test]
 fn test_handle_pre_vote_resp_reject_adopts_higher_vote() -> anyhow::Result<()> {
-    let mut eng = eng();
+    // The committed flag of the peer's vote proves nothing about the local node, so both forms of
+    // the same higher vote must be adopted as the uncommitted vote.
+    for resp_vote in [Vote::new(10, 2), Vote::new_committed(10, 2)] {
+        tracing::info!(%resp_vote, "--- peer 2 rejects the pre-vote at term 6 with a strictly higher vote");
+        {
+            let mut eng = eng();
 
-    // Local vote at a lower term: term=5, node=3.
-    eng.state.vote = Leased::new(UTConfig::<()>::now(), Duration::from_millis(0), Vote::new(5, 3));
+            // Local vote at a lower term: term=5, node=3.
+            eng.state.vote = Leased::new(UTConfig::<()>::now(), Duration::from_millis(0), Vote::new(5, 3));
 
-    // Pre-vote round in flight at hypothetical term 6, self-granted by node 1.
-    eng.new_pre_candidate(Vote::new(6, 1));
-    eng.pre_candidate_mut().unwrap().grant_by(&1);
-    eng.output.take_commands();
+            // Pre-vote round in flight at hypothetical term 6, self-granted by node 1.
+            eng.new_pre_candidate(Vote::new(6, 1));
+            eng.pre_candidate_mut().unwrap().grant_by(&1);
+            eng.output.take_commands();
 
-    // Peer 2 rejects with a strictly higher vote: term=10, node=2.
-    eng.handle_pre_vote_resp(2, VoteResponse::new(Vote::new(10, 2), Some(log_id(0, 1, 1)), false));
+            eng.handle_pre_vote_resp(2, VoteResponse::new(resp_vote, Some(log_id(0, 1, 1)), false));
 
-    // Local vote adopted the responder's higher term (non-committed).
-    assert_eq!(&Vote::new(10, 2), eng.state.vote_ref());
+            // Local vote adopted the responder's higher term (non-committed).
+            assert_eq!(&Vote::new(10, 2), eng.state.vote_ref(), "resp_vote: {}", resp_vote);
 
-    assert_eq!(
-        vec![
-            Command::FailPendingReads,
-            Command::SaveVote { vote: Vote::new(10, 2) },
-            Command::CloseReplicationStreams,
-        ],
-        eng.output.take_commands()
-    );
+            assert_eq!(
+                vec![
+                    Command::FailPendingReads,
+                    Command::SaveVote { vote: Vote::new(10, 2) },
+                    Command::CloseReplicationStreams,
+                ],
+                eng.output.take_commands(),
+                "resp_vote: {}",
+                resp_vote
+            );
 
-    // Adopting the higher term transitions to following state, clearing pre-candidate.
-    assert!(
-        eng.pre_candidate_ref().is_none(),
-        "pre-candidate cleared by term adoption"
-    );
+            // Adopting the higher term transitions to following state, clearing pre-candidate.
+            assert!(
+                eng.pre_candidate_ref().is_none(),
+                "pre-candidate cleared by term adoption; resp_vote: {}",
+                resp_vote
+            );
+        }
+    }
 
     Ok(())
 }

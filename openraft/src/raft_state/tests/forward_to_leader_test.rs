@@ -59,9 +59,12 @@ fn test_forward_to_leader_not_a_member() {
     assert_eq!(ForwardToLeader::empty(), rs.forward_to_leader());
 }
 
+/// The leader, nonvoter 3, has newer metadata in the effective membership than in the committed
+/// one; the redirect carries the effective metadata.
 #[test]
 fn test_forward_to_leader_has_leader() {
-    let m123 = || Membership::<u64, u64>::new(vec![btreeset! {1,2}], btreemap! {1=>4,2=>5,3=>6}).unwrap();
+    let committed = Membership::<u64, u64>::new(vec![btreeset! {1,2}], btreemap! {1=>4,2=>5,3=>6}).unwrap();
+    let effective = Membership::<u64, u64>::new(vec![btreeset! {1,2}], btreemap! {1=>4,2=>5,3=>7}).unwrap();
 
     let rs = RaftState::<UTConfig<u64>> {
         vote: Leased::new(
@@ -70,20 +73,29 @@ fn test_forward_to_leader_has_leader() {
             Vote::new_committed(1, 3),
         ),
         membership_state: MembershipState::new(
-            Arc::new(StoredMembershipOf::<UTConfig<u64>>::new(Some(log_id(1, 0, 1)), m123())),
-            Arc::new(StoredMembershipOf::<UTConfig<u64>>::new(Some(log_id(1, 0, 1)), m123())),
+            Arc::new(StoredMembershipOf::<UTConfig<u64>>::new(
+                Some(log_id(1, 0, 1)),
+                committed,
+            )),
+            Arc::new(StoredMembershipOf::<UTConfig<u64>>::new(
+                Some(log_id(1, 0, 2)),
+                effective,
+            )),
         ),
         ..Default::default()
     };
 
-    assert_eq!(ForwardToLeader::new(3, 6), rs.forward_to_leader());
+    assert_eq!(ForwardToLeader::new(3, 7), rs.forward_to_leader());
 }
 
 /// `UTConfig` takes node metadata that has no order, such as `BasicNode`.
+///
+/// The leader, nonvoter 3, has a newer address in the effective membership than in the committed
+/// one; the redirect carries the effective address.
 #[test]
 fn test_forward_to_leader_has_leader_with_basic_node() {
-    let m123 = || {
-        let nodes = btreemap! {1=>BasicNode::new("a1"), 2=>BasicNode::new("a2"), 3=>BasicNode::new("a3")};
+    let m123 = |addr3: &str| {
+        let nodes = btreemap! {1=>BasicNode::new("a1"), 2=>BasicNode::new("a2"), 3=>BasicNode::new(addr3)};
         Membership::<u64, BasicNode>::new(vec![btreeset! {1,2}], nodes).unwrap()
     };
 
@@ -96,15 +108,18 @@ fn test_forward_to_leader_has_leader_with_basic_node() {
         membership_state: MembershipState::new(
             Arc::new(StoredMembershipOf::<UTConfig<BasicNode>>::new(
                 Some(log_id(1, 0, 1)),
-                m123(),
+                m123("old-a3"),
             )),
             Arc::new(StoredMembershipOf::<UTConfig<BasicNode>>::new(
-                Some(log_id(1, 0, 1)),
-                m123(),
+                Some(log_id(1, 0, 2)),
+                m123("new-a3"),
             )),
         ),
         ..Default::default()
     };
 
-    assert_eq!(ForwardToLeader::new(3, BasicNode::new("a3")), rs.forward_to_leader());
+    assert_eq!(
+        ForwardToLeader::new(3, BasicNode::new("new-a3")),
+        rs.forward_to_leader()
+    );
 }

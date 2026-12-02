@@ -39,11 +39,15 @@ fn eng() -> Engine<UTConfig> {
 fn test_pre_elect_multi_node_no_mutation() -> anyhow::Result<()> {
     let mut eng = eng();
     eng.config.id = 1;
+    // Leader 2 of term 1 replicated membership {1,2} at index 1 and one more entry at index 2.
+    let last_log_id = log_id(1, 2, 2);
+    eng.state.log_ids = LogIdList::new(None, [log_id(0, 0, 0), last_log_id]);
     eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(0, 1, 1)),
+        Some(log_id(1, 2, 1)),
         m12(),
     )));
-    eng.state.log_ids = LogIdList::new(None, vec![log_id(1, 1, 1)]);
+    // Node 1 restarted with Leader 2's vote: a restored vote carries no lease.
+    eng.state.vote = Leased::without_last_update(Vote::new_committed(1, 2));
 
     let vote_before = *eng.state.vote_ref();
     let server_state_before = eng.state.server_state;
@@ -56,7 +60,7 @@ fn test_pre_elect_multi_node_no_mutation() -> anyhow::Result<()> {
     assert!(eng.candidate_ref().is_none(), "no real candidate during pre-vote");
 
     // A pre-candidate at the hypothetical next term, having granted itself.
-    assert_eq!(Vote::new(1, 1), *eng.pre_candidate_ref().unwrap().vote_ref());
+    assert_eq!(Vote::new(2, 1), *eng.pre_candidate_ref().unwrap().vote_ref());
     assert_eq!(
         btreeset! {1},
         eng.pre_candidate_ref().unwrap().granters().collect::<BTreeSet<_>>()
@@ -65,7 +69,7 @@ fn test_pre_elect_multi_node_no_mutation() -> anyhow::Result<()> {
     // Only SendPreVote is emitted — crucially, NO SaveVote and NO SendVote.
     assert_eq!(
         vec![Command::SendPreVote {
-            vote_req: VoteRequest::new(Vote::new(1, 1), Some(log_id(1, 1, 1)))
+            vote_req: VoteRequest::new(Vote::new(2, 1), Some(last_log_id))
         }],
         eng.output.take_commands()
     );
@@ -77,11 +81,12 @@ fn test_pre_elect_multi_node_no_mutation() -> anyhow::Result<()> {
 fn test_pre_elect_refused_by_valid_leader_lease() -> anyhow::Result<()> {
     let mut eng = eng();
     eng.config.id = 1;
+    // Leader 2 of term 1 replicated membership {1,2} at index 1 and one more entry at index 2.
+    eng.state.log_ids = LogIdList::new(None, [log_id(0, 0, 0), log_id(1, 2, 2)]);
     eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(0, 1, 1)),
+        Some(log_id(1, 2, 1)),
         m12(),
     )));
-    eng.state.log_ids = LogIdList::new(None, vec![log_id(1, 1, 1)]);
     // A follower served by a live Leader: a committed vote whose lease has not expired.
     eng.state.vote = Leased::new(
         UTConfig::<()>::now(),
@@ -108,10 +113,12 @@ fn test_pre_elect_refused_by_valid_leader_lease() -> anyhow::Result<()> {
 fn test_pre_elect_single_node_starts_real_election() -> anyhow::Result<()> {
     let mut eng = eng();
     eng.config.id = 1;
-    eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(0, 1, 1)),
-        m1(),
-    )));
+    // A freshly initialized cluster: membership {1} is the only entry, at index 0.
+    let last_log_id = log_id(0, 0, 0);
+    eng.state.log_ids = LogIdList::new(None, [last_log_id]);
+    eng.state
+        .membership_state
+        .set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(Some(last_log_id), m1())));
 
     eng.pre_elect();
 
@@ -126,7 +133,7 @@ fn test_pre_elect_single_node_starts_real_election() -> anyhow::Result<()> {
 
     assert_eq!(
         vec![Command::SaveVote { vote: Vote::new(1, 1) }, Command::SendVote {
-            vote_req: VoteRequest::new(Vote::new(1, 1), Some(log_id(0, 0, 0))),
+            vote_req: VoteRequest::new(Vote::new(1, 1), Some(last_log_id)),
         },],
         eng.output.take_commands()
     );

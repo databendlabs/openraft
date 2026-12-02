@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use maplit::btreeset;
+use validit::Validate;
 
 use crate::Membership;
 use crate::MembershipState;
@@ -41,6 +42,22 @@ fn state(
         membership_state: MembershipState::new(stored.clone(), stored),
         ..Default::default()
     }
+}
+
+/// Build a state in which a membership change awaits commitment: the committed membership is
+/// stored at log index 1, and the effective membership is the uncommitted joint config at index 3.
+fn state_with_uncommitted_membership() -> RaftState<UTConfig> {
+    let committed = Membership::<u64, ()>::new_with_defaults(vec![btreeset! {1,2}], []);
+    let effective = Membership::<u64, ()>::new_with_defaults(vec![btreeset! {1,2}, btreeset! {1,2,3}], []);
+
+    let mut st = state(Vote::new_committed(1, 2), vec![log_id(1, 2, 3)], Some(log_id(1, 2, 3)));
+    st.apply_progress_mut().accept(log_id(1, 2, 1));
+    st.membership_state = MembershipState::new(
+        Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 2, 1)), committed)),
+        Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 2, 3)), effective)),
+    );
+    st.validate().expect("the fixture state must be valid");
+    st
 }
 
 #[test]
@@ -142,21 +159,24 @@ fn test_last_log_id_mismatch_on_empty_log() {
     assert_eq!(Err(want), got);
 }
 
+/// The condition matches the effective membership, even while it is not yet committed.
 #[test]
 fn test_last_membership_log_id_satisfied() {
-    let st = state(Vote::new_committed(1, 2), vec![log_id(1, 2, 3)], Some(log_id(1, 2, 1)));
+    let st = state_with_uncommitted_membership();
 
     let cond = Precondition::<UTConfig>::LastMembershipLogId {
-        last_membership_log_id: Some(log_id(1, 2, 1)),
+        last_membership_log_id: Some(log_id(1, 2, 3)),
     };
     let got = cond.ensure_satisfied(&st);
 
     assert_eq!(Ok(()), got);
 }
 
+/// The committed membership no longer satisfies the condition once a later membership is
+/// effective, and the mismatch names the effective one.
 #[test]
 fn test_last_membership_log_id_mismatch() {
-    let st = state(Vote::new_committed(1, 2), vec![log_id(1, 2, 3)], Some(log_id(1, 2, 3)));
+    let st = state_with_uncommitted_membership();
 
     let cond = Precondition::<UTConfig>::LastMembershipLogId {
         last_membership_log_id: Some(log_id(1, 2, 1)),

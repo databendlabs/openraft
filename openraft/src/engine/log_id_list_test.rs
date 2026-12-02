@@ -9,10 +9,15 @@ use crate::engine::testing::UtClid;
 use crate::engine::testing::log_id;
 use crate::entry::RaftEntry;
 use crate::log_id::raft_log_id_ext::RaftLogIdExt;
+use crate::storage::RaftLogReaderExt;
 use crate::type_config::TypeConfigExt;
+use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::LogIdOf;
 
 /// Mock RaftLogReader for testing get_key_log_ids
+///
+/// It serves only the single-index reads `index..=index` that `get_log_id` makes, and panics on any
+/// other range. So it never computes an exclusive end, which `u64::MAX` does not have.
 struct MockLogReader {
     logs: HashMap<u64, LogIdOf<UTConfig>>,
 
@@ -43,27 +48,16 @@ impl RaftLogReader<UTConfig> for MockLogReader {
     {
         use std::ops::Bound;
 
-        let start = match range.start_bound() {
-            Bound::Included(&s) => s,
-            Bound::Excluded(&s) => s + 1,
-            Bound::Unbounded => 0,
+        let index = match (range.start_bound(), range.end_bound()) {
+            (Bound::Included(&first), Bound::Included(&last)) if first == last => first,
+            _ => panic!("MockLogReader serves only single-index reads `i..=i`, got {range:?}"),
         };
 
-        let end = match range.end_bound() {
-            Bound::Included(&e) => e + 1,
-            Bound::Excluded(&e) => e,
-            Bound::Unbounded => u64::MAX,
-        };
+        self.reads.push(index);
 
-        let mut entries = Vec::new();
-        for i in start..end {
-            self.reads.push(i);
-            if let Some(log_id) = self.logs.get(&i) {
-                // Create a blank entry with this log_id
-                entries.push(crate::type_config::alias::EntryOf::<UTConfig>::new_blank(*log_id));
-            }
-        }
-        Ok(entries)
+        // A missing entry yields no entry, which `get_log_id` reports as a `StorageError`.
+        let entry = self.logs.get(&index).map(|log_id| EntryOf::<UTConfig>::new_blank(*log_id));
+        Ok(entry.into_iter().collect())
     }
 
     async fn read_vote(&mut self) -> Result<Option<<UTConfig as crate::RaftTypeConfig>::Vote>, std::io::Error> {
@@ -949,13 +943,14 @@ fn test_get_key_log_ids_long_same_leader() {
     UTConfig::<()>::run(async {
         // Many logs from same leader: [(1,0), (1,1), ..., (1,9)]
         // Expected: [(1,9)]
-        // Stresses binary search with many subdivisions
+        // Endpoints with the same leader cover the whole range, so no entry is read from storage.
         let logs: Vec<_> = (0..10).map(|i| log_id(1, 1, i)).collect();
         let mut reader = MockLogReader::new(logs);
 
         let result = LogIdList::get_key_log_ids(log_id(1, 1, 0)..=log_id(1, 1, 9), &mut reader).await.unwrap();
 
         assert_eq!(vec![log_id(1, 1, 9)], result);
+        assert!(reader.reads.is_empty(), "reads: {:?}", reader.reads);
     });
 }
 
@@ -988,6 +983,19 @@ fn test_get_key_log_ids_near_u64_max() {
             "reads: {:?}",
             reader.reads
         );
+    });
+}
+
+/// The mock reader serves a lookup at `u64::MAX`, the one index without an exclusive end.
+#[test]
+fn test_mock_log_reader_reads_u64_max() {
+    UTConfig::<()>::run(async {
+        let mut reader = MockLogReader::new(vec![log_id(1, 1, u64::MAX)]);
+
+        let entry = reader.try_get_log_entry(u64::MAX).await.unwrap();
+
+        assert_eq!(Some(EntryOf::<UTConfig>::new_blank(log_id(1, 1, u64::MAX))), entry);
+        assert_eq!(vec![u64::MAX], reader.reads);
     });
 }
 

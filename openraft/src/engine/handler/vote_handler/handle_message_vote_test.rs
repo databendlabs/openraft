@@ -17,6 +17,7 @@ use crate::proposer::Candidate;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::StoredMembershipOf;
 use crate::utime::Leased;
+use crate::vote::raft_vote::RaftVoteExt;
 
 fn m01() -> Membership<u64, ()> {
     Membership::<u64, ()>::new_with_defaults(vec![btreeset! {0,1}], [])
@@ -50,23 +51,29 @@ fn test_handle_message_vote_reject_smaller_vote() -> anyhow::Result<()> {
     eng.state.vote = Leased::new(
         UTConfig::<()>::now(),
         Duration::from_millis(500),
-        Vote::new_committed(2, 1),
+        Vote::new_committed(2, 0),
     );
     eng.testing_new_leader();
+    eng.state.server_state = eng.calc_server_state();
+    assert_eq!(ServerState::Leader, eng.state.server_state);
 
     let resp = eng.vote_handler().update_vote(&Vote::new(1, 2));
 
     assert_eq!(
         Err(RejectVote {
-            higher: Vote::new_committed(2, 1),
+            higher: Vote::new_committed(2, 0),
         }),
         resp
     );
 
-    assert_eq!(Vote::new_committed(2, 1), *eng.state.vote_ref());
-    assert!(eng.leader.is_some());
+    assert_eq!(Vote::new_committed(2, 0), *eng.state.vote_ref());
 
-    assert_eq!(ServerState::Candidate, eng.state.server_state);
+    let leader = eng.leader.as_ref().unwrap();
+    assert_eq!(Vote::new(2, 0).to_committed(), *leader.committed_vote_ref());
+    assert!(eng.candidate.is_none());
+    assert!(eng.pre_candidate.is_none());
+
+    assert_eq!(ServerState::Leader, eng.state.server_state);
 
     assert_eq!(0, eng.output.take_commands().len());
 

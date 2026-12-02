@@ -90,12 +90,12 @@ fn test_update_committed_ge_accepted() -> anyhow::Result<()> {
 fn test_update_committed_le_accepted() -> anyhow::Result<()> {
     let mut state = new_state();
     let committed_vote = state.vote_ref().to_committed();
-    state.log_progress_mut().accept(IOId::new_log_io(committed_vote.clone(), Some(log_id(3, 1, 4))));
+    state.log_progress_mut().accept(IOId::new_log_io(committed_vote.clone(), Some(log_id(2, 1, 4))));
 
     state.update_committed(LogIOId::new(committed_vote, Some(log_id(2, 1, 3))));
 
-    // Local committed is min(accepted, cluster_committed) = min(log_id(3,1,4), log_id(2,1,3)) =
-    // log_id(2,1,3)
+    // The term-2 leader accepted index 4 but has committed only up to index 3, so local committed
+    // is min(accepted, cluster_committed) = min(log_id(2,1,4), log_id(2,1,3)) = log_id(2,1,3)
     assert_eq!(Some(&log_id(2, 1, 3)), state.local_committed());
     assert_eq!(
         MembershipState::new(

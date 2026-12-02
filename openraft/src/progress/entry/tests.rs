@@ -103,7 +103,8 @@ fn test_update_matching() -> anyhow::Result<()> {
     {
         let mut pe = ProgressEntry::<UTConfig>::empty(0, StreamId::new(0), 20);
         pe.matching = Some(log_id(6));
-        pe.data.inflight = inflight_probe(5, 20);
+        pe.data.inflight = inflight_probe(6, 20);
+        assert!(pe.validate().is_ok());
 
         pe.new_updater(&engine_config).update_matching(Some(log_id(20)), InflightId::new(0));
         assert_eq!(21, pe.data.searching_end);

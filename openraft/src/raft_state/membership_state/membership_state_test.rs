@@ -142,13 +142,16 @@ fn test_membership_state_update_committed() -> anyhow::Result<()> {
         assert_eq!(&Some(log_id(3, 1, 4)), x.effective().log_id());
     }
 
-    // Update both
+    // Update both: the snapshot holds the local effective entry, which a log ID identifies with
+    // its membership, so that entry becomes committed without new contents.
     {
         let mut x = new();
-        x.install_membership_snapshot(stored(log_id(3, 1, 4), m12()), 4);
-        assert_eq!(&Some(log_id(3, 1, 4)), x.committed().log_id());
-        assert_eq!(&Some(log_id(3, 1, 4)), x.effective().log_id());
-        assert_eq!(&m12(), x.effective().membership());
+        let local_effective = x.effective().clone();
+        x.install_membership_snapshot(stored(log_id(3, 1, 4), m123_345()), 4);
+        assert_eq!(
+            MembershipStateOf::<UTConfig>::new(local_effective.clone(), local_effective),
+            x
+        );
     }
 
     // Update both, greater log_id.index should update the effective.

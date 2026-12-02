@@ -15,8 +15,10 @@ use crate::engine::LogIdList;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
 use crate::raft_state::IOId;
+use crate::raft_state::LogStateReader;
 use crate::raft_state::io_state::log_io_id::LogIOId;
 use crate::type_config::TypeConfigExt;
+use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::SnapshotMetaOf;
 use crate::type_config::alias::SnapshotOf;
 use crate::type_config::alias::StoredMembershipOf;
@@ -38,7 +40,8 @@ fn eng() -> Engine<UTConfig> {
     let now = UTConfig::<()>::now();
     let vote = VoteOf::<UTConfig>::new_committed(2, 1);
     eng.state.vote.update(now, Duration::from_millis(500), vote);
-    eng.state.apply_progress_mut().accept(log_id(4, 1, 5));
+    // Committed up to the local entry at 5, the last one of leader 3.
+    eng.state.apply_progress_mut().accept(log_id(3, 1, 5));
     // Last-per-leader format: leader 2 last at 4, leader 3 last at 5, leader 4 last at 8
     eng.state.log_ids = LogIdList::new(None, vec![
         //
@@ -56,9 +59,14 @@ fn eng() -> Engine<UTConfig> {
 }
 
 #[test]
-fn test_install_snapshot_lt_last_snapshot() -> anyhow::Result<()> {
-    // Snapshot will not be installed because new `last_log_id` is less or equal current
-    // `snapshot_meta.last_log_id`. The reply waits for the flush of the logs it covers.
+fn test_install_snapshot_eq_last_snapshot_covered_by_committed() -> anyhow::Result<()> {
+    // The incoming snapshot ends at the last log ID of the recorded snapshot, (2,1,2), which also
+    // lies in the committed prefix ending at (3,1,5). The snapshot is not installed because
+    // `install_full_snapshot()` returns at its committed check, before `update_snapshot()`
+    // compares the last log ID with the recorded snapshot's; `update_snapshot_test.rs` covers that
+    // comparison. The committed check accepts a log IO up to (2,1,2) under the leader's vote and
+    // returns a condition that waits for this IO to flush. `UpdateIOProgress` marks it flushed
+    // once the earlier vote IO has flushed.
     let mut eng = eng();
     let vote = *eng.state.vote_ref();
     let vote_io = IOId::new(&vote);
@@ -146,10 +154,10 @@ fn test_install_snapshot_lt_committed() -> anyhow::Result<()> {
 #[test]
 fn test_install_committed_snapshot_waits_for_flush() -> anyhow::Result<()> {
     let leader = Vote::new(4, 1).to_committed();
-    let io = |index| IOId::new_log_io(leader.clone(), Some(log_id(4, 1, index)));
+    let io = |last: LogIdOf<UTConfig>| IOId::new_log_io(leader.clone(), Some(last));
     let snapshot = SnapshotOf::<UTConfig, ()> {
         meta: SnapshotMetaOf::<UTConfig> {
-            last_log_id: Some(log_id(4, 1, 5)),
+            last_log_id: Some(log_id(3, 1, 5)),
             last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
         },
         snapshot: (),
@@ -161,35 +169,47 @@ fn test_install_committed_snapshot_waits_for_flush() -> anyhow::Result<()> {
             Duration::from_millis(500),
             Vote::new_committed(4, 1),
         );
-        eng.state.log_progress_mut().accept(io(8));
-        eng.state.log_progress_mut().submit(io(8));
+        eng.state.log_progress_mut().accept(io(log_id(4, 1, 8)));
+        eng.state.log_progress_mut().submit(io(log_id(4, 1, 8)));
         eng.state.log_progress_mut().flush(flushed);
         eng
     };
 
+    tracing::info!("--- the snapshot ends at the local entry at 5, which is committed");
+    {
+        let eng = eng();
+        assert_eq!(snapshot.meta.last_log_id, eng.state.get_log_id(5));
+        assert_eq!(snapshot.meta.last_log_id.as_ref(), eng.state.local_committed());
+    }
+
     tracing::info!("--- logs accepted up to 8 and flushed up to 3: the reply waits for the flush up to 5");
     {
-        let mut eng = eng_with_flushed(io(3));
+        let mut eng = eng_with_flushed(io(log_id(2, 1, 3)));
         let cond = eng.following_handler().install_full_snapshot(snapshot.clone()).unwrap();
 
-        assert_eq!(Condition::IOFlushed { io_id: io(5) }, cond);
+        assert_eq!(
+            Condition::IOFlushed {
+                io_id: io(log_id(3, 1, 5))
+            },
+            cond
+        );
         assert!(!cond.is_met(eng.state.io_state()));
         assert!(eng.output.take_commands().is_empty());
 
-        eng.state.log_progress_mut().flush(io(8));
+        eng.state.log_progress_mut().flush(io(log_id(4, 1, 8)));
         assert!(cond.is_met(eng.state.io_state()));
     }
 
     tracing::info!("--- logs already flushed up to 8: the reply is sent at once");
     {
-        let mut eng = eng_with_flushed(io(8));
+        let mut eng = eng_with_flushed(io(log_id(4, 1, 8)));
         let cond = eng.following_handler().install_full_snapshot(snapshot.clone()).unwrap();
         assert!(cond.is_met(eng.state.io_state()));
     }
 
     tracing::info!("--- a later vote flushed after the logs meets the condition too");
     {
-        let mut eng = eng_with_flushed(io(3));
+        let mut eng = eng_with_flushed(io(log_id(2, 1, 3)));
         let cond = eng.following_handler().install_full_snapshot(snapshot.clone()).unwrap();
 
         let later_vote = IOId::new(&Vote::new(5, 2));
@@ -723,7 +743,7 @@ fn test_install_snapshot_beyond_leader_vote() {
 #[test]
 #[should_panic(expected = "contradicts locally committed logs")]
 fn test_install_snapshot_conflict_with_committed() {
-    // A snapshot greater than the local committed (4,1,5) but at a smaller index contradicts
+    // A snapshot greater than the local committed (3,1,5) but at a smaller index contradicts
     // locally committed logs.
     let mut eng = eng();
 

@@ -13,10 +13,15 @@ mod serde_enabled {
 
     #[test]
     fn test_optional_serde_enabled() {
-        /// A value that implements OptionalSerde implements serde::Serialize
-        fn serde_it(v: impl OptionalSerde) {
+        /// A type that implements `OptionalSerde` implements `Serialize` and `Deserialize`.
+        fn serde_it<T>(v: T)
+        where T: OptionalSerde {
             let s = serde_json::to_string(&v).unwrap();
             assert_eq!(r#"{"i":3}"#, s);
+
+            let decoded: T = serde_json::from_str(r#"{"i":5}"#).unwrap();
+            let s = serde_json::to_string(&decoded).unwrap();
+            assert_eq!(r#"{"i":5}"#, s);
         }
 
         serde_it(SerdeEnabled { i: 3 })
@@ -24,10 +29,15 @@ mod serde_enabled {
 
     #[test]
     fn test_app_data_serde_enabled() {
-        /// A value that implements OptionalSerde implements serde::Serialize
-        fn serde_it(v: impl AppData) {
+        /// A type that implements `AppData` implements `Serialize` and `Deserialize`.
+        fn serde_it<T>(v: T)
+        where T: AppData {
             let s = serde_json::to_string(&v).unwrap();
             assert_eq!(r#"{"i":3}"#, s);
+
+            let decoded: T = serde_json::from_str(r#"{"i":5}"#).unwrap();
+            let s = serde_json::to_string(&decoded).unwrap();
+            assert_eq!(r#"{"i":5}"#, s);
         }
 
         serde_it(SerdeEnabled { i: 3 })
@@ -35,10 +45,15 @@ mod serde_enabled {
 
     #[test]
     fn test_app_data_response_serde_enabled() {
-        /// A value that implements OptionalSerde implements serde::Serialize
-        fn serde_it(v: impl AppDataResponse) {
+        /// A type that implements `AppDataResponse` implements `Serialize` and `Deserialize`.
+        fn serde_it<T>(v: T)
+        where T: AppDataResponse {
             let s = serde_json::to_string(&v).unwrap();
             assert_eq!(r#"{"i":3}"#, s);
+
+            let decoded: T = serde_json::from_str(r#"{"i":5}"#).unwrap();
+            let s = serde_json::to_string(&decoded).unwrap();
+            assert_eq!(r#"{"i":5}"#, s);
         }
 
         serde_it(SerdeEnabled { i: 3 })

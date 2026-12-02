@@ -29,25 +29,35 @@ fn eng() -> Engine<UTConfig> {
 
 #[test]
 fn test_update_snapshot_no_update() -> anyhow::Result<()> {
-    // snapshot will not be updated because of equal or less `last_log_id`.
-    let mut eng = eng();
-
-    let got = eng.snapshot_handler().update_snapshot(SnapshotMetaOf::<UTConfig> {
+    let equal = SnapshotMetaOf::<UTConfig> {
         last_log_id: Some(log_id(2, 1, 2)),
         last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
-    });
+    };
+    // Such as a local build that completes after a newer snapshot from the Leader was recorded.
+    let older = SnapshotMetaOf::<UTConfig> {
+        last_log_id: Some(log_id(1, 1, 1)),
+        last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
+    };
 
-    assert_eq!(false, got);
+    for (case, meta) in [("equal", equal), ("older", older)] {
+        let mut eng = eng();
 
-    assert_eq!(
-        SnapshotMetaOf::<UTConfig> {
-            last_log_id: Some(log_id(2, 1, 2)),
-            last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m12()),
-        },
-        eng.state.snapshot_meta
-    );
+        tracing::info!(case, %meta, "--- a snapshot not newer than last_log_id (2,1,2) leaves the metadata unchanged");
+        {
+            let got = eng.snapshot_handler().update_snapshot(meta);
 
-    assert_eq!(0, eng.output.take_commands().len());
+            assert_eq!(false, got, "{case} last_log_id");
+            assert_eq!(
+                SnapshotMetaOf::<UTConfig> {
+                    last_log_id: Some(log_id(2, 1, 2)),
+                    last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m12()),
+                },
+                eng.state.snapshot_meta,
+                "{case} last_log_id"
+            );
+            assert_eq!(0, eng.output.take_commands().len(), "{case} last_log_id");
+        }
+    }
 
     Ok(())
 }

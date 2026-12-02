@@ -278,8 +278,9 @@ fn m23_4_at(addr_4: &str) -> Membership<u64, String> {
 
 /// A membership that changes the node metadata of learner 4, such as its address, gives 4 a new
 /// replication stream. The request in flight on the old stream, logs or a snapshot, is dropped and
-/// planned again for the new stream, and a late answer from the old stream is ignored. Voter 3,
-/// whose metadata stays, keeps its stream and its request in flight.
+/// planned again for the new stream, and a late answer from the old stream is ignored, even one
+/// that carries the ID of the new request. Voter 3, whose metadata stays, keeps its stream and its
+/// request in flight.
 #[test]
 fn test_leader_append_membership_renews_the_stream_of_a_changed_node() -> anyhow::Result<()> {
     type C = UTConfig<String>;
@@ -370,6 +371,36 @@ fn test_leader_append_membership_renews_the_stream_of_a_changed_node() -> anyhow
 
             let progress_4 = eng.leader.as_ref().unwrap().progress.try_get(&4).unwrap().clone();
             assert_eq!(after_4, progress_4, "the answer of the replaced stream changes nothing");
+        }
+
+        tracing::info!("--- a success for the current request of 4 counts only on the current stream of 4");
+        {
+            let current = InflightId::new(3);
+            let probe_4 = Inflight::probe(Some(log_id(1, 1, 2)), Some(log_id(1, 1, 3)), current);
+            assert_eq!(probe_4, after_4.data.inflight, "the new stream of 4 probes index 3");
+
+            let success = Progress {
+                target: 4,
+                result: Ok(ReplicationResult(Ok(Some(log_id(1, 1, 3))))),
+                hint: None,
+            };
+
+            eng.replication_handler().update_progress(before_4.data.stream_id, success.clone(), Some(current));
+            let progress_4 = eng.leader.as_ref().unwrap().progress.try_get(&4).unwrap().clone();
+            assert_eq!(
+                after_4, progress_4,
+                "the replaced stream cannot answer the current request"
+            );
+
+            eng.replication_handler().update_progress(after_4.data.stream_id, success, Some(current));
+            let progress_4 = eng.leader.as_ref().unwrap().progress.try_get(&4).unwrap().clone();
+            let acked_4 = {
+                let mut p = after_4.clone();
+                p.matching = Some(log_id(1, 1, 3));
+                p.data.inflight = Inflight::None;
+                p
+            };
+            assert_eq!(acked_4, progress_4, "the current stream answers the current request");
         }
     }
 

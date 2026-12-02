@@ -24,10 +24,6 @@ fn m1() -> Membership<u64, ()> {
     Membership::new_with_defaults(vec![btreeset! {1}], [])
 }
 
-fn m12() -> Membership<u64, ()> {
-    Membership::new_with_defaults(vec![btreeset! {1,2}], [])
-}
-
 fn m123_345() -> Membership<u64, ()> {
     Membership::new_with_defaults(vec![btreeset! {1,2,3}, btreeset! {3,4,5}], [])
 }
@@ -73,7 +69,7 @@ fn test_next_membership_learner_not_found() -> anyhow::Result<()> {
 
 #[test]
 fn test_next_membership_retain_learner() -> anyhow::Result<()> {
-    let new = || MembershipStateOf::<UTConfig>::new(effmem(3, 4, m12()), effmem(3, 4, m123_345()));
+    let new = || MembershipStateOf::<UTConfig>::new(effmem(3, 4, m123_345()), effmem(3, 4, m123_345()));
 
     // Do not leave removed voters as learner
     let res = new().next_membership::<_, anyerror::AnyError>(ChangeMembers::RemoveVoters(btreeset! {1,2}), false);

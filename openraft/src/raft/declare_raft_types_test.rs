@@ -145,6 +145,16 @@ fn test_payload_type() {
 }
 
 #[test]
+fn test_app_data_types() {
+    fn assert_app_data<C, D, R>()
+    where C: RaftTypeConfig<D = D, R = R> {
+    }
+
+    assert_app_data::<WithoutD, String, ()>();
+    assert_app_data::<WithoutR, u64, String>();
+}
+
+#[test]
 fn test_generic_types() {
     fn assert_generic_types<C, R, B>()
     where C: RaftTypeConfig<Responder<u64> = R, Batch<u64> = B> {
