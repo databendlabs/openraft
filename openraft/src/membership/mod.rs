@@ -18,11 +18,27 @@
 //!
 //! The current [`Membership`] gives every voter all three roles.
 //!
-//! Membership changes use joint consensus to ensure safety during configuration transitions.
+//! A membership change takes one of two paths:
+//! - **Direct**: when [`RaftMembership::supports_direct_transition_to()`] returns `true` from the
+//!   current membership to the new one, OpenRaft appends the new membership as one log entry. With
+//!   [`Membership`], this covers adding a learner, which leaves every voter set as it is, and
+//!   adding or removing one voter.
+//! - **Joint**: otherwise, [`Raft::change_membership()`] first appends the joint configuration of
+//!   the current and the new membership, and appends the new membership after the joint one is
+//!   committed.
+//!
+//! [`Raft::append_membership()`] appends exactly the membership it is given, as one log entry, and
+//! accepts only a direct transition: any other transition fails with
+//! [`UnsupportedMembershipTransition`]. It never inserts a joint configuration, so a caller that
+//! needs an intermediate configuration builds it and appends it first.
 //!
 //! See also:
 //! - [Dynamic membership guide](crate::docs::cluster_control::dynamic_membership)
 //! - [Joint consensus guide](crate::docs::cluster_control::joint_consensus)
+//!
+//! [`Raft::change_membership()`]: crate::Raft::change_membership
+//! [`Raft::append_membership()`]: crate::Raft::append_membership
+//! [`UnsupportedMembershipTransition`]: crate::errors::UnsupportedMembershipTransition
 
 pub(crate) mod change_members;
 pub mod errors;

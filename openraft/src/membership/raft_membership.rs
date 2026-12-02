@@ -173,8 +173,23 @@ where Self: OptionalFeatures + Clone + Default + Eq + Debug + Display + Sized + 
     /// of `self`. A node takes its metadata from `goal` when `goal` knows it. A voter of `self`
     /// keeps the roles that it has in each config of `self` where it is a voter.
     ///
+    /// Both `self` and `goal` must be valid configurations. A valid configuration satisfies the
+    /// invariants listed on this trait, its read and write quorum sets each reject the empty set
+    /// and accept the set of all their IDs, and
+    /// [`read_write_quorums_intersect()`](Self::read_write_quorums_intersect) returns `Some(true)`
+    /// for it. OpenRaft calls it with its effective configuration as `self` and with the target of
+    /// [`RaftMembershipEdit::apply()`] as `goal`, and only after the target passes these checks.
+    /// An application that calls this method directly must check both inputs first, because an
+    /// `Ok` result of [`RaftMembershipEdit::apply()`] can still be invalid. For an invalid input,
+    /// the result is unspecified and an implementation may panic: the implementation for
+    /// [`Membership`] panics when a voter of `self` has no node, and can return a joint with a
+    /// voter that has no node when a voter of `goal` has none.
+    ///
     /// OpenRaft appends the joint without checking it, so a joint with a quorum that misses a
     /// quorum of `self` or `goal` can lose committed entries.
+    ///
+    /// [`RaftMembershipEdit::apply()`]: crate::membership::RaftMembershipEdit::apply
+    /// [`Membership`]: crate::Membership
     #[since(version = "0.10.0")]
     fn joint_with(&self, goal: &Self) -> Self;
 }

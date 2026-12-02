@@ -28,9 +28,28 @@ use crate::quorum::Joint;
 ///
 /// Listing quorums suits a policy that no size rule expresses, such as a quorum that must hold one
 /// voter of each data center. A policy with many minimal quorums makes each list long: a majority
-/// of `n` voters has `C(n, n/2 + 1)` of them, 126 for 9 voters and 6435 for 15. Construction and
-/// each membership change compare every listed read quorum with every listed write quorum, so they
-/// cost `O(r * w * n)` for `r` read quorums and `w` write quorums of at most `n` voters.
+/// of `n` voters has `C(n, n/2 + 1)` of them, 126 for 9 voters and 6435 for 15.
+///
+/// Long lists also cost time. Below, `r` read quorums and `w` write quorums hold at most `n`
+/// voters each. Construction with `new()` takes two steps:
+///
+/// - It canonicalizes each list as [`ExplicitQuorumSet::new()`] describes: it sorts the list, and
+///   compares each quorum with every other quorum of the same list to drop the ones that hold
+///   another. This costs `O(r * r * n)` for the read list and `O(w * w * n)` for the write list.
+/// - It compares every listed read quorum with every listed write quorum, to find a pair that
+///   shares no voter. This costs `O(r * w * n)`.
+///
+/// With many read quorums and one write quorum, the first step costs the most.
+///
+/// [`apply()`] of an [`ExplicitChange`](crate::ExplicitChange) canonicalizes only the lists that
+/// the change sets, keeps the other list of the last config as it is, and then compares the two
+/// lists as the second step does. A change that sets neither list, such as the one from
+/// [`add_learner()`], does neither step. OpenRaft still checks the target of every change that it
+/// proposes: the read rule of the target against its write rule, the read rule of the current
+/// membership against the write rule of the target, and the write rule of the current membership
+/// against the read rule of the target. Each check compares listed quorums pair by pair, so a
+/// change through [`Raft::change_membership()`] or [`Raft::add_learner()`] costs `O(r * w * n)`
+/// even when it changes only nodes.
 ///
 /// A membership holds two or more configs only during a joint change. Then a quorum must be a
 /// quorum of every config. Rule i of
@@ -76,6 +95,10 @@ use crate::quorum::Joint;
 /// ```
 ///
 /// [`NodeRole::ReceiveLogs`]: openraft::membership::NodeRole::ReceiveLogs
+/// [`apply()`]: openraft::membership::RaftMembershipEdit::apply
+/// [`add_learner()`]: openraft::membership::RaftMembershipEditOps::add_learner
+/// [`Raft::change_membership()`]: openraft::Raft::change_membership
+/// [`Raft::add_learner()`]: openraft::Raft::add_learner
 #[since(version = "0.10.0")]
 pub type ExplicitMembership<NID, N> = Joint<Config<N, ExplicitQuorumSet<NID>>>;
 

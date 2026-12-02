@@ -134,8 +134,12 @@ where
     /// Both supplied payloads are serialized, stored, and replicated when the change requires two
     /// physical entries.
     ///
-    /// If the uniform proposal fails, the joint entry is already committed. A retry must build a
-    /// new request with the original payloads and preconditions based on the current joint state.
+    /// If the uniform proposal fails, the joint entry is already committed, but another membership
+    /// entry may have replaced it as the effective membership. [`Self::change_membership_if()`]
+    /// lists how the uniform proposal's guards fail. A retry first reads the current membership,
+    /// then derives the new request's edit and preconditions from it, such as
+    /// [`Precondition::LastMembershipLogId`] with that membership's log id, and supplies the
+    /// payloads again.
     ///
     /// The returned [`ChangeMembershipOutcome`] always contains the response of the target entry
     /// in `uniform`, and of the intermediate entry in `joint` when the change wrote one.
@@ -174,15 +178,36 @@ where
     /// # Preconditions and the two-step change
     ///
     /// A voter change that needs a joint config is proposed in two steps, a **joint** config and
-    /// then a **uniform** config that flattens it, and the preconditions given here guard only the
+    /// then a **uniform** config that flattens it, and the preconditions given here guard the
     /// first. Appending the joint entry moves the last log id and the effective membership log id
-    /// past what the caller observed, so only [`Precondition::CommittedLeaderId`] carries over;
-    /// openraft re-guards the flattening step itself with the joint entry's log id.
+    /// past what the caller observed, so only [`Precondition::CommittedLeaderId`] carries over to
+    /// the flattening step. Openraft adds a [`Precondition::LastMembershipLogId`] with the joint
+    /// entry's log id to that step, checked after the carried leader guard.
     ///
-    /// A [`ClientWriteError::PreconditionFailed`] from the flattening step therefore does not mean
-    /// nothing was written: the joint config is already committed and the cluster is left in joint
-    /// consensus, as it is when leadership is lost mid-change. Its `expected` field then holds the
-    /// joint entry's log id, a value the caller never passed.
+    /// An error from the flattening step does not mean nothing was written: the first step returns
+    /// only after the joint entry is committed. The joint config need not be the effective
+    /// membership any longer, though. The flattening step's guards fail in two ways:
+    ///
+    /// - [`LastMembershipLogIdMismatch`]: another membership entry, such as one from a concurrent
+    ///   membership change, was appended after the joint entry and replaced it as the effective
+    ///   membership. `expected` holds the joint entry's log id, a value the caller never passed,
+    ///   and `actual` holds the log id of the replacing entry.
+    /// - [`CommittedLeaderIdMismatch`]: the caller passed [`Precondition::CommittedLeaderId`], and
+    ///   between the two steps the leader changed and this node became leader again in a later
+    ///   term. `expected` holds the leader id the caller passed. Because the leader guard is
+    ///   checked first, this error says nothing about the membership: it may still be the joint
+    ///   config, or another membership entry may have replaced it.
+    ///
+    /// When this node is no longer the leader, the flattening step fails with
+    /// [`ClientWriteError::ForwardToLeader`] instead.
+    ///
+    /// Before retrying after any of these errors, read the current membership, such as
+    /// [`RaftMetrics::membership_config`], and derive the new edit and preconditions from it,
+    /// including a [`Precondition::LastMembershipLogId`] with its log id.
+    ///
+    /// [`LastMembershipLogIdMismatch`]: crate::errors::PreconditionFailed::LastMembershipLogIdMismatch
+    /// [`CommittedLeaderIdMismatch`]: crate::errors::PreconditionFailed::CommittedLeaderIdMismatch
+    /// [`RaftMetrics::membership_config`]: crate::metrics::RaftMetrics::membership_config
     #[since(version = "0.10.0", change = "the second step appends the target of the edit")]
     #[since(
         version = "0.10.0",

@@ -17,8 +17,8 @@ mod joint_config;
 ///
 /// A node without a set role takes the default role for its status in this config:
 /// [`NodeRole::Campaigner`] `|` [`NodeRole::ReceiveLogs`] for a voter, an ID of either rule, and
-/// [`NodeRole::ReceiveLogs`] for a learner. The default is computed each time the role is read,
-/// so it follows the status of the node.
+/// [`NodeRole::ReceiveLogs`] for a node outside both rules. The default is computed each time the
+/// role is read, so it follows the status of the node.
 ///
 /// A membership is a [`Joint`] of configs, oldest first. It holds more than one config only during
 /// a joint change, and then its last config is the target of the change. [`ExplicitMembership`],
@@ -48,8 +48,14 @@ where
     write: Q,
 
     /// Every node that this config holds, with its metadata and its set role. A node with no set
-    /// role, `None`, takes its default role. A node outside both rules is a learner of this
-    /// config.
+    /// role, `None`, takes its default role.
+    ///
+    /// A node outside both rules defaults to [`NodeRole::ReceiveLogs`], which makes it a learner
+    /// of this config, as [`NodeRef::is_learner()`] defines it. A set role can change that: such a
+    /// node whose role includes [`NodeRole::Campaigner`] is a campaigner that does not vote, and
+    /// one set to [`NodeRole::Empty`] neither campaigns nor receives logs. Neither is a learner.
+    ///
+    /// [`NodeRef::is_learner()`]: openraft::membership::NodeRef::is_learner
     nodes: BTreeMap<Q::Id, (N, Option<NodeRole>)>,
 }
 
@@ -91,8 +97,14 @@ where
     }
 
     /// Returns every node that this config holds, with its metadata and its set role. `None` means
-    /// that no role is set, so the node takes the default for its status in this config. A node
-    /// outside both rules is a learner of this config.
+    /// that no role is set, so the node takes the default for its status in this config.
+    ///
+    /// A node outside both rules defaults to [`NodeRole::ReceiveLogs`], which makes it a learner
+    /// of this config, as [`NodeRef::is_learner()`] defines it. A set role can change that: such a
+    /// node whose role includes [`NodeRole::Campaigner`] is a campaigner that does not vote, and
+    /// one set to [`NodeRole::Empty`] neither campaigns nor receives logs. Neither is a learner.
+    ///
+    /// [`NodeRef::is_learner()`]: openraft::membership::NodeRef::is_learner
     #[since(version = "0.10.0")]
     pub fn nodes(&self) -> &BTreeMap<Q::Id, (N, Option<NodeRole>)> {
         &self.nodes
