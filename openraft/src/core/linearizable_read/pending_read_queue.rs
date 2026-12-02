@@ -54,7 +54,11 @@ where C: RaftTypeConfig
         mut make_error: impl FnMut(SendStamp<InstantOf<C>>) -> LinearizableReadError<C>,
     ) {
         while let Some((deadline_key, key)) = self.deadlines.first_key_value() {
-            if deadline_key.deadline > now {
+            // Reads without a deadline sort last and never expire.
+            let Some(deadline) = deadline_key.deadline else {
+                break;
+            };
+            if deadline > now {
                 break;
             }
 
@@ -97,9 +101,10 @@ where C: RaftTypeConfig
         }
     }
 
+    /// Return the earliest deadline, or `None` if no pending read has a deadline.
     pub(crate) fn earliest_deadline(&self) -> Option<InstantOf<C>> {
         let (deadline_key, _) = self.deadlines.first_key_value()?;
-        Some(deadline_key.deadline)
+        deadline_key.deadline
     }
 
     /// Both indexes describe the same set of reads, so their sizes must match.

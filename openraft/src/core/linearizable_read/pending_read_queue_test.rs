@@ -34,7 +34,7 @@ struct PendingReadSpec {
 fn push_read(queue: &mut PendingReadQueue<C>, read_log_id: &ReadLogId<C>, spec: PendingReadSpec) -> ReadRx {
     let (tx, rx) = C::oneshot();
     let linearizer = Linearizer::new(spec.node_id, *read_log_id.log_id(), None, None);
-    let pending_read = PendingRead::new(spec.deadline, linearizer, tx);
+    let pending_read = PendingRead::new(Some(spec.deadline), linearizer, tx);
     queue.push(stamp(spec.min_quorum_acked_at), pending_read);
     rx
 }
@@ -50,7 +50,7 @@ fn push_stamped_read(
 ) -> ReadRx {
     let (tx, rx) = C::oneshot();
     let linearizer = Linearizer::new(node_id, *read_log_id.log_id(), None, None);
-    let pending_read = PendingRead::new(deadline, linearizer, tx);
+    let pending_read = PendingRead::new(Some(deadline), linearizer, tx);
     queue.push(min_quorum_acked_at, pending_read);
     rx
 }
@@ -71,7 +71,7 @@ fn test_drain_all_with_error() {
 
     for _ in 0..2 {
         let (tx, rx) = C::oneshot::<ReadResult>();
-        let pending_read = PendingRead::new(now, linearizer.clone(), tx);
+        let pending_read = PendingRead::new(Some(now), linearizer.clone(), tx);
         queue.push(stamp(now), pending_read);
         receivers.push(rx);
     }
@@ -413,6 +413,73 @@ fn test_drain_satisfied_orders_by_time_before_heartbeat_round() {
         queue.drain_satisfied(SendStamp::new(read_at + CLOCK_ADVANCE, 0), None);
         assert_linearizer(&mut rx, 1, &read_log_id);
         assert_eq!(None, queue.earliest_deadline());
+        assert!(queue.is_empty());
+    }
+}
+
+/// A read without a deadline, whose wait the clock cannot represent, sorts after every bounded
+/// read: expiry at any time leaves it queued and `earliest_deadline()` ignores it, while an
+/// acknowledgement or the loss of leadership still answers it.
+#[test]
+fn test_read_without_deadline_never_expires() {
+    let mut queue = PendingReadQueue::<C>::default();
+    let read_log_id = ReadLogId::from_log_id(log_id(1, 1, 1));
+    let now = C::now();
+    let lower_threshold = now + Duration::from_millis(10);
+    let higher_threshold = now + Duration::from_millis(20);
+    let deadline = now + Duration::from_millis(100);
+
+    let push_without_deadline = |queue: &mut PendingReadQueue<C>, threshold, node_id| {
+        let (tx, rx) = C::oneshot();
+        let linearizer = Linearizer::new(node_id, *read_log_id.log_id(), None, None);
+        queue.push(stamp(threshold), PendingRead::new(None, linearizer, tx));
+        rx
+    };
+
+    tracing::info!("queue reads without a deadline before and after a read with one");
+    let mut rx1 = push_without_deadline(&mut queue, lower_threshold, 1);
+    let mut rx2 = push_stamped_read(&mut queue, &read_log_id, stamp(lower_threshold), deadline, 2);
+    let mut rx3 = push_without_deadline(&mut queue, higher_threshold, 3);
+
+    tracing::info!("the earliest deadline is that of the only read with a deadline");
+    {
+        assert_eq!(Some(deadline), queue.earliest_deadline());
+    }
+
+    tracing::info!("expiry an hour after the deadline answers only the read with a deadline");
+    {
+        let want = ForwardToLeader::new(4, ());
+        let mut expired = 0;
+        queue.drain_expired(deadline + Duration::from_secs(3600), |_| {
+            expired += 1;
+            LinearizableReadError::ForwardToLeader(want.clone())
+        });
+
+        assert_eq!(1, expired);
+        let LinearizableReadError::ForwardToLeader(got) = rx2.try_recv().unwrap().unwrap_err() else {
+            panic!("expected ForwardToLeader");
+        };
+        assert_eq!(want, got);
+        assert_eq!(Some(TryRecvError::Empty), rx1.try_recv().err());
+        assert_eq!(Some(TryRecvError::Empty), rx3.try_recv().err());
+        assert_eq!(None, queue.earliest_deadline());
+    }
+
+    tracing::info!("an acknowledgement after the lower threshold answers the read waiting on it");
+    {
+        queue.drain_satisfied(stamp(lower_threshold + CLOCK_ADVANCE), None);
+        assert_linearizer(&mut rx1, 1, &read_log_id);
+        assert_eq!(Some(TryRecvError::Empty), rx3.try_recv().err());
+    }
+
+    tracing::info!("the loss of leadership answers the remaining read");
+    {
+        let want = ForwardToLeader::new(4, ());
+        queue.drain_all_with_error(LinearizableReadError::ForwardToLeader(want.clone()));
+        let LinearizableReadError::ForwardToLeader(got) = rx3.try_recv().unwrap().unwrap_err() else {
+            panic!("expected ForwardToLeader");
+        };
+        assert_eq!(want, got);
         assert!(queue.is_empty());
     }
 }

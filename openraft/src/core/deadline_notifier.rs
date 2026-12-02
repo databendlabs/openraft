@@ -30,8 +30,9 @@ use crate::type_config::alias::WatchSenderOf;
 /// reported. That deadline has passed, so the next `set_deadline()` that changes the deadline
 /// wakes the worker. For pending reads this cannot lose a wake-up: the `drain_expired` that the
 /// notification triggers always moves `earliest_deadline()` to a different value, because every
-/// deadline left in the queue exceeds `now` and an emptied queue reports `None`. Watch versioning
-/// covers the interleaving where the new deadline is set before the worker starts awaiting.
+/// deadline left in the queue exceeds `now` and a queue left with no deadline reports `None`.
+/// Watch versioning covers the interleaving where the new deadline is set before the worker starts
+/// awaiting.
 pub(crate) struct DeadlineNotifier<C>
 where C: RaftTypeConfig
 {
