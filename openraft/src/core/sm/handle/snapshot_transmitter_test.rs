@@ -10,7 +10,6 @@ use super::SnapshotReader;
 use crate::Config;
 use crate::OptionalSend;
 use crate::RaftNetworkFactory;
-use crate::RaftTypeConfig;
 use crate::async_runtime::MpscReceiver;
 use crate::async_runtime::MpscSender;
 use crate::core::SharedReplicateBatch;
@@ -18,7 +17,6 @@ use crate::core::notification::Notification;
 use crate::core::sm::Command;
 use crate::engine::quorum_loss_probe::QuorumLossProbe;
 use crate::engine::testing::UTConfig;
-use crate::engine::testing::UTLeaderId;
 use crate::engine::testing::log_id;
 use crate::errors::NetworkError;
 use crate::errors::RPCError;
@@ -41,7 +39,6 @@ use crate::replication::snapshot_transmitter::SnapshotTransmitter;
 use crate::replication::snapshot_transmitter_handle::SnapshotTransmitterHandle;
 use crate::type_config::OneshotSender;
 use crate::type_config::TypeConfigExt;
-use crate::type_config::alias::DefaultEntryOf;
 use crate::type_config::alias::InstantOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::MpscReceiverOf;
@@ -60,33 +57,10 @@ type C = UTConfig;
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// A type config on [`HookRuntime`]: Tokio, with an mpsc sender that can run a hook when a send
+/// [`UTConfig`] on [`HookRuntime`]: Tokio, with an mpsc sender that can run a hook when a send
 /// returns `Pending`, to cancel a snapshot acquisition only after its request waits on a full
 /// command queue.
-#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Ord, PartialOrd)]
-struct HookConfig;
-
-impl RaftTypeConfig for HookConfig {
-    type D = u64;
-    type R = ();
-    type NodeId = u64;
-    type Node = ();
-    type Term = u64;
-    type LeaderId = UTLeaderId;
-    type Vote = crate::impls::Vote<Self::LeaderId>;
-    type Membership = crate::impls::Membership<Self::NodeId, Self::Node>;
-    type MembershipEdit = crate::impls::ChangeMembers<Self::NodeId, Self::Node>;
-    type Payload = crate::impls::EntryPayload<Self::D, Self::Membership>;
-    type Entry = DefaultEntryOf<Self>;
-    type AsyncRuntime = HookRuntime;
-    type Responder<T>
-        = crate::impls::OneshotResponder<Self, T>
-    where T: OptionalSend + 'static;
-    type Batch<T>
-        = crate::impls::InlineBatch<T>
-    where T: OptionalSend + 'static;
-    type ErrorSource = anyerror::AnyError;
-}
+type HookConfig = UTConfig<(), HookRuntime>;
 
 struct UnusedNetwork;
 

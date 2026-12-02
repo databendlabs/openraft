@@ -1,38 +1,14 @@
 use futures_util::FutureExt;
 
 use super::*;
-use crate::RaftTypeConfig;
 use crate::async_runtime::WatchSender;
-use crate::impls::Vote;
+use crate::engine::testing::UTConfig;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::async_runtime::hook_runtime::HookRuntime;
 
-#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Ord, PartialOrd)]
-struct TestConfig;
-
-impl RaftTypeConfig for TestConfig {
-    type D = u64;
-    type R = ();
-    type NodeId = u64;
-    type Node = ();
-    type Term = u64;
-    type LeaderId = crate::impls::leader_id_adv::LeaderId<u64, u64>;
-    type Vote = Vote<Self::LeaderId>;
-    type Membership = crate::impls::Membership<Self::NodeId, Self::Node>;
-    type MembershipEdit = crate::impls::ChangeMembers<Self::NodeId, Self::Node>;
-    type Payload = crate::impls::EntryPayload<Self::D, Self::Membership>;
-    type Entry = crate::impls::Entry<<Self::LeaderId as crate::vote::RaftLeaderId>::Committed, Self::Payload>;
-    /// Tokio, with a watch receiver that can run a hook after `changed()`. Without a hook it
-    /// behaves as Tokio.
-    type AsyncRuntime = HookRuntime;
-    type Responder<T>
-        = crate::impls::OneshotResponder<Self, T>
-    where T: OptionalSend + 'static;
-    type Batch<T>
-        = crate::impls::InlineBatch<T>
-    where T: OptionalSend + 'static;
-    type ErrorSource = anyerror::AnyError;
-}
+/// [`UTConfig`] on [`HookRuntime`]: Tokio, with a watch receiver that can run a hook after
+/// `changed()`. Without a hook it behaves as Tokio.
+type TestConfig = UTConfig<(), HookRuntime>;
 
 #[test]
 fn test_wait_until_ge() {

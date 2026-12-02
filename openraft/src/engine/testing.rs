@@ -2,6 +2,7 @@ use std::cmp::Ordering;
 
 use openraft_rt_tokio::TokioRuntime;
 
+use crate::AsyncRuntime;
 use crate::Node;
 use crate::OptionalSend;
 use crate::RaftTypeConfig;
@@ -13,31 +14,38 @@ use crate::vote::RaftLeaderIdExt;
 
 /// Trivial Raft type config for Engine-related unit tests,
 /// with an optional custom node type `N` for the Node type.
-#[derive(Debug, Eq, PartialEq)]
+///
+/// `RT` is the async runtime. A test that needs a hook in the runtime, or a seeded random number
+/// generator, picks a test runtime here instead of declaring its own type config.
+#[derive(Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
-pub struct UTConfig<N = ()> {
-    _p: std::marker::PhantomData<N>,
+pub struct UTConfig<N = (), RT = TokioRuntime> {
+    _p: std::marker::PhantomData<fn() -> (N, RT)>,
 }
 
-// `RaftTypeConfig` requires `Ord`. A derive would also require `N: Ord`, which node types such as
-// `BasicNode` lack; comparing the marker needs only `N: Eq`.
-impl<N> PartialOrd for UTConfig<N>
-where N: Eq
-{
+// `RaftTypeConfig` requires these traits. A derive would also require them of `N` and `RT`: node
+// types such as `BasicNode` are not `Ord`, and runtimes are not `Eq`.
+impl<N, RT> PartialEq for UTConfig<N, RT> {
+    fn eq(&self, other: &Self) -> bool {
+        self._p == other._p
+    }
+}
+
+impl<N, RT> Eq for UTConfig<N, RT> {}
+
+impl<N, RT> PartialOrd for UTConfig<N, RT> {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
-impl<N> Ord for UTConfig<N>
-where N: Eq
-{
+impl<N, RT> Ord for UTConfig<N, RT> {
     fn cmp(&self, other: &Self) -> Ordering {
         self._p.cmp(&other._p)
     }
 }
 
-impl<N> Default for UTConfig<N> {
+impl<N, RT> Default for UTConfig<N, RT> {
     fn default() -> Self {
         Self {
             _p: std::marker::PhantomData,
@@ -45,16 +53,18 @@ impl<N> Default for UTConfig<N> {
     }
 }
 
-impl<N> Clone for UTConfig<N> {
+impl<N, RT> Clone for UTConfig<N, RT> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<N> Copy for UTConfig<N> {}
+impl<N, RT> Copy for UTConfig<N, RT> {}
 
-impl<N> RaftTypeConfig for UTConfig<N>
-where N: Node
+impl<N, RT> RaftTypeConfig for UTConfig<N, RT>
+where
+    N: Node,
+    RT: AsyncRuntime,
 {
     type D = u64;
     type R = ();
@@ -67,7 +77,7 @@ where N: Node
     type MembershipEdit = crate::impls::ChangeMembers<Self::NodeId, Self::Node>;
     type Payload = crate::impls::EntryPayload<Self::D, Self::Membership>;
     type Entry = DefaultEntryOf<Self>;
-    type AsyncRuntime = TokioRuntime;
+    type AsyncRuntime = RT;
     type Responder<T>
         = crate::impls::OneshotResponder<Self, T>
     where T: OptionalSend + 'static;
