@@ -513,7 +513,10 @@ where
             lh.send_heartbeat(true);
         }
 
-        let deadline = now + wait_timeout;
+        // A wait that ends beyond the clock's range never elapses, and `+` would panic on it.
+        // Such a read gets no deadline: a qualifying acknowledgement or the loss of leadership
+        // answers it.
+        let deadline = now.checked_add(wait_timeout);
         let pending_read = PendingRead::new(deadline, linearizer, tx);
         self.pending_reads.push(min_quorum_acked_at, pending_read);
         self.reschedule_pending_read_check();

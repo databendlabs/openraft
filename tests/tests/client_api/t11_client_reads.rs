@@ -367,6 +367,63 @@ async fn ensure_linearizable_with_wait_timeout() -> Result<()> {
     Ok(())
 }
 
+/// A wait that ends beyond the range of the runtime's clock keeps the read queued instead of
+/// stopping RaftCore, and a later quorum acknowledgement answers the read.
+#[tracing::instrument]
+#[test_harness::test(harness = ut_harness)]
+async fn ensure_linearizable_with_unrepresentable_wait_timeout() -> Result<()> {
+    let config = Config {
+        enable_heartbeat: false,
+        enable_elect: false,
+        heartbeat_interval: 100,
+        election_timeout_min: 101,
+        election_timeout_max: 102,
+        ..Default::default()
+    };
+
+    let mut router = RaftRouter::new(config.clone())?;
+
+    tracing::info!("--- initializing cluster");
+    let log_index = router.new_cluster([0, 1, 2], []).await?;
+
+    let leader = router.get_raft_handle(&0)?;
+
+    tracing::info!("--- isolate both followers so no quorum acknowledgement can arrive");
+    router.set_network_error(1, true);
+    router.set_network_error(2, true);
+
+    tracing::info!("--- queue a ReadIndex read that waits for Duration::MAX, then sync with RaftCore");
+    let mut read_future = {
+        let option = LinearizerOption::new(Some(Duration::ZERO), true).with_wait_timeout(Duration::MAX);
+        let mut read_future = Box::pin(leader.get_read_linearizer(option));
+        assert!(futures::poll!(read_future.as_mut()).is_pending());
+
+        leader.with_raft_state(|_| ()).await?;
+        read_future
+    };
+
+    tracing::info!("--- the read is still queued after twice the leader lease");
+    {
+        let leader_lease = Duration::from_millis(config.election_timeout_max);
+        TypeConfig::sleep(leader_lease * 2).await;
+        assert!(futures::poll!(read_future.as_mut()).is_pending());
+    }
+
+    tracing::info!(log_index, "--- reconnect the followers; a heartbeat answers the read");
+    {
+        router.set_network_error(1, false);
+        router.set_network_error(2, false);
+        leader.trigger().heartbeat().await?;
+
+        let linearizer = TypeConfig::timeout(WAIT_TIMEOUT, read_future)
+            .await
+            .expect("a quorum acknowledgement should answer the queued read")?;
+        assert_eq!(log_index, linearizer.read_log_id().index());
+    }
+
+    Ok(())
+}
+
 /// Unwrap the voter set reported by a read that failed to confirm a quorum acknowledgement.
 fn expect_quorum_not_enough(err: RaftError<TypeConfig, LinearizableReadError<TypeConfig>>) -> BTreeSet<u64> {
     let RaftError::APIError(api_error) = err else {

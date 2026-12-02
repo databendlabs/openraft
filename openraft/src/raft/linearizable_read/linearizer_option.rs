@@ -77,7 +77,8 @@ pub struct LinearizerOption {
     ///
     /// The wait starts when [`RaftCore`] begins handling the request rather than when the caller
     /// submits it, and it has no upper bound: a large value keeps the read in [`RaftCore`] memory
-    /// until it elapses.
+    /// until it elapses. A wait that ends beyond the range of the runtime's clock, such as
+    /// `Duration::MAX`, never elapses.
     ///
     /// [`RaftCore`]: crate::core::RaftCore
     pub(crate) wait_timeout: Option<Duration>,
@@ -133,7 +134,9 @@ impl LinearizerOption {
     /// [`LinearizableReadError::QuorumNotEnough`] instead of queueing it, and the leader requests
     /// no heartbeat for it, even if `heartbeat_if_quorum_ack_stale` is `true`. The value is not
     /// capped, so a long wait keeps the read in memory on the leader until it elapses or the
-    /// leader steps down.
+    /// leader steps down. A wait that ends beyond the range of the runtime's clock, such as
+    /// `Duration::MAX`, never elapses: only a qualifying quorum acknowledgement or the leader's
+    /// step-down answers the read.
     ///
     /// [`LinearizableReadError::QuorumNotEnough`]: crate::errors::LinearizableReadError::QuorumNotEnough
     #[since(version = "0.10.0")]
