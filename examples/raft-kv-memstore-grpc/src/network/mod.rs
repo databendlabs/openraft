@@ -217,30 +217,56 @@ impl NetStreamAppend<TypeConfig> for NetworkConnection {
 }
 
 impl NetVote<TypeConfig> for NetworkConnection {
-    async fn vote(&mut self, req: VoteRequest, _option: RPCOption) -> Result<VoteResponse, RPCError> {
-        let mut client = self.make_client().await?;
+    async fn vote(&mut self, req: VoteRequest, option: RPCOption) -> Result<VoteResponse, RPCError> {
+        // The timeout covers connecting and waiting for the response.
+        let timeout = option.soft_ttl();
+        let call = async {
+            let mut client = self.make_client().await?;
 
-        let proto_vote_req: PbVoteRequest = req.into();
-        let response = client
-            .vote(proto_vote_req)
-            .await
-            .map_err(|e| RPCError::Network(NetworkError::<TypeConfig>::new(&e)))?;
+            let proto_vote_req: PbVoteRequest = req.into();
+            let response = client
+                .vote(proto_vote_req)
+                .await
+                .map_err(|e| RPCError::Network(NetworkError::<TypeConfig>::new(&e)))?;
 
-        let proto_vote_resp: PbVoteResponse = response.into_inner();
-        Ok(proto_vote_resp.into())
+            let proto_vote_resp: PbVoteResponse = response.into_inner();
+            Ok(proto_vote_resp.into())
+        };
+
+        TypeConfig::timeout(timeout, call).await.map_err(|_elapsed| {
+            RPCError::Timeout(Timeout {
+                action: RPCTypes::Vote,
+                id: self.id,
+                target: self.target_node.node_id,
+                timeout,
+            })
+        })?
     }
 
-    async fn pre_vote(&mut self, req: VoteRequest, _option: RPCOption) -> Result<VoteResponse, RPCError> {
-        let mut client = self.make_client().await?;
+    async fn pre_vote(&mut self, req: VoteRequest, option: RPCOption) -> Result<VoteResponse, RPCError> {
+        // The timeout covers connecting and waiting for the response.
+        let timeout = option.soft_ttl();
+        let call = async {
+            let mut client = self.make_client().await?;
 
-        let proto_vote_req: PbVoteRequest = req.into();
-        let response = client
-            .pre_vote(proto_vote_req)
-            .await
-            .map_err(|e| RPCError::Network(NetworkError::<TypeConfig>::new(&e)))?;
+            let proto_vote_req: PbVoteRequest = req.into();
+            let response = client
+                .pre_vote(proto_vote_req)
+                .await
+                .map_err(|e| RPCError::Network(NetworkError::<TypeConfig>::new(&e)))?;
 
-        let proto_vote_resp: PbVoteResponse = response.into_inner();
-        Ok(proto_vote_resp.into())
+            let proto_vote_resp: PbVoteResponse = response.into_inner();
+            Ok(proto_vote_resp.into())
+        };
+
+        TypeConfig::timeout(timeout, call).await.map_err(|_elapsed| {
+            RPCError::Timeout(Timeout {
+                action: RPCTypes::PreVote,
+                id: self.id,
+                target: self.target_node.node_id,
+                timeout,
+            })
+        })?
     }
 }
 
