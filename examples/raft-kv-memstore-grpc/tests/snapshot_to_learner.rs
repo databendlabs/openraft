@@ -10,6 +10,7 @@ use raft_kv_memstore_grpc::LogStore;
 use raft_kv_memstore_grpc::Raft;
 use raft_kv_memstore_grpc::StateMachineStore;
 use raft_kv_memstore_grpc::TypeConfig;
+use raft_kv_memstore_grpc::grpc::raft_service::MAX_MESSAGE_SIZE;
 use raft_kv_memstore_grpc::grpc::raft_service::RaftServiceImpl;
 use raft_kv_memstore_grpc::network::Network;
 use raft_kv_memstore_grpc::protobuf as pb;
@@ -75,8 +76,9 @@ fn learner_catches_up_from_a_snapshot() -> anyhow::Result<()> {
             )
             .await?;
 
-            // Limit a message to 1 KiB, as `start_raft_app` does.
-            let service = RaftServiceServer::new(RaftServiceImpl::new(raft2.clone())).max_decoding_message_size(1024);
+            // Limit a message as `start_raft_app` does.
+            let service =
+                RaftServiceServer::new(RaftServiceImpl::new(raft2.clone())).max_decoding_message_size(MAX_MESSAGE_SIZE);
             TypeConfig::spawn(Server::builder().add_service(service).serve_with_incoming(incoming));
 
             leader.add_learner(2, node2, false).await?;

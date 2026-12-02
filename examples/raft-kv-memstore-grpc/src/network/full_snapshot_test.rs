@@ -30,6 +30,7 @@ use tonic::transport::server::TcpIncoming;
 
 use super::NetworkConnection;
 use crate::TypeConfig;
+use crate::grpc::raft_service::MAX_MESSAGE_SIZE;
 use crate::protobuf as pb;
 use crate::protobuf::raft_service_server::RaftService;
 use crate::protobuf::raft_service_server::RaftServiceServer;
@@ -163,8 +164,8 @@ fn full_snapshot_delivers_the_snapshot() {
             vote: receiver_vote,
             received: received_tx,
         };
-        // Limit a message to 1 KiB, as `start_raft_app` does.
-        let service = RaftServiceServer::new(receiver).max_decoding_message_size(1024);
+        // Limit a message as `start_raft_app` does.
+        let service = RaftServiceServer::new(receiver).max_decoding_message_size(MAX_MESSAGE_SIZE);
         TypeConfig::spawn(Server::builder().add_service(service).serve_with_incoming(incoming));
 
         let mut connection = NetworkConnection::new(1, target);

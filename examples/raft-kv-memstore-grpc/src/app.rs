@@ -6,6 +6,7 @@ use tracing::info;
 
 use crate::NodeId;
 use crate::grpc::app_service::AppServiceImpl;
+use crate::grpc::raft_service::MAX_MESSAGE_SIZE;
 use crate::grpc::raft_service::RaftServiceImpl;
 use crate::network::Network;
 use crate::pb::app_service_server::AppServiceServer;
@@ -46,7 +47,7 @@ pub async fn start_raft_app(
     // The default gRPC message size limit is 4MB, but we set it to 1KB for the internal
     // Raft service to force the append_entries RPC to use chunking for even small payloads.
     // The app service uses the default limit since it's user-facing.
-    let raft_service = RaftServiceServer::new(internal_service).max_decoding_message_size(1024);
+    let raft_service = RaftServiceServer::new(internal_service).max_decoding_message_size(MAX_MESSAGE_SIZE);
 
     let server_future = Server::builder()
         .add_service(raft_service)
