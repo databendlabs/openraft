@@ -16,6 +16,9 @@ use crate::typ::*;
 
 /// The largest encoded message, in bytes, that [`start_raft_app`] lets the Raft service decode.
 ///
+/// The service rejects a larger message. The snapshot sender splits snapshot data into chunks that
+/// fit, and sends the snapshot meta, which holds the membership, as one message.
+///
 /// [`start_raft_app`]: crate::app::start_raft_app
 pub const MAX_MESSAGE_SIZE: usize = 1024;
 

@@ -28,6 +28,7 @@ use tonic::Streaming;
 use tonic::transport::Server;
 use tonic::transport::server::TcpIncoming;
 
+use super::MAX_SNAPSHOT_CHUNK_SIZE;
 use super::NetworkConnection;
 use crate::TypeConfig;
 use crate::grpc::raft_service::MAX_MESSAGE_SIZE;
@@ -170,9 +171,10 @@ fn full_snapshot_delivers_the_snapshot() {
 
         let mut connection = NetworkConnection::new(1, target);
 
-        // 1100 chunks of 512 bytes are more than a channel of 1024 holds, so this also fails a
-        // sender that queues every chunk before the call reads them.
-        for size in [0, 1100 * 512] {
+        // 1100 chunks are more than a channel of 1024 holds, so this also fails a sender that
+        // queues every chunk before the call reads them. The service rejects a message larger
+        // than `MAX_MESSAGE_SIZE`, so this also checks that the meta and every chunk fit.
+        for size in [0, 1100 * MAX_SNAPSHOT_CHUNK_SIZE] {
             tracing::info!(size, "--- send a snapshot of {} bytes to node 2", size);
             {
                 let data: Vec<u8> = (0..size).map(|i| i as u8).collect();
