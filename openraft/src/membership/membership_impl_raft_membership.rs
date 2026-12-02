@@ -35,11 +35,22 @@ where
 
     fn get_node(&self, node_id: &Self::NodeId) -> Option<NodeRef<'_, Self::Node>> {
         let node = self.nodes.get(node_id)?;
+
+        // `Membership` uses the same voters for reads, writes and campaigns,
+        // so one scan of the configs decides all three.
+        let is_voter = self.is_read_voter(node_id);
+
+        // Every known node receives logs, and every voter may campaign.
+        let mut role = NodeRole::ReceiveLogs;
+        if is_voter {
+            role |= NodeRole::Campaigner;
+        }
+
         let node_ref = NodeRef {
             node,
-            role: self.node_role(node_id),
-            is_read_voter: self.is_read_voter(node_id),
-            is_write_voter: self.is_write_voter(node_id),
+            role,
+            is_read_voter: is_voter,
+            is_write_voter: is_voter,
         };
         Some(node_ref)
     }
@@ -63,23 +74,6 @@ where
         }
 
         Membership::new_unchecked(configs, nodes)
-    }
-}
-
-impl<NID, N> Membership<NID, N>
-where
-    NID: NodeId,
-    N: Node,
-{
-    /// Returns the capabilities this majority-based membership gives a known node.
-    ///
-    /// Every known node receives logs, and every voter may campaign.
-    fn node_role(&self, node_id: &NID) -> NodeRole {
-        let mut role = NodeRole::ReceiveLogs;
-        if self.is_campaigner(node_id) {
-            role |= NodeRole::Campaigner;
-        }
-        role
     }
 }
 

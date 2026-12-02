@@ -120,9 +120,11 @@ where ID: Ord + Clone
     /// A rule whose `quorum_size` exceeds its number of IDs has no quorum, so it has quorum
     /// intersection with every rule.
     fn intersects_with(&self, other: &ThresholdQuorumSet<ID>) -> Option<bool> {
-        let only_self = self.ids.difference(&other.ids).count() as u64;
-        let only_other = other.ids.difference(&self.ids).count() as u64;
-        let shared = self.ids.intersection(&other.ids).count() as u64;
+        // The shared IDs are a subset of each ID set, so neither subtraction underflows.
+        let shared = self.ids.intersection(&other.ids).count();
+        let only_self = (self.ids.len() - shared) as u64;
+        let only_other = (other.ids.len() - shared) as u64;
+        let shared = shared as u64;
 
         let need_self = self.quorum_size().saturating_sub(only_self);
         let need_other = other.quorum_size().saturating_sub(only_other);

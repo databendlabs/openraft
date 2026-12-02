@@ -282,16 +282,25 @@ where
     fn get_node(&self, node_id: &Self::NodeId) -> Option<NodeRef<'_, Self::Node>> {
         let mut node = None;
         let mut role = NodeRole::Empty;
+        let mut is_read_voter = false;
+        let mut is_write_voter = false;
 
         // Newest config first, so the first config that counts for the node gives its metadata.
         for (i, config) in self.parts.iter().rev().enumerate() {
+            // Each rule is checked once. The result gives the voter flags, which come from the
+            // rules of every config, and the voter status of the node in this config.
+            let in_read = has_id(&config.read, node_id);
+            let in_write = has_id(&config.write, node_id);
+            is_read_voter |= in_read;
+            is_write_voter |= in_write;
+
             let Some((config_node, set_role)) = config.nodes.get(node_id) else {
                 continue;
             };
 
             // The last config decides every node it holds. An earlier config still applies its
             // quorums, so it keeps the roles of its voters, but not of its learners.
-            let is_voter = config.is_voter(node_id);
+            let is_voter = in_read || in_write;
             let is_last = i == 0;
             if !is_last && !is_voter {
                 continue;
@@ -305,8 +314,6 @@ where
         // No config counts for the node, so it is not active.
         let node = node?;
 
-        let is_read_voter = self.parts.iter().any(|config| has_id(&config.read, node_id));
-        let is_write_voter = self.parts.iter().any(|config| has_id(&config.write, node_id));
         let node_ref = NodeRef {
             node,
             role,
