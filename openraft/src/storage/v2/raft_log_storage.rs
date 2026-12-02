@@ -53,6 +53,13 @@ where C: RaftTypeConfig
     ///
     /// The method is intentionally async to give the implementation a chance to use asynchronous
     /// primitives to serialize access to the common internal object, if needed.
+    ///
+    /// The reader must omit every entry purged by a [`purge`](Self::purge) call that returned
+    /// before this call, even one the store has not deleted yet. A purge that returns after this
+    /// call may or may not show in the reader, as `purge` describes. Appends do not depend on when
+    /// the reader was created: the reader must return each entry as soon as the
+    /// [`append`](Self::append) call that stores it returns, including entries appended after this
+    /// call.
     async fn get_log_reader(&mut self) -> Self::LogReader;
 
     /// Save vote to storage.
@@ -229,6 +236,19 @@ where C: RaftTypeConfig
     /// The store may delete the entries in the background, after this method returns. An entry
     /// left at or before the boundary, because the deletion has not finished or a restart
     /// interrupted it, counts as purged: `get_log_state` must not return it as `last_log_id`.
+    ///
+    /// When a reader was created decides whether it sees the purge:
+    ///
+    /// - A reader from a [`get_log_reader`](Self::get_log_reader) call made after this method
+    ///   returns must omit every entry at or before the boundary from its first read, even while
+    ///   the background deletion still runs. For example, after a purge up to index 5 of a log that
+    ///   ends at index 10, such a reader returns entries 6 through 10 for the range `0..=10`.
+    /// - A reader created before this method returns may still return the purged entries, or may
+    ///   omit them, even in a read that starts after this method returns.
+    ///
+    /// This allowance covers purged entries only. Every reader, including one created before an
+    /// [`append`](Self::append) call, must return the entries that call stores as soon as `append`
+    /// returns.
     ///
     /// ### To ensure correctness:
     ///

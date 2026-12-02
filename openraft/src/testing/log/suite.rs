@@ -1140,9 +1140,14 @@ where
         {
             let logs = store.limited_get_log_entries(5, 7).await?;
 
-            assert!(!logs.is_empty());
-            assert!(logs.len() <= 2);
-            assert_eq!(logs[0].log_id(), log_id_0::<C>(1, 5));
+            let got: Vec<_> = logs.iter().map(|e| e.log_id()).collect();
+            let want = [log_id_0::<C>(1, 5), log_id_0::<C>(1, 6)];
+
+            assert!(
+                !got.is_empty() && got.len() <= want.len(),
+                "expected a non-empty prefix of {want:?}, got: {got:?}"
+            );
+            assert_eq!(got, want[..got.len()], "expected a prefix of {want:?}");
         }
 
         Ok(())
@@ -1312,7 +1317,11 @@ where
         Self::feed_10_logs_vote_self(&mut store).await?;
 
         store.purge(log_id::<C>(0, 0, 0)).await?;
-        wait_purged::<C, _>(&mut store, 0).await?;
+        let surviving = (1..=10).map(|index| log_id_0::<C>(1, index)).collect();
+        Self::assert_log_after_purge(&mut store, log_id_0::<C>(0, 0), log_id_0::<C>(1, 10), surviving).await?;
+
+        let ent = store.try_get_log_entry(1).await?;
+        assert_eq!(Some(log_id_0::<C>(1, 1)), ent.map(|x| x.log_id()));
 
         let ent = store.try_get_log_entry(3).await?;
         assert_eq!(Some(log_id_0::<C>(1, 3)), ent.map(|x| x.log_id()));
@@ -1326,8 +1335,8 @@ where
         Ok(())
     }
 
-    /// Test that a LogReader obtained before writing new entries can still read newly written
-    /// entries.
+    /// Test that a LogReader obtained before writing new entries reads them as soon as
+    /// [`RaftLogStorage::append`] returns, before the storage reports the flush.
     pub async fn log_reader_reads_new_entries(mut store: LS, mut sm: SM) -> Result<(), io::Error> {
         tracing::info!("--- get log reader, then write entries, reader should see new entries");
 
@@ -1343,20 +1352,32 @@ where
         assert_eq!(entries[0].log_id(), log_id_0::<C>(0, 0));
         assert_eq!(entries[1].log_id(), log_id_0::<C>(1, 1));
 
-        // Write more entries AFTER getting the reader
-        append(&mut store, [
-            blank_ent_0::<C>(1, 2),
-            blank_ent_0::<C>(1, 3),
-            blank_ent_0::<C>(2, 4),
-        ])
-        .await?;
+        tracing::info!("--- append [2, 5) after getting the reader, read them before waiting for the flush");
+        {
+            let (tx, rx) = C::oneshot();
 
-        // The same reader should be able to read the newly written entries
-        let entries = reader.try_get_log_entries(2..5).await?;
-        assert_eq!(3, entries.len());
-        assert_eq!(entries[0].log_id(), log_id_0::<C>(1, 2));
-        assert_eq!(entries[1].log_id(), log_id_0::<C>(1, 3));
-        assert_eq!(entries[2].log_id(), log_id_0::<C>(2, 4));
+            store
+                .append(
+                    [blank_ent_0::<C>(1, 2), blank_ent_0::<C>(1, 3), blank_ent_0::<C>(2, 4)],
+                    IOFlushed::signal(tx),
+                )
+                .await?;
+
+            // `append()` returned: the entries must be readable, while the flush may still be in
+            // progress or may already be reported.
+            let entries = reader.try_get_log_entries(2..5).await?;
+            assert_eq!(3, entries.len());
+            assert_eq!(entries[0].log_id(), log_id_0::<C>(1, 2));
+            assert_eq!(entries[1].log_id(), log_id_0::<C>(1, 3));
+            assert_eq!(entries[2].log_id(), log_id_0::<C>(2, 4));
+
+            match rx.await {
+                Ok(flushed) => flushed?,
+                Err(_closed) => {
+                    panic!("RaftLogStorage::append() dropped the IOFlushed callback without calling io_completed()")
+                }
+            }
+        }
 
         // Also verify reading the full range works
         let all_entries = reader.try_get_log_entries(0..5).await?;
@@ -1413,11 +1434,7 @@ where
         tracing::info!("--- delete advance last present logs");
         {
             store.purge(log_id_0::<C>(2, 3)).await?;
-            wait_purged::<C, _>(&mut store, 3).await?;
-
-            let st = store.get_log_state().await?;
-            assert_eq!(Some(log_id_0::<C>(2, 3)), st.last_purged_log_id);
-            assert_eq!(Some(log_id_0::<C>(2, 3)), st.last_log_id);
+            Self::assert_log_after_purge(&mut store, log_id_0::<C>(2, 3), log_id_0::<C>(2, 3), vec![]).await?;
         }
 
         Ok(())
@@ -1427,7 +1444,8 @@ where
         Self::feed_10_logs_vote_self(&mut store).await?;
 
         store.purge(log_id_0::<C>(1, 3)).await?;
-        wait_purged::<C, _>(&mut store, 3).await?;
+        let surviving = (4..=10).map(|index| log_id_0::<C>(1, index)).collect();
+        Self::assert_log_after_purge(&mut store, log_id_0::<C>(1, 3), log_id_0::<C>(1, 10), surviving).await?;
 
         let res = store.get_log_id(0).await;
         assert!(res.is_err());
@@ -1474,10 +1492,7 @@ where
         tracing::info!("--- no logs, return default");
         {
             store.purge(log_id_0::<C>(1, 2)).await?;
-            wait_purged::<C, _>(&mut store, 2).await?;
-
-            let last_log_id = store.get_log_state().await?.last_log_id;
-            assert_eq!(Some(log_id_0::<C>(1, 2)), last_log_id);
+            Self::assert_log_after_purge(&mut store, log_id_0::<C>(1, 2), log_id_0::<C>(1, 2), vec![]).await?;
         }
 
         Ok(())
@@ -1521,19 +1536,9 @@ where
         Self::feed_10_logs_vote_self(&mut store).await?;
 
         store.purge(log_id_0::<C>(0, 0)).await?;
-        wait_purged::<C, _>(&mut store, 0).await?;
+        let surviving = (1..=10).map(|index| log_id_0::<C>(1, index)).collect();
+        Self::assert_log_after_purge(&mut store, log_id_0::<C>(0, 0), log_id_0::<C>(1, 10), surviving).await?;
 
-        let logs = store.try_get_log_entries(0..100).await?;
-        assert_eq!(logs.len(), 10);
-        assert_eq!(logs[0].index(), 1);
-
-        assert_eq!(
-            LogState {
-                last_purged_log_id: Some(log_id_0::<C>(0, 0)),
-                last_log_id: Some(log_id_0::<C>(1, 10)),
-            },
-            store.get_log_state().await?
-        );
         Ok(())
     }
 
@@ -1543,19 +1548,9 @@ where
         Self::feed_10_logs_vote_self(&mut store).await?;
 
         store.purge(log_id_0::<C>(1, 5)).await?;
-        wait_purged::<C, _>(&mut store, 5).await?;
+        let surviving = (6..=10).map(|index| log_id_0::<C>(1, index)).collect();
+        Self::assert_log_after_purge(&mut store, log_id_0::<C>(1, 5), log_id_0::<C>(1, 10), surviving).await?;
 
-        let logs = store.try_get_log_entries(0..100).await?;
-        assert_eq!(logs.len(), 5);
-        assert_eq!(logs[0].index(), 6);
-
-        assert_eq!(
-            LogState {
-                last_purged_log_id: Some(log_id_0::<C>(1, 5)),
-                last_log_id: Some(log_id_0::<C>(1, 10)),
-            },
-            store.get_log_state().await?
-        );
         Ok(())
     }
 
@@ -1565,18 +1560,8 @@ where
         Self::feed_10_logs_vote_self(&mut store).await?;
 
         store.purge(log_id_0::<C>(1, 20)).await?;
-        wait_purged::<C, _>(&mut store, 20).await?;
+        Self::assert_log_after_purge(&mut store, log_id_0::<C>(1, 20), log_id_0::<C>(1, 20), vec![]).await?;
 
-        let logs = store.try_get_log_entries(0..100).await?;
-        assert_eq!(logs.len(), 0);
-
-        assert_eq!(
-            LogState {
-                last_purged_log_id: Some(log_id_0::<C>(1, 20)),
-                last_log_id: Some(log_id_0::<C>(1, 20)),
-            },
-            store.get_log_state().await?
-        );
         Ok(())
     }
 
@@ -1683,7 +1668,8 @@ where
         Self::feed_10_logs_vote_self(&mut store).await?;
 
         store.purge(log_id_0::<C>(0, 0)).await?;
-        wait_purged::<C, _>(&mut store, 0).await?;
+        let surviving = (1..=10).map(|index| log_id_0::<C>(1, index)).collect();
+        Self::assert_log_after_purge(&mut store, log_id_0::<C>(0, 0), log_id_0::<C>(1, 10), surviving).await?;
 
         append(&mut store, [blank_ent_0::<C>(2, 11)]).await?;
 
@@ -1851,6 +1837,38 @@ where
 
         Ok(())
     }
+
+    /// Checks the log right after [`RaftLogStorage::purge`] returned, without waiting for a
+    /// deletion that the store may still run in the background.
+    ///
+    /// [`RaftLogStorage::get_log_state`] must report `purged` as `last_purged_log_id` and `last` as
+    /// `last_log_id`. A reader acquired after `purge()` returned must omit every entry at or before
+    /// the purge boundary, so it returns exactly the entries of `surviving`.
+    async fn assert_log_after_purge(
+        store: &mut LS,
+        purged: LogIdOf<C>,
+        last: LogIdOf<C>,
+        surviving: Vec<LogIdOf<C>>,
+    ) -> Result<(), io::Error> {
+        assert_eq!(
+            LogState {
+                last_purged_log_id: Some(purged),
+                last_log_id: Some(last),
+            },
+            store.get_log_state().await?,
+            "log state right after purge() returned"
+        );
+
+        let mut reader = store.get_log_reader().await;
+        let entries = reader.try_get_log_entries(0..).await?;
+        let log_ids: Vec<_> = entries.into_iter().map(|entry| entry.log_id()).collect();
+        assert_eq!(
+            surviving, log_ids,
+            "entries of a reader acquired right after purge() returned"
+        );
+
+        Ok(())
+    }
 }
 
 /// Create a log id with node id 0 for testing.
@@ -1907,31 +1925,6 @@ where
 {
     let (_g, store, sm) = builder.build().await?;
     test_fn(store, sm).await.map_err(|e| StorageError::read(C::err_from_error(&e)))
-}
-
-/// Waits until `store` holds no entry at or before `index`, the boundary of a `purge()` call.
-///
-/// `purge()` may delete the entries in the background, after it returns, so a test that reads the
-/// remaining entries first waits for the deletion to finish. It checks every millisecond, and
-/// fails if entries are still left after 10 seconds.
-async fn wait_purged<C, LS>(store: &mut LS, index: u64) -> Result<(), io::Error>
-where
-    C: RaftTypeConfig,
-    LS: RaftLogStorage<C>,
-{
-    let timeout = Duration::from_secs(10);
-    let deadline = C::now() + timeout;
-    loop {
-        let left = store.try_get_log_entries(..=index).await?.len();
-        if left == 0 {
-            return Ok(());
-        }
-        if C::now() >= deadline {
-            let message = format!("{left} entries at or before index {index} are left {timeout:?} after purge()");
-            return Err(io::Error::other(message));
-        }
-        C::sleep(Duration::from_millis(1)).await;
-    }
 }
 
 /// A wrapper for calling nonblocking `RaftStateMachine::apply()`
