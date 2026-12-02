@@ -299,7 +299,10 @@ assert_eq!(Some(true), intersect);
 // both configs, so {2,3,4} commits nothing in the joint.
 let direct = membership.supports_direct_transition_to(&target);
 assert!(!direct);
-let joint = membership.joint_with(&target);
+// Name the trait, as OpenRaft's generic call does: `membership.joint_with()`
+// would call the inherent `Joint::joint_with()`, which only appends the
+// configs and can leave a node with metadata that a later config replaced.
+let joint = RaftMembership::joint_with(&membership, &target);
 let commits = joint.write_quorum_set().is_quorum([2, 3, 4].iter());
 assert!(!commits);
 

@@ -157,9 +157,20 @@ where T: Clone
     /// `self` or `other` is empty: an empty joint has no quorum, so a joint with it has no quorum
     /// either.
     ///
-    /// For a joint of configs,
-    /// [`RaftMembership::joint_with()`](openraft::membership::RaftMembership::joint_with) builds on
-    /// it and also gives each active node one metadata in every config.
+    /// This method only appends the parts. That is the whole join for quorum rules, but not for the
+    /// configs of a membership. To join two memberships, call
+    /// `RaftMembership::joint_with(&membership, &target)`, as OpenRaft does.
+    /// [`RaftMembership::joint_with()`] builds on this method and also gives each active node one
+    /// metadata in every config. Without that step, an earlier config can keep metadata that a
+    /// later config replaced, and `get_node()` can return the replaced metadata.
+    ///
+    /// The method call `membership.joint_with(&target)` on a concrete membership, such as a
+    /// [`WeightedMembership`], calls this method even when [`RaftMembership`] is in scope, because
+    /// Rust selects an inherent method before a trait method.
+    ///
+    /// [`RaftMembership`]: openraft::membership::RaftMembership
+    /// [`RaftMembership::joint_with()`]: openraft::membership::RaftMembership::joint_with
+    /// [`WeightedMembership`]: crate::WeightedMembership
     pub fn joint_with(&self, other: &Joint<T>) -> Self {
         if self.parts.is_empty() || other.parts.is_empty() {
             return Self::default();

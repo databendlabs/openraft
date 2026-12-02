@@ -48,7 +48,15 @@ where
     /// satisfy the intersection requirements of [`RaftMembership::QuorumSet`]. OpenRaft checks
     /// these conditions before appending it.
     ///
+    /// An `Ok` result can still fail these conditions. [`ChangeMembers`] returns `Ok`, for example,
+    /// for a target with a voter that has no node, such as after
+    /// [`AddVoterIds`](crate::ChangeMembers::AddVoterIds) of an unknown ID or
+    /// [`RemoveNodes`](crate::ChangeMembers::RemoveNodes) of a voter. A caller that uses the result
+    /// outside OpenRaft, such as by passing it to [`RaftMembership::joint_with()`], must check
+    /// these conditions first.
+    ///
     /// [`NodeRef::is_learner()`]: crate::membership::NodeRef::is_learner
+    /// [`ChangeMembers`]: crate::ChangeMembers
     #[since(version = "0.10.0", change = "added the retain parameter")]
     #[since(version = "0.10.0")]
     fn apply(self, membership: &M, retain: bool) -> Result<M, MembershipError<M::NodeId, Self::Error>>;
