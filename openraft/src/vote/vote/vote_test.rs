@@ -1,12 +1,17 @@
 //! Tests for the `Vote` ordering semantics.
 //!
-//! Vote ordering carries Raft's safety argument: a vote is granted only when it is greater than
-//! the stored one, so `PartialOrd` has to be a real partial order. The two leader-id flavors order
-//! differently by design. `leader_id_std` leaves same-term different-node leader ids incomparable
-//! and `RefVote::partial_cmp` hand-writes how committed votes rank against them, so its votes are
-//! checked against the `PartialOrd` laws; the relation itself is pinned by example in
-//! `test_vote_partial_order`. `leader_id_adv` is totally ordered, so its votes are pinned to a
-//! tuple order, which satisfies the laws by construction.
+//! Vote ordering carries Raft's safety argument. `VoteHandler::update_vote` grants an incoming vote
+//! that is greater than or equal to the stored one, and replaces the stored vote only when the
+//! incoming one is strictly greater. Equality lets a node grant the vote it already stores again,
+//! such as for a resent vote request or for each append-entries from the current leader; that only
+//! renews the lease. A vote incomparable with the stored one is rejected. Both comparisons rely on
+//! `PartialOrd` being a real partial order.
+//!
+//! The two leader-id flavors order differently by design. `leader_id_std` leaves same-term
+//! different-node leader ids incomparable and `RefVote::partial_cmp` hand-writes how committed
+//! votes rank against them, so its votes are checked against the `PartialOrd` laws; the relation
+//! itself is pinned by example in `test_vote_partial_order`. `leader_id_adv` is totally ordered, so
+//! its votes are pinned to a tuple order, which satisfies the laws by construction.
 //!
 //! Terms and node ids range over [`POOL`], and each test walks every pair or triple of votes over
 //! it. Comparison only tests terms and node ids for equality and order, so three values of each

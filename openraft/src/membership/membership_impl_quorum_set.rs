@@ -131,7 +131,9 @@ mod tests {
             nodes: btreemap! {},
         };
 
-        assert_eq!(btreeset! {1,2,3,4,5,6,7,8}, m12345_678.ids().collect());
+        // Collect into a `Vec`, not a set, so a voter yielded twice fails the check: voters 4 and
+        // 5 are in both configs and must appear once.
+        assert_eq!(vec![1, 2, 3, 4, 5, 6, 7, 8], m12345_678.ids().collect::<Vec<_>>());
 
         Ok(())
     }

@@ -187,3 +187,45 @@ fn test_pre_vote_retry_waits_an_election_timeout() {
         "an election without Pre-Vote ignores the round in flight"
     );
 }
+
+#[test]
+fn test_deadline_during_pre_vote_has_the_lease_and_the_retry() {
+    let mut eng = eng(m12());
+    let timer = eng.config.timer_config.clone();
+
+    let started = eng.new_pre_candidate(Vote::new(2, 1)).starting_time();
+
+    // A leader refreshes the vote lease while the Pre-Vote round is pending, so the lease wait
+    // ends after the retry time.
+    let voted_at = UTConfig::<()>::now();
+    eng.state.vote = Leased::new(voted_at, LEASE, Vote::new_committed(1, 2));
+
+    let lease_expires_at = voted_at + LEASE + timer.election_timeout;
+    let pre_vote_retry_at = started + timer.election_timeout;
+
+    let deadline = eng.election_deadline(true).unwrap();
+    assert_eq!(
+        ElectionDeadline {
+            lease_expires_at: Some(lease_expires_at),
+            pre_vote_retry_at: Some(pre_vote_retry_at),
+        },
+        deadline
+    );
+    assert!(
+        !deadline.is_due(pre_vote_retry_at),
+        "the round may be retried, but the refreshed lease still holds"
+    );
+    assert!(
+        deadline.is_due(lease_expires_at + Duration::from_nanos(1)),
+        "both waits have passed"
+    );
+
+    assert_eq!(
+        Some(ElectionDeadline {
+            lease_expires_at: Some(lease_expires_at),
+            pre_vote_retry_at: None,
+        }),
+        eng.election_deadline(false),
+        "an election without Pre-Vote keeps the lease wait and drops the retry"
+    );
+}

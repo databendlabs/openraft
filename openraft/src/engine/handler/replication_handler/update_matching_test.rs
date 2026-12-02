@@ -1,3 +1,5 @@
+use std::panic::AssertUnwindSafe;
+use std::panic::catch_unwind;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -44,16 +46,32 @@ fn eng() -> Engine<UTConfig> {
     eng
 }
 
+/// Only a leader has a replication handler: obtaining it on a node without a leader panics with the
+/// missing-leader diagnostic. The fixture is built outside the captured call, so that a failure to
+/// build it cannot pass for this panic.
 #[test]
-fn test_update_matching_no_leader() -> anyhow::Result<()> {
-    // There is no leader, it should panic.
+fn test_replication_handler_requires_leader() -> anyhow::Result<()> {
+    let mut eng = eng();
 
-    let res = std::panic::catch_unwind(move || {
-        let mut eng = eng();
-        eng.replication_handler().update_matching(3, Some(log_id(1, 1, 2)), InflightId::new(1));
-    });
-    tracing::info!("res: {:?}", res);
-    assert!(res.is_err());
+    tracing::info!("the fixture has no leader");
+    {
+        assert!(eng.leader.is_none());
+    }
+
+    tracing::info!("obtaining the replication handler panics with the missing-leader diagnostic");
+    {
+        let payload = catch_unwind(AssertUnwindSafe(|| {
+            eng.replication_handler();
+        }))
+        .unwrap_err();
+
+        let msg = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied())
+            .unwrap_or_default();
+        assert!(msg.contains("There is no leader, cannot handle replication"), "{msg}");
+    }
 
     Ok(())
 }

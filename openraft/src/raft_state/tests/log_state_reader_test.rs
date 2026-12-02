@@ -71,10 +71,12 @@ fn test_raft_state_has_log_id_in_log_id_list() -> anyhow::Result<()> {
         ..Default::default()
     };
 
-    rs.apply_progress_mut().accept(log_id(2, 1));
+    // Committed up to index 1, which the local history holds as term 1.
+    rs.apply_progress_mut().accept(log_id(1, 1));
 
     assert!(rs.has_log_id(log_id(1, 0)));
-    assert!(rs.has_log_id(log_id(2, 1)));
+    assert!(rs.has_log_id(log_id(1, 1)));
+    assert!(rs.has_log_id(log_id(1, 2)));
     assert!(rs.has_log_id(log_id(1, 3)));
     assert!(rs.has_log_id(log_id(3, 4)));
 

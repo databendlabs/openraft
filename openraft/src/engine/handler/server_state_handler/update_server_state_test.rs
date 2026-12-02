@@ -57,7 +57,11 @@ fn test_update_server_state_if_changed() -> anyhow::Result<()> {
         assert_eq!(ServerState::Follower, ssh.state.server_state);
     }
 
-    // A leader kept after it is removed from voters but kept as learner.
+    // A stale cached role is recalculated: the cached role starts as `Follower`, as the previous
+    // phase left it, and node 2 gets a committed vote for itself while the new effective
+    // membership lists it only as a learner. A learner that owns a committed vote is a leader,
+    // so the cached role changes to `Leader`. An incumbent leader that keeps its role is tested
+    // by `test_refresh_server_state_learner_leader`.
     {
         let effective = Arc::new(StoredMembershipOf::<UTConfig>::new(
             Some(log_id(3, 1, 4)),

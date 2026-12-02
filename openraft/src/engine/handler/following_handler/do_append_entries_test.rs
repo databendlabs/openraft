@@ -43,10 +43,12 @@ fn eng() -> Engine<UTConfig> {
     eng.state.enable_validation(false); // Disable validation for incomplete state
 
     eng.config.id = 2;
+    // The sender: a leader of term 5, later than every entry it forwards, so the append is
+    // written under its vote while the entries keep their original terms.
     eng.state.vote = Leased::new(
         UTConfig::<()>::now(),
         Duration::from_millis(500),
-        Vote::new_committed(2, 1),
+        Vote::new_committed(5, 1),
     );
     // Last-per-leader format: leader 1's last at index 2, leader 2's last at index 3
     eng.state.log_ids.append(log_id(1, 1, 2));
@@ -62,7 +64,6 @@ fn eng() -> Engine<UTConfig> {
 #[test]
 fn test_follower_do_append_entries_no_membership_entries() -> anyhow::Result<()> {
     let mut eng = eng();
-    eng.state.vote = Leased::without_last_update(Vote::new_committed(1, 1));
 
     eng.following_handler().do_append_entries(vec![blank_ent::<UTConfig>(3, 1, 4)]);
 
@@ -88,7 +89,7 @@ fn test_follower_do_append_entries_no_membership_entries() -> anyhow::Result<()>
         vec![
             //
             Command::AppendEntries {
-                committed_vote: Vote::new(1, 1).to_committed(),
+                committed_vote: Vote::new(5, 1).to_committed(),
                 entries: Batch::of([blank_ent::<UTConfig>(3, 1, 4)])
             },
         ],
@@ -105,7 +106,6 @@ fn test_follower_do_append_entries_one_membership_entry() -> anyhow::Result<()> 
     // - Follower becomes Learner, since it is not in the new effective membership.
     let mut eng = eng();
     eng.config.id = 2; // make it a member, the become learner
-    eng.state.vote = Leased::without_last_update(Vote::new_committed(1, 1));
 
     eng.following_handler().do_append_entries(vec![blank_ent::<UTConfig>(3, 1, 4), EntryOf::<UTConfig> {
         log_id: log_id(3, 1, 5),
@@ -137,7 +137,7 @@ fn test_follower_do_append_entries_one_membership_entry() -> anyhow::Result<()> 
     );
     assert_eq!(
         vec![Command::AppendEntries {
-            committed_vote: Vote::new(1, 1).to_committed(),
+            committed_vote: Vote::new(5, 1).to_committed(),
             entries: Batch::of([
                 //
                 blank_ent::<UTConfig>(3, 1, 4),
@@ -161,7 +161,6 @@ fn test_follower_do_append_entries_three_membership_entries() -> anyhow::Result<
     let mut eng = eng();
     eng.config.id = 5; // make it a learner, then become follower
     eng.state.server_state = eng.calc_server_state();
-    eng.state.vote = Leased::without_last_update(Vote::new_committed(1, 1));
 
     eng.following_handler().do_append_entries(vec![
         blank_ent::<UTConfig>(3, 1, 4),
@@ -196,7 +195,7 @@ fn test_follower_do_append_entries_three_membership_entries() -> anyhow::Result<
     );
     assert_eq!(
         vec![Command::AppendEntries {
-            committed_vote: Vote::new(1, 1).to_committed(),
+            committed_vote: Vote::new(5, 1).to_committed(),
             entries: Batch::of([
                 blank_ent::<UTConfig>(3, 1, 4),
                 EntryOf::<UTConfig>::new_membership(log_id(3, 1, 5), m01()),

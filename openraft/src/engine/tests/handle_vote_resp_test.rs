@@ -138,7 +138,7 @@ fn test_handle_vote_resp() -> anyhow::Result<()> {
                 Command::SaveVote { vote: Vote::new(3, 2) },
                 Command::CloseReplicationStreams,
             ],
-            "no SaveVote because the higher vote is not yet granted by this node"
+            "the adopted higher vote is saved when this candidate steps down to follower"
         );
         assert!(
             !eng.is_there_greater_log(),

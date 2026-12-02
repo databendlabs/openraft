@@ -106,6 +106,39 @@ fn test_handle_vote_req_leadership_transfer_overrides_leader_lease() -> anyhow::
 }
 
 #[test]
+fn test_handle_vote_req_leadership_transfer_rejected_by_smaller_last_log_id() -> anyhow::Result<()> {
+    // A leadership transfer overrides only the leader lease, not the log check. Same lease and
+    // transfer as the granted transfer above, but the local log is ahead of the candidate's.
+    let mut eng = eng();
+    eng.state.vote.update(
+        UTConfig::<()>::now(),
+        Duration::from_millis(500),
+        Vote::new_committed(2, 1),
+    );
+    eng.state.log_ids = LogIdList::new(None, vec![log_id(1, 1, 4)]);
+
+    let resp = eng.handle_vote_req(VoteRequest {
+        vote: Vote::new(3, 2),
+        last_log_id: Some(log_id(1, 1, 3)),
+        leadership_transfer_from: Some(Vote::new_committed(2, 1)),
+    });
+
+    assert_eq!(
+        VoteResponse::new(Vote::new_committed(2, 1), Some(log_id(1, 1, 4)), false),
+        resp
+    );
+
+    assert_eq!(Vote::new_committed(2, 1), *eng.state.vote_ref());
+    assert!(eng.leader.is_none());
+    assert_eq!(eng.candidate_ref().unwrap().vote_ref(), &Vote::new(2, 1));
+
+    assert_eq!(ServerState::Candidate, eng.state.server_state);
+    assert_eq!(0, eng.output.take_commands().len());
+
+    Ok(())
+}
+
+#[test]
 fn test_handle_vote_req_leased_leader_campaigns_again() -> anyhow::Result<()> {
     // The Leader this node follows campaigns again, for example after it restarts. It has given up
     // the leadership that the lease protects, so the lease does not reject its vote request.
@@ -213,6 +246,38 @@ fn test_handle_vote_req_leadership_transfer_overrides_quorum_ack_lease() -> anyh
 
     assert_eq!(Vote::new(3, 2), *eng.state.vote_ref());
     assert!(eng.leader.is_none(), "voting for another node steps the Leader down");
+
+    Ok(())
+}
+
+#[test]
+fn test_handle_vote_req_transfer_from_quorum_acked_leader_rejected_by_smaller_last_log_id() -> anyhow::Result<()> {
+    // Same quorum-acked Leader and transfer as above, but the local log is ahead of the
+    // candidate's: the transfer overrides only the lease, so the log check still rejects the vote.
+    let mut eng = eng();
+    eng.state.vote = Leased::new(
+        UTConfig::<()>::now() - Duration::from_secs(1),
+        Duration::from_millis(500),
+        Vote::new_committed(2, 1),
+    );
+    eng.state.log_ids = LogIdList::new(None, vec![log_id(1, 1, 4)]);
+    let acked_at = SendStamp::new(UTConfig::<()>::now(), 0);
+    eng.testing_new_leader().update_clock(&0, acked_at);
+
+    let resp = eng.handle_vote_req(VoteRequest {
+        vote: Vote::new(3, 2),
+        last_log_id: Some(log_id(1, 1, 3)),
+        leadership_transfer_from: Some(Vote::new_committed(2, 1)),
+    });
+
+    assert_eq!(
+        VoteResponse::new(Vote::new_committed(2, 1), Some(log_id(1, 1, 4)), false),
+        resp
+    );
+
+    assert_eq!(Vote::new_committed(2, 1), *eng.state.vote_ref());
+    assert!(eng.leader.is_some(), "the Leader stays");
+    assert_eq!(0, eng.output.take_commands().len());
 
     Ok(())
 }

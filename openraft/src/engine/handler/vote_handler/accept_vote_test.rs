@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::FutureExt;
 use maplit::btreeset;
 use pretty_assertions::assert_eq;
 
@@ -10,11 +11,11 @@ use crate::core::ServerState;
 use crate::engine::Command;
 use crate::engine::Condition;
 use crate::engine::Engine;
-use crate::engine::Respond;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
 use crate::raft::VoteResponse;
 use crate::raft_state::IOId;
+use crate::type_config::OneshotSender;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::StoredMembershipOf;
 use crate::utime::Leased;
@@ -43,49 +44,59 @@ fn eng() -> Engine<UTConfig> {
     eng
 }
 
+/// A rejected vote queues its reply until the local vote is flushed, and the reply reaches the
+/// request's own receiver.
 #[test]
 fn test_accept_vote_reject_smaller_vote() -> anyhow::Result<()> {
-    // When a vote is reject, it generate SendResultCommand and return an error.
     let mut eng = eng();
     eng.output.take_commands();
 
-    let (tx, _rx) = UTConfig::<()>::oneshot();
+    let (tx, mut rx) = UTConfig::<()>::oneshot();
     let resp = eng.vote_handler().accept_vote(&Vote::new(1, 2), tx, |_state, _err| mk_res(false));
 
     assert!(resp.is_none());
 
-    let (tx, _rx) = UTConfig::<()>::oneshot();
+    let mut commands = eng.output.take_commands();
+    assert_eq!(1, commands.len(), "only the reply is queued: {commands:?}");
+    let Some(Command::Respond { when, resp: respond }) = commands.pop() else {
+        panic!("expected Command::Respond");
+    };
+
     assert_eq!(
-        vec![
-            //
-            Command::Respond {
-                when: Some(Condition::IOFlushed {
-                    io_id: IOId::new(&Vote::new(2, 1))
-                }),
-                resp: Respond::new(mk_res(false), tx)
-            },
-        ],
-        eng.output.take_commands()
+        Some(Condition::IOFlushed {
+            io_id: IOId::new(&Vote::new(2, 1))
+        }),
+        when
     );
+    assert!(
+        (&mut rx).now_or_never().is_none(),
+        "the reply is not sent before the command runs"
+    );
+
+    respond.send();
+    assert_eq!(Some(mk_res(false)), rx.now_or_never().and_then(Result::ok));
 
     Ok(())
 }
 
+/// An accepted vote saves the vote and returns the request's sender, which reaches the request's
+/// own receiver.
 #[test]
 fn test_accept_vote_granted_greater_vote() -> anyhow::Result<()> {
-    // When a vote is accepted, it generate SaveVote command and return an Ok.
     let mut eng = eng();
     eng.output.take_commands();
 
-    let (tx, _rx) = UTConfig::<()>::oneshot();
-    let resp = eng.vote_handler().accept_vote(&Vote::new(3, 3), tx, |_state, _err| mk_res(true));
-
-    assert!(resp.is_some());
+    let (tx, rx) = UTConfig::<()>::oneshot();
+    let resp = eng.vote_handler().accept_vote(&Vote::new(3, 3), tx, |_state, _err| mk_res(false));
 
     assert_eq!(
         vec![Command::FailPendingReads, Command::SaveVote { vote: Vote::new(3, 3) },],
         eng.output.take_commands()
     );
+
+    let tx = resp.expect("an accepted vote returns the request's sender");
+    tx.send(mk_res(true)).expect("the request's receiver is alive");
+    assert_eq!(Some(mk_res(true)), rx.now_or_never().and_then(Result::ok));
 
     Ok(())
 }

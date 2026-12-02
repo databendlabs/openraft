@@ -68,7 +68,7 @@ fn seeded_engine(id: u64, config: EngineConfig<SeededConfig>) -> Engine<SeededCo
     engine.state.log_ids = LogIdList::new(None, [seeded_log_id(0, 0, 0)]);
     engine.state.enable_validation(false);
     engine.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<SeededConfig>::new(
-        Some(seeded_log_id(0, 1, 1)),
+        Some(seeded_log_id(0, 0, 0)),
         m12(),
     )));
     engine
@@ -184,7 +184,7 @@ fn test_successful_pre_vote_resamples_the_real_campaign() {
         let initial = config.timer_config.election_timeout;
         let mut engine = seeded_engine(1, config);
         engine.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<SeededConfig>::new(
-            Some(seeded_log_id(0, 1, 1)),
+            Some(seeded_log_id(0, 0, 0)),
             m1(),
         )));
 
@@ -205,7 +205,7 @@ fn test_elect_single_node() -> anyhow::Result<()> {
         let mut eng = eng();
         eng.config.id = 1;
         eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-            Some(log_id(0, 1, 1)),
+            Some(log_id(0, 0, 0)),
             m1(),
         )));
 
@@ -244,7 +244,7 @@ fn test_elect_by_leadership_transfer_carries_leader_vote() -> anyhow::Result<()>
     let mut eng = eng();
     eng.config.id = 1;
     eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(0, 1, 1)),
+        Some(log_id(0, 0, 0)),
         m12(),
     )));
 
@@ -279,7 +279,7 @@ fn test_elect_again_overrides_previous_campaign() -> anyhow::Result<()> {
         let mut eng = eng();
         eng.config.id = 1;
         eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-            Some(log_id(0, 1, 1)),
+            Some(log_id(0, 0, 0)),
             m1(),
         )));
 
@@ -321,7 +321,7 @@ fn test_election_on_leader_is_ignored() -> anyhow::Result<()> {
     let mut eng = eng();
     eng.config.id = 1;
     eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(0, 1, 1)),
+        Some(log_id(0, 0, 0)),
         m12(),
     )));
 
@@ -351,7 +351,7 @@ fn test_elect_on_leader_with_expired_transfer_steps_down() -> anyhow::Result<()>
     let mut eng = eng();
     eng.config.id = 1;
     eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(0, 1, 1)),
+        Some(log_id(0, 0, 0)),
         m12(),
     )));
 
@@ -412,10 +412,10 @@ fn test_elect_multi_node_enter_candidate() -> anyhow::Result<()> {
         let mut eng = eng();
         eng.config.id = 1;
         eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-            Some(log_id(0, 1, 1)),
+            Some(log_id(0, 0, 0)),
             m12(),
         )));
-        eng.state.log_ids = LogIdList::new(None, vec![log_id(1, 1, 1)]);
+        eng.state.log_ids = LogIdList::new(None, vec![log_id(0, 0, 0), log_id(1, 1, 1)]);
 
         eng.elect();
 

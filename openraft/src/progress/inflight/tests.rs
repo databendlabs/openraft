@@ -118,7 +118,8 @@ fn test_inflight_ack() -> anyhow::Result<()> {
     {
         {
             let mut f = Inflight::<UTConfig>::snapshot(InflightId::new(1));
-            f.ack(Some(log_id(5)), InflightId::new(1));
+            let applied = f.ack(Some(log_id(5)), InflightId::new(1));
+            assert!(applied, "matching snapshot ack should be applied");
             assert_eq!(Inflight::<UTConfig>::None, f, "valid ack");
         }
     }
@@ -268,14 +269,16 @@ fn test_inflight_logs_since_ack() -> anyhow::Result<()> {
     {
         let mut f = Inflight::<UTConfig>::logs_since(Some(log_id(5)), InflightId::new(1));
 
-        f.ack(Some(log_id(7)), InflightId::new(1));
+        let applied = f.ack(Some(log_id(7)), InflightId::new(1));
+        assert!(applied, "matching ack should be applied");
         assert_eq!(
             Inflight::<UTConfig>::logs_since(Some(log_id(7)), InflightId::new(1)),
             f,
             "ack should update prev"
         );
 
-        f.ack(Some(log_id(10)), InflightId::new(1));
+        let applied = f.ack(Some(log_id(10)), InflightId::new(1));
+        assert!(applied, "a later ack of the same stream should be applied");
         assert_eq!(
             Inflight::<UTConfig>::logs_since(Some(log_id(10)), InflightId::new(1)),
             f,
@@ -288,7 +291,8 @@ fn test_inflight_logs_since_ack() -> anyhow::Result<()> {
         let mut f = Inflight::<UTConfig>::logs_since(Some(log_id(5)), InflightId::new(1));
         let original = f;
 
-        f.ack(Some(log_id(7)), InflightId::new(2));
+        let applied = f.ack(Some(log_id(7)), InflightId::new(2));
+        assert!(!applied, "ack with mismatched inflight_id is stale");
         assert_eq!(original, f, "ack with mismatched inflight_id should be ignored");
     }
 

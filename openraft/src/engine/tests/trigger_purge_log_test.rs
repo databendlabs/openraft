@@ -54,14 +54,39 @@ fn test_trigger_purge_log_already_scheduled() -> anyhow::Result<()> {
         last_log_id: Some(log_id(1, 0, 3)),
         last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 0, 1)), m12()),
     };
-    eng.state.purge_upto = Some(log_id(1, 0, 2));
-    eng.state.purge_progress_mut().try_update_all(log_id(1, 0, 2));
+    eng.state.io_state.apply_progress.try_update_all(log_id(1, 0, 3));
+    eng.state.io_state.snapshot.try_update_all(log_id(1, 0, 3));
+    eng.state.log_ids = LogIdList::new(Some(log_id(1, 0, 1)), [log_id(1, 0, 10)]);
+    eng.state.purge_progress_mut().try_update_all(log_id(1, 0, 1));
+    eng.state.purge_upto = Some(log_id(1, 0, 3));
 
-    eng.trigger_purge_log(2);
+    tracing::info!("--- purge scheduled at 3 is pending, storage purged up to 1: a repeat at 3 issues no purge");
+    {
+        let log_ids = eng.state.log_ids.clone();
+        let purge_progress = eng.state.purge_progress().clone();
 
-    assert_eq!(Some(log_id(1, 0, 2)), eng.state.purge_upto, "already purged, no update");
+        eng.trigger_purge_log(3);
 
-    assert_eq!(0, eng.output.take_commands().len());
+        assert_eq!(
+            Some(log_id(1, 0, 3)),
+            eng.state.purge_upto,
+            "already scheduled, no update"
+        );
+        assert_eq!(log_ids, eng.state.log_ids, "no purge accepted");
+        assert_eq!(&purge_progress, eng.state.purge_progress(), "no purge accepted");
+        assert_eq!(0, eng.output.take_commands().len());
+    }
+
+    tracing::info!("--- storage purged up to 3: a repeat at 3 still issues no purge");
+    {
+        eng.state.accept_purge(&log_id(1, 0, 3));
+        eng.state.purge_progress_mut().try_update_all(log_id(1, 0, 3));
+
+        eng.trigger_purge_log(3);
+
+        assert_eq!(Some(log_id(1, 0, 3)), eng.state.purge_upto, "already purged, no update");
+        assert_eq!(0, eng.output.take_commands().len());
+    }
 
     Ok(())
 }

@@ -183,12 +183,21 @@ fn test_truncate_logs_revert_effective_membership() -> anyhow::Result<()> {
         Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(4, 1, 4)), m12())),
     );
     eng.state.server_state = eng.calc_server_state();
+    assert_eq!(ServerState::Follower, eng.state.server_state);
 
     eng.following_handler().truncate_logs(4);
 
     assert_eq!(Some(&log_id(2, 1, 3)), eng.state.last_log_id());
     assert_eq!(None, eng.state.log_ids.purged());
     assert_eq!(&[log_id(2, 1, 3)], eng.state.log_ids.key_log_ids());
+    assert_eq!(
+        MembershipState::new(
+            Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(2, 1, 3)), m01())),
+            Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(2, 1, 3)), m01())),
+        ),
+        eng.state.membership_state
+    );
+    assert_eq!(ServerState::Learner, eng.state.server_state);
     assert_eq!(
         vec![
             //

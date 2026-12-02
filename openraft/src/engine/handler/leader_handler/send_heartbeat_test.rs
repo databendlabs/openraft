@@ -69,16 +69,16 @@ fn test_leader_send_heartbeat() -> anyhow::Result<()> {
         );
     }
 
-    // Heartbeat will be resent
+    tracing::info!("Resend as a forced heartbeat, which keeps its bypass flag");
     {
         eng.output.clear_commands();
-        assert!(eng.try_leader_handler()?.send_heartbeat(false));
+        assert!(eng.try_leader_handler()?.send_heartbeat(true));
         assert_eq!(
             vec![
                 //
                 Command::BroadcastHeartbeat {
                     session_id: ReplicationSessionId::new(Vote::new(3, 1).to_committed(), Some(log_id(2, 1, 3))),
-                    bypass_min_interval: false,
+                    bypass_min_interval: true,
                 },
             ],
             eng.output.take_commands()

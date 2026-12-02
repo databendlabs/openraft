@@ -29,7 +29,7 @@ fn test_purge_log_already_purged() -> anyhow::Result<()> {
 
     assert_eq!(Some(&log_id(2, 1, 2)), lh.state.last_purged_log_id());
     assert_eq!(Some(&log_id(2, 1, 2)), lh.state.log_ids.purged());
-    assert_eq!(log_id(2, 1, 4), lh.state.log_ids.key_log_ids()[0]);
+    assert_eq!(vec![log_id(2, 1, 4), log_id(4, 1, 6)], lh.state.log_ids.key_log_ids());
     assert_eq!(Some(&log_id(4, 1, 6)), lh.state.last_log_id());
 
     assert_eq!(0, lh.output.take_commands().len());
@@ -48,7 +48,7 @@ fn test_purge_log_equal_prev_last_purged() -> anyhow::Result<()> {
 
     assert_eq!(Some(&log_id(2, 1, 2)), lh.state.last_purged_log_id());
     assert_eq!(Some(&log_id(2, 1, 2)), lh.state.log_ids.purged());
-    assert_eq!(log_id(2, 1, 4), lh.state.log_ids.key_log_ids()[0]);
+    assert_eq!(vec![log_id(2, 1, 4), log_id(4, 1, 6)], lh.state.log_ids.key_log_ids());
     assert_eq!(Some(&log_id(4, 1, 6)), lh.state.last_log_id());
 
     assert_eq!(0, lh.output.take_commands().len());
@@ -78,7 +78,7 @@ fn test_purge_log_same_leader_as_prev_last_purged() -> anyhow::Result<()> {
     assert_eq!(Some(&log_id(2, 1, 3)), lh.state.last_purged_log_id());
     assert_eq!(Some(&log_id(2, 1, 3)), lh.state.log_ids.purged());
     // key_log_ids still has leader 2's last at 4, leader 4's last at 6
-    assert_eq!(log_id(2, 1, 4), lh.state.log_ids.key_log_ids()[0]);
+    assert_eq!(vec![log_id(2, 1, 4), log_id(4, 1, 6)], lh.state.log_ids.key_log_ids());
     assert_eq!(Some(&log_id(4, 1, 6)), lh.state.last_log_id());
 
     assert_eq!(
@@ -105,7 +105,7 @@ fn test_purge_log_to_last_key_log() -> anyhow::Result<()> {
     assert_eq!(Some(&log_id(2, 1, 4)), lh.state.last_purged_log_id());
     assert_eq!(Some(&log_id(2, 1, 4)), lh.state.log_ids.purged());
     // leader 2 is completely purged, only leader 4 remains
-    assert_eq!(log_id(4, 1, 6), lh.state.log_ids.key_log_ids()[0]);
+    assert_eq!(vec![log_id(4, 1, 6)], lh.state.log_ids.key_log_ids());
     assert_eq!(Some(&log_id(4, 1, 6)), lh.state.last_log_id());
 
     assert_eq!(
@@ -132,7 +132,7 @@ fn test_purge_log_go_pass_last_key_log() -> anyhow::Result<()> {
     assert_eq!(Some(&log_id(4, 1, 5)), lh.state.last_purged_log_id());
     assert_eq!(Some(&log_id(4, 1, 5)), lh.state.log_ids.purged());
     // Only leader 4's log at 6 remains
-    assert_eq!(log_id(4, 1, 6), lh.state.log_ids.key_log_ids()[0]);
+    assert_eq!(vec![log_id(4, 1, 6)], lh.state.log_ids.key_log_ids());
     assert_eq!(Some(&log_id(4, 1, 6)), lh.state.last_log_id());
 
     assert_eq!(

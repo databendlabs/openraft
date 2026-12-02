@@ -179,8 +179,14 @@ fn test_startup_as_follower() -> anyhow::Result<()> {
 /// Before it stopped, the follower may have renewed the lease that the leader still holds. If it
 /// granted a vote at once after the restart, it could help elect a new leader while the old one
 /// still serves lease reads.
+///
+/// The Tokio clock is paused, so `C::now()` in the Engine returns only the instants this test
+/// sets: the lease starts exactly at the startup, and a scheduler pause cannot end it early.
 #[test]
 fn test_startup_as_follower_renews_leader_lease() -> anyhow::Result<()> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build()?;
+    let _paused_clock = rt.enter();
+
     let mut eng = eng();
     // self.id==2 is a voter:
     eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
@@ -192,21 +198,30 @@ fn test_startup_as_follower_renews_leader_lease() -> anyhow::Result<()> {
     let restored_at = UTConfig::<()>::now() - Duration::from_millis(100);
     eng.state.vote = Leased::new(restored_at, Duration::ZERO, Vote::new_committed(1, 3));
 
+    let started_at = UTConfig::<()>::now();
     eng.startup();
 
     assert_eq!(ServerState::Follower, eng.state.server_state);
     assert_eq!(0, eng.output.take_commands().len());
 
-    tracing::info!("--- the lease of leader 3 lasts one full period from the startup");
-    {
-        let now = UTConfig::<()>::now();
-        let lease = eng.config.timer_config.leader_lease;
-        assert!(!eng.state.vote.is_expired(now, Duration::ZERO));
-        assert!(eng.state.vote.is_expired(now + lease + Duration::from_millis(1), Duration::ZERO));
-    }
+    let lease = eng.config.timer_config.leader_lease;
 
-    tracing::info!("--- within the lease, a vote request from candidate 4 is rejected");
+    tracing::info!("--- the lease of leader 3 lasts one full period from the startup");
+    let deadline = {
+        assert_eq!((Some(started_at), lease, true), eng.state.vote.lease_info());
+
+        let deadline = started_at + lease;
+        assert_eq!(Some(deadline), eng.state.vote.expires_at(Duration::ZERO));
+        assert!(!eng.state.vote.is_expired(deadline, Duration::ZERO));
+        assert!(eng.state.vote.is_expired(deadline + Duration::from_nanos(1), Duration::ZERO));
+        deadline
+    };
+
+    tracing::info!("--- at the last instant of the lease, candidate 4 is refused the vote");
     {
+        rt.block_on(tokio::time::advance(lease));
+        assert_eq!(deadline, UTConfig::<()>::now());
+
         let resp = eng.handle_vote_req(VoteRequest::new(Vote::new(2, 4), Some(log_id(1, 1, 3))));
 
         assert_eq!(

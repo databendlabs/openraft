@@ -7,6 +7,7 @@ use pretty_assertions::assert_eq;
 use crate::Membership;
 use crate::Vote;
 use crate::core::ServerState;
+use crate::engine::Command;
 use crate::engine::Engine;
 use crate::engine::LogIdList;
 use crate::engine::testing::UTConfig;
@@ -121,23 +122,42 @@ fn test_handle_pre_vote_req_reject_smaller_last_log_id() -> anyhow::Result<()> {
 }
 
 #[test]
-fn test_handle_pre_vote_req_granted_without_mutation() -> anyhow::Result<()> {
+fn test_handle_pre_vote_req_compares_requested_vote() -> anyhow::Result<()> {
+    // The lease is expired (default) and every request carries the local last log id, so only the
+    // comparison of the requested vote with the local vote (2,1) decides whether it is granted.
     let mut eng = eng();
-    let vote_before = *eng.state.vote_ref();
+    // The whole leased vote, so that a pre-vote that renews the lease is caught too.
+    let vote_before = eng.state.vote.clone();
 
-    // Lease expired (default), the candidate's vote >= local vote and its log is up to date →
-    // grant.
-    let resp = eng.handle_pre_vote_req(VoteRequest {
-        vote: Vote::new(3, 0),
-        last_log_id: Some(log_id(1, 1, 1)),
-        leadership_transfer_from: None,
-    });
+    tracing::info!("--- reject vote (2,0): same term as the local vote (2,1), ordered below it by node id");
+    {
+        let resp = eng.handle_pre_vote_req(VoteRequest::new(Vote::new(2, 0), Some(log_id(1, 1, 1))));
 
-    assert_eq!(VoteResponse::new(Vote::new(2, 1), Some(log_id(1, 1, 1)), true), resp);
-    // The defining invariant: granting a pre-vote changes nothing locally.
-    assert_eq!(vote_before, *eng.state.vote_ref());
-    assert_eq!(ServerState::Follower, eng.state.server_state);
-    assert_eq!(0, eng.output.take_commands().len());
+        assert_eq!(VoteResponse::new(Vote::new(2, 1), Some(log_id(1, 1, 1)), false), resp);
+        assert_eq!(vote_before, eng.state.vote);
+        assert_eq!(ServerState::Follower, eng.state.server_state);
+        assert_eq!(Vec::<Command<UTConfig>>::new(), eng.output.take_commands());
+    }
+
+    tracing::info!("--- grant vote (2,1): equal to the local vote");
+    {
+        let resp = eng.handle_pre_vote_req(VoteRequest::new(Vote::new(2, 1), Some(log_id(1, 1, 1))));
+
+        assert_eq!(VoteResponse::new(Vote::new(2, 1), Some(log_id(1, 1, 1)), true), resp);
+        assert_eq!(vote_before, eng.state.vote);
+        assert_eq!(ServerState::Follower, eng.state.server_state);
+        assert_eq!(Vec::<Command<UTConfig>>::new(), eng.output.take_commands());
+    }
+
+    tracing::info!("--- grant vote (3,0): greater than the local vote (2,1), without adopting it");
+    {
+        let resp = eng.handle_pre_vote_req(VoteRequest::new(Vote::new(3, 0), Some(log_id(1, 1, 1))));
+
+        assert_eq!(VoteResponse::new(Vote::new(2, 1), Some(log_id(1, 1, 1)), true), resp);
+        assert_eq!(vote_before, eng.state.vote);
+        assert_eq!(ServerState::Follower, eng.state.server_state);
+        assert_eq!(Vec::<Command<UTConfig>>::new(), eng.output.take_commands());
+    }
 
     Ok(())
 }

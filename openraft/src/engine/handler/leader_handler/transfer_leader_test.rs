@@ -43,18 +43,25 @@ fn eng() -> Engine<UTConfig> {
 }
 
 #[test]
-fn test_leader_send_heartbeat() -> anyhow::Result<()> {
+fn test_transfer_leader_starts_new_transfer() -> anyhow::Result<()> {
     let mut eng = eng();
     eng.output.take_commands();
 
     let mut lh = eng.try_leader_handler()?;
+    let timeout = lh.config.timer_config.election_timeout;
 
+    let before = UTConfig::<()>::now();
     lh.transfer_leader(2);
+    let after = UTConfig::<()>::now();
 
     assert_eq!(lh.leader.get_transfer_to(), Some(&2));
+
+    let deadline = lh.leader.transfer_deadline().expect("transfer sets a deadline");
+    let earliest = before + timeout;
+    let latest = after + timeout;
     assert!(
-        !lh.leader.is_transfer_expired(),
-        "the transfer has an election timeout to complete"
+        earliest <= deadline && deadline <= latest,
+        "the transfer has an election timeout to complete: {deadline:?} outside [{earliest:?}, {latest:?}]"
     );
 
     let lease_info = lh.state.vote.lease_info();

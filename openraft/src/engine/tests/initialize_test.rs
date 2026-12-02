@@ -139,6 +139,7 @@ fn test_initialize() -> anyhow::Result<()> {
     {
         let mut eng = eng();
         eng.state.log_ids = LogIdList::new(None, vec![existing_log_id]);
+        let before = (*eng.state).clone();
 
         assert_eq!(
             Err(InitializeError::NotAllowed(NotAllowed {
@@ -147,12 +148,16 @@ fn test_initialize() -> anyhow::Result<()> {
             })),
             eng.initialize(m12())
         );
+        assert_eq!(before, *eng.state);
+        let commands = eng.output.take_commands();
+        assert_eq!(Vec::<Command<UTConfig>>::new(), commands);
     }
 
     tracing::info!("--- not allowed because of vote");
     {
         let mut eng = eng();
         eng.state.vote = Leased::new(UTConfig::<()>::now(), Duration::from_millis(500), Vote::new(1, 1));
+        let before = (*eng.state).clone();
 
         assert_eq!(
             Err(InitializeError::NotAllowed(NotAllowed {
@@ -161,6 +166,9 @@ fn test_initialize() -> anyhow::Result<()> {
             })),
             eng.initialize(m12())
         );
+        assert_eq!(before, *eng.state);
+        let commands = eng.output.take_commands();
+        assert_eq!(Vec::<Command<UTConfig>>::new(), commands);
     }
 
     tracing::info!("--- node id 0 is not in membership");

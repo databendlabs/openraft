@@ -47,23 +47,22 @@ fn test_wait() {
             assert_eq!(Some(3), got.current_leader);
         }
 
+        tracing::info!("--- wait for applied index 3, then time out waiting for 4 while the sender stays open");
         {
-            // wait for applied log
             let (init, w, tx) = init_wait_test::<UTConfig>();
 
-            let h = UTConfig::<()>::spawn(async move {
-                UTConfig::<()>::sleep(Duration::from_millis(10)).await;
-                let mut update = init.clone();
-                update.last_log_index = Some(3);
-                update.last_applied = Some(log_id(1, 0, 3));
-                let rst = tx.send(update);
-                assert!(rst.is_ok());
-            });
-            let got = w.applied_index(Some(3), "log").await?;
+            let mut pending = Box::pin(w.applied_index(Some(3), "log"));
+            assert!(poll!(&mut pending).is_pending());
+
+            let mut update = init.clone();
+            update.last_log_index = Some(3);
+            update.last_applied = Some(log_id(1, 0, 3));
+            tx.send(update)?;
+
+            let got = pending.await?;
             let got_least2 = w.applied_index_at_least(Some(2), "log").await?;
             let got_least3 = w.applied_index_at_least(Some(3), "log").await?;
             let got_least4 = w.applied_index_at_least(Some(4), "log").await;
-            h.await?;
 
             assert_eq!(Some(3), got.last_log_index);
             assert_eq!(Some(3), got.last_applied.index());
@@ -72,7 +71,11 @@ fn test_wait() {
             assert_eq!(Some(3), got_least3.last_log_index);
             assert_eq!(Some(3), got_least3.last_applied.index());
 
-            assert!(got_least4.is_err());
+            assert!(
+                matches!(&got_least4, Err(WaitError::Timeout(t, _)) if Some(*t) == w.timeout),
+                "want Timeout({:?}), got {got_least4:?}",
+                w.timeout
+            );
         }
 
         {
@@ -132,49 +135,32 @@ fn test_wait() {
             assert_eq!(Some(log_id(1, 0, 2)), got.snapshot);
         }
 
-        tracing::info!("--- wait for snapshot, only index matches");
+        tracing::info!("--- wait for snapshot, only index matches: times out while the sender stays open");
         {
             let (init, w, tx) = init_wait_test::<UTConfig>();
 
-            let h = UTConfig::<()>::spawn(async move {
-                UTConfig::<()>::sleep(Duration::from_millis(10)).await;
-                let mut update = init.clone();
-                update.snapshot = Some(log_id(3, 0, 2));
-                let rst = tx.send(update);
-                assert!(rst.is_ok());
-                // delay otherwise the channel will be closed thus the error is shutdown.
-                UTConfig::<()>::sleep(Duration::from_millis(200)).await;
-            });
+            let mut update = init.clone();
+            update.snapshot = Some(log_id(3, 0, 2));
+            tx.send(update)?;
+
             let got = w.snapshot(log_id(1, 0, 2), "snapshot").await;
-            h.await?;
-            match got.unwrap_err() {
-                WaitError::Timeout(t, _) => {
-                    assert_eq!(Duration::from_millis(100), t);
-                }
-                _ => {
-                    panic!("expect WaitError::Timeout");
-                }
-            }
+            assert!(
+                matches!(&got, Err(WaitError::Timeout(t, _)) if Some(*t) == w.timeout),
+                "want Timeout({:?}), got {got:?}",
+                w.timeout
+            );
         }
 
+        tracing::info!("--- wait for state Follower: times out while the sender `_tx` stays open");
         {
-            // timeout
             let (_init, w, _tx) = init_wait_test::<UTConfig>();
 
-            let h = UTConfig::<()>::spawn(async move {
-                UTConfig::<()>::sleep(Duration::from_millis(200)).await;
-            });
             let got = w.state(ServerState::Follower, "timeout").await;
-            h.await?;
-
-            match got.unwrap_err() {
-                WaitError::Timeout(t, _) => {
-                    assert_eq!(Duration::from_millis(100), t);
-                }
-                _ => {
-                    panic!("expect WaitError::Timeout");
-                }
-            }
+            assert!(
+                matches!(&got, Err(WaitError::Timeout(t, _)) if Some(*t) == w.timeout),
+                "want Timeout({:?}), got {got:?}",
+                w.timeout
+            );
         }
 
         Ok::<(), anyhow::Error>(())
@@ -221,54 +207,67 @@ fn test_wait_without_timeout() {
 #[test]
 fn test_wait_log_index() {
     run_paused(async {
-        // wait for applied log
         let (init, w, tx) = init_wait_test::<UTConfig>();
 
-        let h = UTConfig::<()>::spawn(async move {
-            UTConfig::<()>::sleep(Duration::from_millis(10)).await;
+        tracing::info!("wait for last log index 3, then time out waiting for 4 while the sender stays open");
+        {
+            let mut pending = Box::pin(w.log_index(Some(3), "log"));
+            assert!(poll!(&mut pending).is_pending());
+
             let mut update = init.clone();
             update.last_log_index = Some(3);
-            let rst = tx.send(update);
-            assert!(rst.is_ok());
-        });
+            tx.send(update)?;
 
-        let got = w.log_index(Some(3), "log").await?;
-        let got_least2 = w.log_index_at_least(Some(2), "log").await?;
-        let got_least3 = w.log_index_at_least(Some(3), "log").await?;
-        let got_least4 = w.log_index_at_least(Some(4), "log").await;
-        h.await?;
+            let got = pending.await?;
+            let got_least2 = w.log_index_at_least(Some(2), "log").await?;
+            let got_least3 = w.log_index_at_least(Some(3), "log").await?;
+            let got_least4 = w.log_index_at_least(Some(4), "log").await;
 
-        assert_eq!(Some(3), got.last_log_index);
-        assert_eq!(Some(3), got_least2.last_log_index);
-        assert_eq!(Some(3), got_least3.last_log_index);
+            assert_eq!(Some(3), got.last_log_index);
+            assert_eq!(Some(3), got_least2.last_log_index);
+            assert_eq!(Some(3), got_least3.last_log_index);
 
-        assert!(got_least4.is_err());
+            assert!(
+                matches!(&got_least4, Err(WaitError::Timeout(t, _)) if Some(*t) == w.timeout),
+                "want Timeout({:?}), got {got_least4:?}",
+                w.timeout
+            );
+        }
 
         Ok::<(), anyhow::Error>(())
     })
     .unwrap();
 }
 
+/// A wait for a vote compares the commitment too: the committed vote `(1,2)` keeps a wait for the
+/// uncommitted `(1,2)` pending until it times out, and ends a wait for the committed one.
 #[test]
 fn test_wait_vote() {
     run_paused(async {
         let (init, w, tx) = init_wait_test::<UTConfig>();
 
-        let h = UTConfig::<()>::spawn(async move {
-            UTConfig::<()>::sleep(Duration::from_millis(10)).await;
+        tracing::info!("wait for uncommitted vote (1,2): the committed vote arrives, the wait times out");
+        {
+            let mut pending = Box::pin(w.vote(Vote::new(1, 2), "vote"));
+            assert!(poll!(&mut pending).is_pending());
+
             let mut update = init.clone();
             update.vote = Vote::new_committed(1, 2);
-            let rst = tx.send(update);
-            assert!(rst.is_ok());
-        });
+            tx.send(update)?;
 
-        // timeout
-        let res = w.vote(Vote::new(1, 2), "vote").await;
-        assert!(res.is_err());
+            let got = pending.await;
+            assert!(
+                matches!(&got, Err(WaitError::Timeout(t, _)) if Some(*t) == w.timeout),
+                "want Timeout({:?}), got {got:?}",
+                w.timeout
+            );
+        }
 
-        let got = w.vote(Vote::new_committed(1, 2), "vote").await?;
-        h.await?;
-        assert_eq!(Vote::new_committed(1, 2), got.vote);
+        tracing::info!("wait for committed vote (1,2): the reported vote matches");
+        {
+            let got = w.vote(Vote::new_committed(1, 2), "vote").await?;
+            assert_eq!(Vote::new_committed(1, 2), got.vote);
+        }
 
         Ok::<(), anyhow::Error>(())
     })
@@ -372,25 +371,30 @@ fn test_wait_committed_index() {
     run_paused(async {
         let (init, w, tx) = init_wait_test::<UTConfig>();
 
-        let h = UTConfig::<()>::spawn(async move {
-            UTConfig::<()>::sleep(Duration::from_millis(10)).await;
+        tracing::info!("wait for committed index 3, then time out waiting for 4 while the sender stays open");
+        {
+            let mut pending = Box::pin(w.committed_index(Some(3), "committed"));
+            assert!(poll!(&mut pending).is_pending());
+
             let mut update = init.clone();
             update.local_committed = Some(log_id(1, 0, 3));
-            let rst = tx.send(update);
-            assert!(rst.is_ok());
-        });
+            tx.send(update)?;
 
-        let got = w.committed_index(Some(3), "committed").await?;
-        let got_least2 = w.committed_index_at_least(Some(2), "committed").await?;
-        let got_least3 = w.committed_index_at_least(Some(3), "committed").await?;
-        let got_least4 = w.committed_index_at_least(Some(4), "committed").await;
-        h.await?;
+            let got = pending.await?;
+            let got_least2 = w.committed_index_at_least(Some(2), "committed").await?;
+            let got_least3 = w.committed_index_at_least(Some(3), "committed").await?;
+            let got_least4 = w.committed_index_at_least(Some(4), "committed").await;
 
-        assert_eq!(Some(3), got.local_committed.index());
-        assert_eq!(Some(3), got_least2.local_committed.index());
-        assert_eq!(Some(3), got_least3.local_committed.index());
+            assert_eq!(Some(3), got.local_committed.index());
+            assert_eq!(Some(3), got_least2.local_committed.index());
+            assert_eq!(Some(3), got_least3.local_committed.index());
 
-        assert!(got_least4.is_err());
+            assert!(
+                matches!(&got_least4, Err(WaitError::Timeout(t, _)) if Some(*t) == w.timeout),
+                "want Timeout({:?}), got {got_least4:?}",
+                w.timeout
+            );
+        }
 
         Ok::<(), anyhow::Error>(())
     })

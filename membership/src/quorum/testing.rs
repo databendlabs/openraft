@@ -116,8 +116,7 @@ pub(crate) fn meeting_each_of(sets: &[BTreeSet<u64>], subsets: &[BTreeSet<u64>])
 pub(crate) fn assert_quorum_set_contract<Q>(quorum_set: &Q)
 where Q: QuorumSet<Id = u64> + fmt::Debug {
     let ids: BTreeSet<u64> = quorum_set.ids().collect();
-    let max_id = ids.last().copied();
-    let unknown = max_id.unwrap_or(0) + 1;
+    let unknown = first_absent_id(&ids);
 
     let accepts_empty = quorum_set.is_quorum([].iter());
     assert!(!accepts_empty, "{quorum_set:?} accepts the empty set");
@@ -145,6 +144,13 @@ where Q: QuorumSet<Id = u64> + fmt::Debug {
             assert!(accepts_larger, "{quorum_set:?} accepts {subset:?} but not {larger:?}");
         }
     }
+}
+
+/// Returns the smallest ID that is not in `ids`.
+fn first_absent_id(ids: &BTreeSet<u64>) -> u64 {
+    // `ids` holds at most `ids.len()` of the `ids.len() + 1` candidates, so one is absent.
+    let mut candidates = 0..=ids.len() as u64;
+    candidates.find(|id| !ids.contains(id)).expect("one of the first ids.len() + 1 IDs is absent")
 }
 
 /// Returns every group over the tree of `layout`: each quorum size from 1 to the member count, in
@@ -177,4 +183,31 @@ pub(crate) fn all_group_sizes(layout: &Group<u64>) -> Vec<Group<u64>> {
         }
     }
     groups
+}
+
+#[cfg(test)]
+mod tests {
+    use maplit::btreeset;
+
+    use super::assert_quorum_set_contract;
+    use super::first_absent_id;
+    use super::threshold;
+
+    #[test]
+    fn test_first_absent_id_is_the_lowest_gap() {
+        assert_eq!(0, first_absent_id(&btreeset! {}));
+        assert_eq!(0, first_absent_id(&btreeset! {1, 2}));
+        assert_eq!(1, first_absent_id(&btreeset! {0, 2}));
+        assert_eq!(3, first_absent_id(&btreeset! {0, 1, 2}));
+        assert_eq!(1, first_absent_id(&btreeset! {0, u64::MAX}));
+    }
+
+    #[test]
+    fn test_contract_check_accepts_ids_at_both_ends_of_u64() {
+        let ids = btreeset! {0, u64::MAX};
+        for quorum_size in 1..=3 {
+            let rule = threshold(quorum_size, ids.clone());
+            assert_quorum_set_contract(&rule);
+        }
+    }
 }

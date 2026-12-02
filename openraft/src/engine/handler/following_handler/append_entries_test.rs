@@ -180,6 +180,13 @@ fn test_follower_append_entries_update_accepted() -> anyhow::Result<()> {
 
     eng.output.clear_commands();
 
+    // Assume this node's Leader is T3-N1, the author of the term-3 entries
+    eng.state.vote = Leased::new(
+        UTConfig::<()>::now(),
+        Duration::from_millis(500),
+        Vote::new_committed(3, 1),
+    );
+
     eng.following_handler().append_entries(Some(log_id(2, 1, 3)), vec![
         //
         blank_ent::<UTConfig>(3, 1, 4),
@@ -196,24 +203,24 @@ fn test_follower_append_entries_update_accepted() -> anyhow::Result<()> {
         eng.state.log_ids.key_log_ids()
     );
     assert_eq!(
-        Some(&IOId::new_log_io(Vote::new(2, 1).to_committed(), Some(log_id(3, 1, 5)))),
+        Some(&IOId::new_log_io(Vote::new(3, 1).to_committed(), Some(log_id(3, 1, 5)))),
         eng.state.accepted_log_io()
     );
     assert_eq!(eng.output.take_commands(), vec![
         //
         Command::AppendEntries {
-            committed_vote: Vote::new(2, 1).to_committed(),
+            committed_vote: Vote::new(3, 1).to_committed(),
             entries: Batch::of([blank_ent::<UTConfig>(3, 1, 4), blank_ent::<UTConfig>(3, 1, 5)]),
         }
     ]);
 
     // Update to a new Leader and smaller log id
     {
-        // Assume this node's Leader becomes T3-N1
+        // Assume this node's Leader becomes T4-N1
         eng.state.vote = Leased::new(
             UTConfig::<()>::now(),
             Duration::from_millis(500),
-            Vote::new_committed(3, 1),
+            Vote::new_committed(4, 1),
         );
         eng.following_handler().append_entries(Some(log_id(2, 1, 3)), vec![
             //
@@ -221,16 +228,16 @@ fn test_follower_append_entries_update_accepted() -> anyhow::Result<()> {
         ]);
         assert_eq!(Some(&log_id(3, 1, 5)), eng.state.last_log_id());
         assert_eq!(
-            Some(&IOId::new_log_io(Vote::new(3, 1).to_committed(), Some(log_id(3, 1, 4)))),
+            Some(&IOId::new_log_io(Vote::new(4, 1).to_committed(), Some(log_id(3, 1, 4)))),
             eng.state.accepted_log_io()
         );
         assert_eq!(eng.output.take_commands(), vec![
             //
             Command::UpdateIOProgress {
                 when: Some(Condition::IOFlushed {
-                    io_id: IOId::new_log_io(Vote::new(2, 1).to_committed(), Some(log_id(3, 1, 5)))
+                    io_id: IOId::new_log_io(Vote::new(3, 1).to_committed(), Some(log_id(3, 1, 5)))
                 }),
-                io_id: IOId::new_log_io(Vote::new(3, 1).to_committed(), Some(log_id(3, 1, 4))),
+                io_id: IOId::new_log_io(Vote::new(4, 1).to_committed(), Some(log_id(3, 1, 4))),
             }
         ]);
     }
@@ -240,7 +247,7 @@ fn test_follower_append_entries_update_accepted() -> anyhow::Result<()> {
         eng.following_handler().append_entries(Some(log_id(2, 1, 3)), vec![]);
         assert_eq!(Some(&log_id(3, 1, 5)), eng.state.last_log_id());
         assert_eq!(
-            Some(&IOId::new_log_io(Vote::new(3, 1).to_committed(), Some(log_id(3, 1, 4)))),
+            Some(&IOId::new_log_io(Vote::new(4, 1).to_committed(), Some(log_id(3, 1, 4)))),
             eng.state.accepted_log_io()
         );
 
