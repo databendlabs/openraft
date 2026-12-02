@@ -11,7 +11,7 @@
 //!
 //! ## Key Types
 //!
-//! - [`LogState`] - Current state of log storage (first/last log IDs)
+//! - [`LogState`] - Current state of log storage (last purged log ID, last log ID)
 //! - [`Snapshot`] - Container for snapshot data and metadata
 //! - [`SnapshotMeta`] - Snapshot metadata (last log ID, membership)
 //!

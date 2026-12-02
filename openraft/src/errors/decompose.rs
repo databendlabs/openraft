@@ -29,7 +29,7 @@ use crate::errors::into_ok::into_ok;
 /// # Example: Handling RaftError
 ///
 /// ```ignore
-/// use openraft::error::{DecomposeResult, RaftError, ClientWriteError};
+/// use openraft::error::{ChangeMembershipError, ClientWriteError, DecomposeResult, RaftError};
 ///
 /// async fn handle_write(raft: &Raft<Config>, request: Request) -> Result<(), AppError> {
 ///     let result = raft.client_write(request).await;
@@ -48,9 +48,17 @@ use crate::errors::into_ok::into_ok;
 ///             // The write may still commit; retry only with application-level deduplication
 ///             Err(AppError::OutcomeUnknown)
 ///         }
-///         Ok(Err(ClientWriteError::ChangeMembershipError(_))) => {
-///             // Recoverable: membership change in progress, retry later
+///         Ok(Err(ClientWriteError::ChangeMembershipError(
+///             ChangeMembershipError::InProgress(_),
+///         ))) => {
+///             // Recoverable: another membership change is in progress, retry later
 ///             Err(AppError::RetryLater)
+///         }
+///         Ok(Err(ClientWriteError::ChangeMembershipError(e))) => {
+///             // Keep the concrete error for the caller: some variants, such as `EmptyMembership`
+///             // or `UnsupportedMembershipTransition`, reject the request itself, and repeating
+///             // it unchanged fails again
+///             Err(AppError::MembershipRejected(e))
 ///         }
 ///         Ok(Err(ClientWriteError::PreconditionFailed(_))) => {
 ///             // Recoverable: a precondition did not hold; re-read the state and retry

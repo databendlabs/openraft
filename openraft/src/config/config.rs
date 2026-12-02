@@ -509,13 +509,28 @@ pub struct Config {
     ))]
     pub enable_heartbeat: bool,
 
-    /// Whether a follower will enter candidate state if it does not receive any messages from the
-    /// leader for a while.
+    /// Whether a follower starts an election if it receives no message from the leader for a
+    /// while.
     ///
-    /// When enabled (`true`), followers automatically trigger elections by entering the `Candidate`
-    /// state when they don't receive `AppendEntries` messages (heartbeats) from the leader for
-    /// longer than `election_timeout_max`. This is essential for automatic failover when a leader
-    /// becomes unavailable.
+    /// When enabled (`true`), followers elect a new leader on their own, which automatic failover
+    /// needs when a leader becomes unavailable. A follower starts an election once it has received
+    /// nothing from the leader for the leader lease plus its election timeout. Each
+    /// `AppendEntries` or `InstallSnapshot` request from the leader renews the lease for
+    /// [`election_timeout_max`](Self::election_timeout_max). The election timeout is a random
+    /// value from [`election_timeout_min`](Self::election_timeout_min) up to
+    /// `election_timeout_max`, sampled again for each election and each Pre-Vote round. So the
+    /// follower waits from `election_timeout_min + election_timeout_max` up to
+    /// `2 × election_timeout_max` after the leader's last message. When a peer answered this
+    /// node's previous vote or Pre-Vote request with a greater last log id, the next wait grows by
+    /// `2 × election_timeout_max`.
+    ///
+    /// When the wait has passed, the follower enters the `Candidate` state and requests votes.
+    /// With [`enable_pre_vote`](Self::enable_pre_vote) on, it first runs a Pre-Vote round, which
+    /// changes neither its term nor its vote, and becomes a candidate only after a quorum would
+    /// grant its vote. A Pre-Vote round that gets no quorum, and an election that the node does
+    /// not win, are retried after another election timeout. Only a node that may campaign in its
+    /// membership starts an election, as the default membership lets every voter. See the FAQ
+    /// [How do leader elections get triggered?][election-faq].
     ///
     /// When disabled (`false`), followers will never initiate elections, even if the leader fails.
     /// This setting is primarily for testing or building custom consensus systems.
@@ -524,6 +539,8 @@ pub struct Config {
     /// [`enable_tick`](Self::enable_tick) says. It covers a follower's or a learner's election
     /// after its leader lease expires, a candidate's retry, and the election of a leader whose
     /// leadership transfer timed out.
+    ///
+    /// [election-faq]: crate::docs::faq#how-do-leader-elections-get-triggered
     // clap 4 requires `num_args = 0..=1`, or it complains about missing arg error
     // https://github.com/clap-rs/clap/discussions/4374
     #[cfg_attr(feature = "clap", clap(long,
