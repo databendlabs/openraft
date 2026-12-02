@@ -240,8 +240,14 @@ where C: RaftTypeConfig
     ///
     /// - The absence of an entry is tolerated **only at the beginning or end of the range, and only
     ///   for entries the log genuinely does not contain**:
-    ///   - at the beginning: entries already removed by [`RaftLogStorage::purge`];
+    ///   - at the beginning: entries purged by [`RaftLogStorage::purge`];
     ///   - at the end: entries not yet stored by [`RaftLogStorage::append`].
+    ///
+    ///   When this reader handle was created decides which purges it reflects. A handle that
+    ///   [`RaftLogStorage::get_log_reader`] returned after `purge()` returned must omit every entry
+    ///   at or before the purge boundary, even one the store has not deleted yet. A handle created
+    ///   before `purge()` returned may still return those entries, or may omit them. See
+    ///   [`RaftLogStorage::purge`].
     ///
     ///   This tolerance does **not** permit omitting an entry that has already been appended but is
     ///   not yet visible to this reader handle (for example, a read-after-write or
@@ -268,6 +274,7 @@ where C: RaftTypeConfig
     /// 1,100 entries costs 2 calls.
     ///
     /// [`RaftLogStorage::append`]: crate::storage::RaftLogStorage::append
+    /// [`RaftLogStorage::get_log_reader`]: crate::storage::RaftLogStorage::get_log_reader
     /// [`RaftLogStorage::purge`]: crate::storage::RaftLogStorage::purge
     /// [`RaftStateMachine::apply()`]: crate::storage::RaftStateMachine::apply
     async fn try_get_log_entries<RB: RangeBounds<u64> + Clone + Debug + OptionalSend>(
@@ -300,10 +307,10 @@ where C: RaftTypeConfig
     ///   of the implementation may end the result before `end`, but only after that first entry.
     ///
     /// - An entry may be absent only where [`Self::try_get_log_entries`] allows it: at the
-    ///   beginning, entries already removed by [`RaftLogStorage::purge`]; at the end, entries not
-    ///   yet stored by [`RaftLogStorage::append`]. An entry counts as contained once `append()`
-    ///   returns, even before its flush completes: a reader handle that does not see it yet must
-    ///   not omit it.
+    ///   beginning, entries purged by [`RaftLogStorage::purge`], which a reader handle created
+    ///   after `purge()` returned must omit; at the end, entries not yet stored by
+    ///   [`RaftLogStorage::append`]. An entry counts as contained once `append()` returns, even
+    ///   before its flush completes: a reader handle that does not see it yet must not omit it.
     ///
     /// The result is therefore empty only when the log contains no entry in `[start, end)`:
     ///

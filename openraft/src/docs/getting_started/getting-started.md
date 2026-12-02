@@ -331,7 +331,9 @@ exercise failures during data and metadata publication. See the
 Implement [`ApplicationStoreBuilder`](crate::testing::log::ApplicationStoreBuilder)
 and run [`ApplicationSuite::test_all()`](crate::testing::log::ApplicationSuite::test_all)
 to compare complete application state, apply progress, membership, and every command
-response when the same entries arrive together, individually, and in uneven groups.
+response when the same entries arrive together, individually, and in uneven groups,
+and the state, progress, and membership when no client waits for the entries, as on a
+follower.
 The adapter supplies independent expected results. Transport and crash tests stay with
 the application because they require its real receiver and process lifecycle.
 

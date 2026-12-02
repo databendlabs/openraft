@@ -38,15 +38,19 @@ where
     SM: RaftStateMachine<C>,
     B: ApplicationStoreBuilder<C, LS, SM, G>,
 {
-    /// Apply the same workload together, individually, and in uneven groups.
+    /// Apply the same workload together, individually, and in uneven groups, each with a
+    /// responder for every entry, then once more in uneven groups with no responder, as a
+    /// follower applies it.
+    #[since(version = "0.10.3", change = "also apply the workload with no responder")]
     #[since(version = "0.10.1")]
     pub async fn test_all(builder: &B) -> Result<(), io::Error> {
-        Self::apply_grouping(builder, Grouping::Together).await?;
-        Self::apply_grouping(builder, Grouping::Individually).await?;
-        Self::apply_grouping(builder, Grouping::Uneven).await
+        Self::apply_grouping(builder, Grouping::Together, Responders::Attached).await?;
+        Self::apply_grouping(builder, Grouping::Individually, Responders::Attached).await?;
+        Self::apply_grouping(builder, Grouping::Uneven, Responders::Attached).await?;
+        Self::apply_grouping(builder, Grouping::Uneven, Responders::Absent).await
     }
 
-    async fn apply_grouping(builder: &B, grouping: Grouping) -> Result<(), io::Error> {
+    async fn apply_grouping(builder: &B, grouping: Grouping, responders: Responders) -> Result<(), io::Error> {
         let (_guard, _logs, mut state_machine) = builder.build().await.map_err(storage_error)?;
         let entries = builder.entries();
         assert!(!entries.is_empty(), "application workload must contain entries");
@@ -55,22 +59,33 @@ where
         let batches = grouping.split::<C>(entries);
         let mut responses = Vec::new();
         for batch in batches {
-            let batch_responses = apply::<C, SM>(&mut state_machine, batch).await?;
+            let batch_responses = apply::<C, SM>(&mut state_machine, batch, responders).await?;
             responses.extend(batch_responses);
         }
 
-        let expected_responses = builder.expected_responses();
-        assert_eq!(expected_responses, responses);
+        let run = format!("{grouping:?} grouping, responders {responders:?}");
+        if responders == Responders::Attached {
+            let expected_responses = builder.expected_responses();
+            assert_eq!(expected_responses, responses, "responses: {run}");
+        }
         let expected_state = builder.expected_state();
         let state = builder.read_state(&mut state_machine).await?;
-        assert_eq!(expected_state, state);
+        assert_eq!(expected_state, state, "state: {run}");
         let applied = state_machine.applied_state().await?;
-        assert_eq!(expected_applied, applied);
+        assert_eq!(expected_applied, applied, "applied state: {run}");
         Ok(())
     }
 }
 
-#[derive(Clone, Copy)]
+/// Whether each applied entry carries a responder, as when a client waits for it on the leader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Responders {
+    Attached,
+    /// No client waits, as on a follower.
+    Absent,
+}
+
+#[derive(Clone, Copy, Debug)]
 enum Grouping {
     Together,
     Individually,
@@ -119,7 +134,11 @@ where C: RaftTypeConfig {
     io::Error::other(error.to_string())
 }
 
-async fn apply<C, SM>(state_machine: &mut SM, entries: Vec<C::Entry>) -> Result<Vec<C::R>, io::Error>
+async fn apply<C, SM>(
+    state_machine: &mut SM,
+    entries: Vec<C::Entry>,
+    responders: Responders,
+) -> Result<Vec<C::R>, io::Error>
 where
     C: RaftTypeConfig,
     SM: RaftStateMachine<C>,
@@ -127,15 +146,17 @@ where
     let mut receivers = Vec::new();
     let mut items = Vec::new();
     for entry in entries {
-        let (responder, receiver) = ProgressResponder::<C, ClientWriteResult<C>>::complete_only();
-        let responder = CoreResponder::Progress(responder);
-        let builder = EntryResponderBuilder {
-            entry,
-            responder: Some(responder),
+        let responder = match responders {
+            Responders::Attached => {
+                let (responder, receiver) = ProgressResponder::<C, ClientWriteResult<C>>::complete_only();
+                receivers.push(receiver);
+                Some(CoreResponder::Progress(responder))
+            }
+            Responders::Absent => None,
         };
+        let builder = EntryResponderBuilder { entry, responder };
         let item = builder.into_parts();
         items.push(Ok(item));
-        receivers.push(receiver);
     }
 
     state_machine.apply(stream::iter(items)).await?;
