@@ -46,14 +46,8 @@ fn eng() -> Engine<UTConfig> {
 
 type SeededRuntime = DeterministicRng<TokioRuntime>;
 
-crate::declare_raft_types!(
-    SeededConfig:
-        D = u64,
-        R = (),
-        Node = (),
-        AsyncRuntime = SeededRuntime,
-        ErrorSource = anyerror::AnyError,
-);
+/// [`UTConfig`] on Tokio with a seeded random number generator.
+type SeededConfig = UTConfig<(), SeededRuntime>;
 
 fn run_seeded<F, T>(seed: u64, test: F) -> T
 where

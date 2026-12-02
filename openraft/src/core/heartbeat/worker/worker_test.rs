@@ -21,7 +21,6 @@ use tracing::subscriber::NoSubscriber;
 use super::HeartbeatWorker;
 use crate::Config;
 use crate::OptionalSend;
-use crate::RaftTypeConfig;
 use crate::async_runtime::MpscReceiver;
 use crate::async_runtime::MpscSender;
 use crate::async_runtime::OneshotSender;
@@ -1005,32 +1004,9 @@ fn test_a_stopped_worker_lets_its_heartbeat_end() {
     });
 }
 
-/// A type config on [`HookRuntime`]: Tokio, with a watch receiver that can run a hook right after
+/// [`UTConfig`] on [`HookRuntime`]: Tokio, with a watch receiver that can run a hook right after
 /// `changed()`, to place a send between the worker's change notification and its read.
-#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Ord, PartialOrd)]
-struct HookConfig;
-
-impl RaftTypeConfig for HookConfig {
-    type D = u64;
-    type R = ();
-    type NodeId = u64;
-    type Node = ();
-    type Term = u64;
-    type LeaderId = UTLeaderId;
-    type Vote = Vote<Self::LeaderId>;
-    type Membership = crate::impls::Membership<Self::NodeId, Self::Node>;
-    type MembershipEdit = crate::impls::ChangeMembers<Self::NodeId, Self::Node>;
-    type Payload = crate::impls::EntryPayload<Self::D, Self::Membership>;
-    type Entry = crate::impls::Entry<<Self::LeaderId as crate::vote::RaftLeaderId>::Committed, Self::Payload>;
-    type AsyncRuntime = HookRuntime;
-    type Responder<T>
-        = crate::impls::OneshotResponder<Self, T>
-    where T: OptionalSend + 'static;
-    type Batch<T>
-        = crate::impls::InlineBatch<T>
-    where T: OptionalSend + 'static;
-    type ErrorSource = AnyError;
-}
+type HookConfig = UTConfig<(), HookRuntime>;
 
 /// A network that records each heartbeat request and answers it with one success.
 struct RecordingNetwork {
