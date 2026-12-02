@@ -14,6 +14,11 @@ use crate::protobuf::VoteResponse;
 use crate::protobuf::raft_service_server::RaftService;
 use crate::typ::*;
 
+/// The largest encoded message, in bytes, that [`start_raft_app`] lets the Raft service decode.
+///
+/// [`start_raft_app`]: crate::app::start_raft_app
+pub const MAX_MESSAGE_SIZE: usize = 1024;
+
 /// Internal gRPC service implementation for Raft protocol communications.
 /// This service handles the core Raft consensus protocol operations between cluster nodes.
 ///
