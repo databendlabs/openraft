@@ -29,6 +29,7 @@ use tonic::transport::Channel;
 
 use crate::NodeId;
 use crate::TypeConfig;
+use crate::grpc::raft_service::MAX_MESSAGE_SIZE;
 use crate::protobuf as pb;
 use crate::protobuf::VoteRequest as PbVoteRequest;
 use crate::protobuf::VoteResponse as PbVoteResponse;
@@ -37,6 +38,16 @@ use crate::typ::*;
 
 #[cfg(test)]
 mod full_snapshot_test;
+
+/// Bytes that encoding a data chunk as a `pb::SnapshotRequest` adds to the chunk: one tag byte and
+/// a length varint of at most 10 bytes.
+const CHUNK_ENCODING_OVERHEAD: usize = 11;
+
+/// The largest snapshot data chunk that fits in one message of the Raft service.
+///
+/// The snapshot meta is sent in one message too, and it holds the membership, so the membership
+/// of a cluster must also fit in [`MAX_MESSAGE_SIZE`].
+const MAX_SNAPSHOT_CHUNK_SIZE: usize = MAX_MESSAGE_SIZE - CHUNK_ENCODING_OVERHEAD;
 
 /// Network implementation for gRPC-based Raft communication.
 /// Provides the networking layer for Raft nodes to communicate with each other.
@@ -107,19 +118,30 @@ impl NetworkConnection {
         Ok(Ok(resp.last_log_id.map(Into::into)))
     }
 
-    /// Splits snapshot data into data chunk requests.
+    /// Returns the size of the data chunks to send a snapshot in.
     ///
-    /// Each chunk must fit in one gRPC message, and `start_raft_app` limits a message of the Raft
-    /// service to 1 KiB.
-    fn snapshot_chunks(snapshot_data: &[u8]) -> impl Iterator<Item = pb::SnapshotRequest> + '_ {
-        let chunk_size = 512;
+    /// It is `hint`, the chunk size that the RPC option suggests, but at most
+    /// [`MAX_SNAPSHOT_CHUNK_SIZE`], so that every chunk fits in one message of the Raft service.
+    /// It is at least 1, because `<[u8]>::chunks()` panics on 0.
+    fn snapshot_chunk_size(hint: Option<usize>) -> usize {
+        hint.unwrap_or(MAX_SNAPSHOT_CHUNK_SIZE).clamp(1, MAX_SNAPSHOT_CHUNK_SIZE)
+    }
+
+    /// Splits snapshot data into data chunk requests of at most `chunk_size` bytes.
+    fn snapshot_chunks(snapshot_data: &[u8], chunk_size: usize) -> impl Iterator<Item = pb::SnapshotRequest> + '_ {
         snapshot_data.chunks(chunk_size).map(|chunk| pb::SnapshotRequest {
             payload: Some(pb::snapshot_request::Payload::Chunk(chunk.to_vec())),
         })
     }
 
-    /// Sends a snapshot in one snapshot call and returns the target's response.
-    async fn send_snapshot(&self, vote: Vote, snapshot: Snapshot) -> Result<SnapshotResponse, StreamingError> {
+    /// Sends a snapshot in one snapshot call, in data chunks of `chunk_size` bytes, and returns the
+    /// target's response.
+    async fn send_snapshot(
+        &self,
+        vote: Vote,
+        snapshot: Snapshot,
+        chunk_size: usize,
+    ) -> Result<SnapshotResponse, StreamingError> {
         let mut client = self.make_client().await?;
 
         // 1. Meta chunk
@@ -135,7 +157,8 @@ impl NetworkConnection {
         };
 
         // 2. Data chunks
-        let requests: Vec<_> = std::iter::once(meta_request).chain(Self::snapshot_chunks(&snapshot.snapshot)).collect();
+        let chunks = Self::snapshot_chunks(&snapshot.snapshot, chunk_size);
+        let requests: Vec<_> = std::iter::once(meta_request).chain(chunks).collect();
 
         // 3. Send the requests and receive the response.
         // The call returns only after the server answers, and the server answers only after the
@@ -233,7 +256,8 @@ impl NetSnapshot<TypeConfig> for NetworkConnection {
     ) -> Result<SnapshotResponse, StreamingError> {
         // The timeout covers connecting, sending the snapshot, and the target installing it.
         let timeout = option.soft_ttl();
-        let send = TypeConfig::timeout(timeout, self.send_snapshot(vote, snapshot));
+        let chunk_size = Self::snapshot_chunk_size(option.snapshot_chunk_size());
+        let send = TypeConfig::timeout(timeout, self.send_snapshot(vote, snapshot, chunk_size));
 
         // `send` owns the connection and the request stream: dropping it on cancel or timeout
         // closes the connection and stops sending.
@@ -274,10 +298,29 @@ mod tests {
     use openraft::raft::ConflictHint;
     use prost::Message;
 
+    use super::MAX_SNAPSHOT_CHUNK_SIZE;
     use super::NetworkConnection;
+    use crate::grpc::raft_service::MAX_MESSAGE_SIZE;
     use crate::protobuf as pb;
     use crate::typ::AppendResult;
     use crate::typ::LogId;
+
+    /// A snapshot chunk follows the RPC hint but stays small enough for one Raft-service message.
+    #[test]
+    fn snapshot_chunk_size_fits_a_message() {
+        assert_eq!(MAX_SNAPSHOT_CHUNK_SIZE, NetworkConnection::snapshot_chunk_size(None));
+        assert_eq!(100, NetworkConnection::snapshot_chunk_size(Some(100)));
+        assert_eq!(
+            MAX_SNAPSHOT_CHUNK_SIZE,
+            NetworkConnection::snapshot_chunk_size(Some(3 << 20))
+        );
+        assert_eq!(1, NetworkConnection::snapshot_chunk_size(Some(0)));
+
+        let request = pb::SnapshotRequest {
+            payload: Some(pb::snapshot_request::Payload::Chunk(vec![0; MAX_SNAPSHOT_CHUNK_SIZE])),
+        };
+        assert!(request.encoded_len() <= MAX_MESSAGE_SIZE);
+    }
 
     /// A stream conflict keeps its hint across the wire.
     #[test]
