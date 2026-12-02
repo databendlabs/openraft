@@ -149,7 +149,9 @@ where C: RaftTypeConfig
 
     /// Streams the entries straight from a RocksDB iterator.
     ///
-    /// The default implementation collects the whole range into a `Vec` first, then streams it.
+    /// The default implementation reads the range in chunks with `try_get_log_entries()`, which
+    /// opens and seeks an iterator for each chunk. One iterator seeks once and reads the whole
+    /// range from one point-in-time view.
     async fn entries_stream<RB>(
         &mut self,
         range: RB,

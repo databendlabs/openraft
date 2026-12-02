@@ -1,5 +1,5 @@
 //! Compares `RocksLogStore::entries_stream()` with the default `RaftLogReader::entries_stream()`,
-//! which collects the range with `try_get_log_entries()` before it streams the `Vec`.
+//! which reads the range with `try_get_log_entries()` in chunks of up to 1,024 entries.
 //!
 //! The log holds `LOGS` normal entries with a `PAYLOAD`-byte string each. They stay in the RocksDB
 //! memtable, where the state machine reads recently committed entries from. Each read takes `len`

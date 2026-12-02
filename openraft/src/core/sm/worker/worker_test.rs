@@ -179,6 +179,22 @@ impl RaftLogReader<UTConfig> for BlankLogReader {
         Ok(entries.collect())
     }
 
+    /// Reads the whole range with one `try_get_log_entries()` call, so that each read of the worker
+    /// is one `read` event, however long its range.
+    async fn entries_stream<RB>(
+        &mut self,
+        range: RB,
+    ) -> impl Stream<Item = Result<EntryOf<UTConfig>, io::Error>> + OptionalSend
+    where
+        RB: RangeBounds<u64> + Clone + std::fmt::Debug + OptionalSend,
+    {
+        let (entries, err) = match self.try_get_log_entries(range).await {
+            Ok(entries) => (entries, None),
+            Err(err) => (Vec::new(), Some(err)),
+        };
+        futures_util::stream::iter(entries.into_iter().map(Ok).chain(err.map(Err)))
+    }
+
     async fn read_vote(&mut self) -> Result<Option<<UTConfig as RaftTypeConfig>::Vote>, io::Error> {
         Ok(None)
     }
