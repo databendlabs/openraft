@@ -171,11 +171,26 @@ where
         let mut log = self.inner.write().await;
         log.commit(MsgPack(committed))?;
 
-        // No flush is requested here. openraft treats the committed log id as
-        // an optimization, not as required durable state: losing it in a crash
-        // only makes the state machine re-apply a few entries at startup. The
-        // record waits in the write buffer and reaches disk with the next
-        // `append`.
+        // No flush is requested here, so this is the best-effort marker that
+        // the "Durability" section of `RaftLogStorage::save_committed`
+        // describes. openraft submits entries to the state machine only after
+        // this method returns, so waiting for an fsync here would delay every
+        // apply. The record waits in the write buffer and reaches disk with
+        // the next flush, such as that of the next `append`, `save_vote` or
+        // `purge`, or the write and sync that `raft_log` runs when the last
+        // clone of this store is dropped. `raft_log` writes records in order
+        // and, after a crash, recovers only an unbroken prefix of them, so the
+        // marker never survives without the entries it covers.
+        //
+        // A crash before that flush keeps the older marker on disk, and
+        // startup then re-applies fewer entries, not more: `StorageHelper`
+        // re-applies logs only through the marker that `read_committed`
+        // returns. For example, a transient state machine has a snapshot
+        // through 10, this store has the marker at 10 on disk and logs through
+        // 11, `save_committed(11)` returns, entry 11 is applied, and the
+        // process crashes before the next flush. Startup recovers the state
+        // machine only through 10, and entry 11 is applied again only after
+        // this node learns the cluster commit.
         Ok(())
     }
 
