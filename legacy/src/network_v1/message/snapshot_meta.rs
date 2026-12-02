@@ -67,8 +67,14 @@ where C: RaftTypeConfig
     ///
     /// The transfer id is not part of it: a signature identifies the snapshot, and the id
     /// identifies a transfer session.
+    ///
+    /// Equal to the signature of [`Self::into_meta()`], but copies only the two log ids instead
+    /// of cloning the membership.
     pub fn signature(&self) -> SnapshotSignatureOf<C> {
-        self.clone().into_meta().signature()
+        SnapshotSignatureOf::<C> {
+            last_log_id: self.last_log_id.clone(),
+            last_membership_log_id: self.last_membership.log_id().clone().map(Box::new),
+        }
     }
 }
 
@@ -88,6 +94,57 @@ where C: RaftTypeConfig
 
 #[cfg(test)]
 mod tests {
+
+    /// The legacy signature equals the core signature of the same metadata, whether each log id
+    /// is present or absent, and whatever the transfer id.
+    #[test]
+    fn test_signature_matches_core_signature() {
+        use std::collections::BTreeSet;
+
+        use openraft::Membership;
+        use openraft::StoredMembership;
+        use openraft::testing::log_id;
+
+        use super::SnapshotMeta;
+        use crate::testing::TestConfig;
+
+        let membership = || Membership::new_with_defaults(vec![BTreeSet::from([1, 2])], []);
+
+        let cases = [
+            (
+                Some(log_id::<TestConfig>(1, 2, 3)),
+                StoredMembership::new(Some(log_id::<TestConfig>(4, 5, 6)), membership()),
+            ),
+            (
+                Some(log_id::<TestConfig>(1, 2, 3)),
+                StoredMembership::new(None, membership()),
+            ),
+            (None, StoredMembership::default()),
+        ];
+
+        for (last_log_id, last_membership) in cases {
+            let meta = SnapshotMeta::<TestConfig> {
+                last_log_id,
+                last_membership,
+                snapshot_id: "1-2-3-4".to_string(),
+            };
+
+            let want = meta.clone().into_meta().signature();
+            assert_eq!(want.last_log_id, meta.last_log_id);
+            assert_eq!(
+                want.last_membership_log_id.as_deref(),
+                meta.last_membership.log_id().as_ref()
+            );
+
+            assert_eq!(want, meta.signature());
+
+            let other_transfer = SnapshotMeta {
+                snapshot_id: "5-6-7-8".to_string(),
+                ..meta
+            };
+            assert_eq!(want, other_transfer.signature());
+        }
+    }
 
     #[cfg(feature = "serde")]
     #[test]

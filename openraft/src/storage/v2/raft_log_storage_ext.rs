@@ -23,8 +23,6 @@ where C: RaftTypeConfig
         I: IntoIterator<Item = C::Entry> + OptionalSend,
         I::IntoIter: OptionalSend,
     {
-        let entries = entries.into_iter().collect::<Vec<_>>();
-
         let (tx, rx) = C::oneshot();
 
         let callback = IOFlushed::<C>::signal(tx);
