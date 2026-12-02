@@ -30,6 +30,7 @@ display-more    = { workspace = true }
 futures-util    = { workspace = true }
 itertools       = { workspace = true }
 maplit          = { workspace = true }
+pin-project-lite = { version = "0.2" }
 rand            = { workspace = true }
 smallvec        = { workspace = true }
 serde           = { workspace = true, optional = true }
@@ -55,6 +56,11 @@ tokio             = { workspace = true, features = ["test-util"] }
 
 [[bench]]
 name = "benchmark"
+harness = false
+required-features = ["bench"]
+
+[[bench]]
+name = "entries_stream"
 harness = false
 required-features = ["bench"]
 

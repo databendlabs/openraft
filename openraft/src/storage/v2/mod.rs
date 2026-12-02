@@ -5,6 +5,7 @@
 
 mod apply_responder;
 mod apply_responder_inner;
+mod chunked_entries;
 pub(crate) mod entry_responder;
 mod raft_log_reader;
 mod raft_log_storage;

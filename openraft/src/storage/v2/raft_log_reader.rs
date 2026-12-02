@@ -13,6 +13,8 @@ use crate::RaftTypeConfig;
 use crate::base::BoxStream;
 use crate::engine::LogIdList;
 use crate::errors::LeaderChanged;
+use crate::storage::v2::chunked_entries::ChunkedEntries;
+use crate::storage::v2::chunked_entries::read_chunk;
 use crate::type_config::alias::CommittedLeaderIdOf;
 use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::LeaderIdOf;
@@ -213,26 +215,31 @@ where C: RaftTypeConfig
     ///
     /// # Default Implementation
     ///
-    /// The default implementation calls [`Self::try_get_log_entries`] to get all entries and
-    /// converts them to a stream.
+    /// The default implementation reads the range with [`Self::try_get_log_entries`] in chunks,
+    /// as the stream is polled: it reads a chunk only after the consumer has taken every entry of
+    /// the one before. The first chunk has 64 entries and each later one doubles, up to 1,024, so
+    /// a short range takes one call and a long one spreads the cost of a call over many entries.
+    ///
+    /// The stream ends where the log or the range does: after a chunk that ends before its last
+    /// index, or after an empty chunk that follows an entry. Before the first entry, an empty
+    /// chunk can mean purged entries at the start of the range or a range past the last entry, so
+    /// the default reads the rest of the range in one call. The stream ends after the first I/O
+    /// error, and with an error if a chunk does not start where the one before ended.
+    ///
+    /// Each chunk is one read, as [`Self::try_get_log_entries`] requires, but the chunks are read
+    /// at different times. The stream is consistent only for entries that do not change while it
+    /// is read, such as committed entries: if the log is truncated and appended between two
+    /// chunks, the stream can return entries of both log histories.
     ///
     /// [`RaftStateMachine::apply()`]: crate::storage::RaftStateMachine::apply
+    #[since(
+        version = "0.10.3",
+        change = "the default implementation reads the range in chunks as the stream is polled"
+    )]
     #[since(version = "0.10.0")]
     async fn entries_stream<RB>(&mut self, range: RB) -> impl Stream<Item = EntriesStreamResult<C>> + OptionalSend
     where RB: RangeBounds<u64> + Clone + Debug + OptionalSend {
-        use futures_util::stream;
-
-        let fu = async move {
-            let entries = self.try_get_log_entries(range).await?;
-
-            let stream = stream::iter(entries.into_iter().map(Ok));
-            Ok::<BoxStream<_>, io::Error>(Box::pin(stream))
-        };
-
-        match fu.await {
-            Ok(strm) => strm,
-            Err(io_err) => Box::pin(stream::iter([Err(io_err)])),
-        }
+        ChunkedEntries::<C, _, _, _>::new(self, range, read_chunk::<C, Self>)
     }
 
     /// Get a series of log entries from storage.
