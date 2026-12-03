@@ -1,0 +1,82 @@
+diff --git openraft/src/raft/mod.rs openraft/src/raft/mod.rs
+index 0cd20b30..f54b7b5c 100644
+--- openraft/src/raft/mod.rs
++++ openraft/src/raft/mod.rs
+@@ -29,21 +29,20 @@ pub(in crate::raft) mod core_state;
+ mod leader;
+ 
+ use std::fmt::Debug;
+ use std::future::Future;
+ use std::sync::Arc;
+ use std::sync::Mutex;
+ use std::time::Duration;
+ 
+ use core_state::CoreState;
+ use derive_more::Display;
+-use futures_util::FutureExt;
+ use linearizable_read::Linearizer;
+ use linearizable_read::LinearizerOption;
+ use linearizable_read::ReadLogId;
+ pub use message::AppendEntriesRequest;
+ #[allow(deprecated)]
+ pub use message::AppendEntriesResponse;
+ pub use message::AppendError;
+ pub use message::AppendResult;
+ pub use message::ChangeMembershipOutcome;
+ pub use message::ChangeMembershipRequest;
+@@ -438,50 +437,38 @@ where
+     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+         f.debug_struct("Raft").field("id", &self.inner.id).finish()
+     }
+ }
+ 
+ /// Forwarder task that bridges IO completion Watch channel to notification channel.
+ ///
+ /// This task reads IO completion results from a Watch channel and forwards them
+ /// to the RaftCore notification channel, translating IOId and storage errors to notifications.
+ ///
+-/// To reduce wakeup overhead, notifications are batched: at most one notification
+-/// is forwarded per `BATCH_INTERVAL`. When a change arrives, the forwarder waits
+-/// until the interval expires before reading and forwarding the latest value.
++/// The forwarder sends one notification per change it observes, without waiting: completions
++/// that arrive while it forwards the previous one are read as one, the latest.
+ async fn io_completion_forwarder<C>(
+     mut rx_io: WatchReceiverOf<C, Result<IOId<C>, StorageError<C>>>,
+     weak_tx_notify: MpscWeakSenderOf<C, Notification<C>>,
+ ) where
+     C: RaftTypeConfig,
+ {
+-    const BATCH_INTERVAL: Duration = Duration::from_micros(1);
+-
+     loop {
+-        let deadline = C::now() + BATCH_INTERVAL;
+-
+-        // Wait for IO completion notification
++        // Wait for IO completion notification. The watch keeps only the latest value, so the
++        // completions that arrive while the previous one is forwarded are read as one.
+         if rx_io.changed().await.is_err() {
+             // Watch sender dropped, exit forwarder
+             tracing::debug!("IO completion watch channel closed, forwarder exiting");
+             break;
+         }
+ 
+-        let now = C::now();
+-        if now < deadline {
+-            C::sleep_until(deadline).await;
+-
+-            // Drain all the changed events.
+-            let _ = rx_io.changed().now_or_never();
+-        }
+-
+-        // Read the latest value after batching interval
++        // Read the latest value
+         let result = {
+             let borrowed = rx_io.borrow_watched();
+             borrowed.clone()
+         };
+ 
+         // Try to upgrade weak sender
+         let Some(tx) = weak_tx_notify.upgrade() else {
+             tracing::debug!("Notification channel closed, forwarder exiting");
+             break;
+         };

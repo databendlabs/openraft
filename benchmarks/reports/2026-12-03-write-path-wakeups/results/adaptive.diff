@@ -1,0 +1,71 @@
+diff --git openraft/src/core/raft_core.rs openraft/src/core/raft_core.rs
+index adac7189..2b6beefa 100644
+--- openraft/src/core/raft_core.rs
++++ openraft/src/core/raft_core.rs
+@@ -2790,21 +2790,31 @@ where
+         //
+         // The `submit` state must be updated before calling `append()`,
+         // because `append()` may call the callback before returning.
+         self.engine.state.log_progress_mut().submit(io_id.clone());
+ 
+         self.runtime_stats.record_log_stage_now(Stage::Submitted, last_log_index + 1);
+ 
+         // Submit IO request, do not wait for the response.
+         self.log_store.append(entries, callback).await.sto_write_logs()?;
+ 
+-        if self.config.broadcast_submitted_on_append() {
++        // Unset: broadcast now unless another client message or append is already waiting, which
++        // `trigger_routine_actions()` covers once the burst is drained.
++        let broadcast = match self.config.broadcast_submitted_on_append {
++            Some(on) => on,
++            None => {
++                let appends_queued =
++                    self.engine.output.commands.iter().any(|cmd| matches!(cmd, Command::AppendEntries { .. }));
++                !appends_queued && !self.rx_api.has_pending()
++            }
++        };
++        if broadcast {
+             self.io_broadcast.submitted.send_if_greater(io_id);
+         }
+ 
+         Ok(())
+     }
+ 
+     /// Run [`Command::SaveVote`].
+     async fn run_save_vote(&mut self, vote: VoteOf<C>) -> Result<(), StorageError<C>> {
+         let io_id = IOId::new(&vote);
+ 
+diff --git rt/src/mpsc/batching_receiver.rs rt/src/mpsc/batching_receiver.rs
+index 7b2cf436..758d30e0 100644
+--- rt/src/mpsc/batching_receiver.rs
++++ rt/src/mpsc/batching_receiver.rs
+@@ -78,20 +78,29 @@ where
+     /// [`try_recv()`](Self::try_recv) can still wait for more messages.
+     #[since(version = "0.10.3")]
+     pub async fn wait_non_empty(&mut self) -> bool {
+         if self.held.is_none() {
+             self.held = self.inner.recv().await;
+         }
+ 
+         self.held.is_some()
+     }
+ 
++    /// Returns whether a message is held or queued, without waiting. A queued message is moved into
++    /// the held slot, so the next receive still returns it first.
++    pub fn has_pending(&mut self) -> bool {
++        if self.held.is_none() {
++            self.held = self.inner.try_recv().ok();
++        }
++        self.held.is_some()
++    }
++
+     /// Receives the held message and merges as many of the messages after it as the batch takes.
+     ///
+     /// Returns [`TryRecvError::Empty`] at once if no message is held or queued, and
+     /// [`TryRecvError::Disconnected`] if every sender is dropped and no message remains.
+     /// Otherwise, it can wait until the batch's deadline.
+     #[since(version = "0.10.3")]
+     pub async fn try_recv(&mut self) -> Result<T, TryRecvError> {
+         let mut batch = match self.held.take() {
+             Some(msg) => msg,
+             None => self.inner.try_recv()?,
