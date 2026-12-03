@@ -111,6 +111,7 @@ mod tests {
 
     use openraft::StorageHelper;
     use openraft::entry::RaftEntry;
+    use openraft::impls::Vote;
     use openraft::storage::RaftLogStorage;
     use openraft::storage::RaftLogStorageExt;
     use openraft::storage::RaftStateMachine;
@@ -126,6 +127,7 @@ mod tests {
             let data_dir_path = TempDir::new().unwrap().keep();
             let data_dir = data_dir_path.display().to_string();
             let mut log_store = LogStore::open(data_dir.clone()).unwrap();
+            log_store.save_vote(&Vote::new_committed(1, 1)).await.unwrap();
 
             let first_log_id = openraft::testing::log_id::<TypeConfig>(1, 1, 0);
             let committed_log_id = openraft::testing::log_id::<TypeConfig>(1, 1, 1);
