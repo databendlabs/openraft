@@ -67,6 +67,14 @@ async fn test_weighted_membership_inner() -> anyhow::Result<()> {
         .await?;
     }
 
+    println!("=== node 1 reports through /readiness that it leads and has applied its blank entry");
+    {
+        let readiness = leader.readiness().await?;
+        assert_eq!(Some(1), readiness.leader);
+        assert!(readiness.is_leader);
+        assert!(readiness.applied_leader_noop);
+    }
+
     println!("=== start node 5 in this process, so that the test can read the log it receives as a learner");
     let (learner, mut learner_log) = {
         let config = Arc::new(example_config().validate()?);
