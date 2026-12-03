@@ -10,11 +10,19 @@
   sooner, and writes/s rose 15.8% [+11.7%, +22.2%], with a 12 to 14% lower p50 and p99 per
   batch. Peak memory of the process fell from 184 MB to 166 MB, and was lower in all 10 rounds.
 - Batches of up to 1,024 entries take one read, as before. On the apply-delay grid and the
-  saturated workload, whose batches hold at most 1,024 entries, writes/s and latency changed
-  within run-to-run noise in all but two grid rows.
-- Those two rows, 256 clients with 500 or 1,000 µs of I/O per `apply()` call, lost 1.6%
-  [−3.1%, −0.1%] and 3.3% [−29.4%, −2.2%] of their writes/s. The 1,000 µs row also lost 1.0%
-  [−1.3%, −0.1%] in a run before #2611 merged. These runs do not show why.
+  saturated workload, whose batches hold at most 1,024 entries, writes/s changed within
+  run-to-run noise. The first run showed a loss of 1.6% and 3.3% in the two rows with 500 or
+  1,000 µs of I/O per `apply()` call; a rerun of those rows with 10 rounds shows −0.1%
+  [−0.6%, +0.4%] and −0.4% [−2.4%, +0.8%], and `apply()` calls of as many entries as before.
+- p99 latency rose with #2611 in four of the eight 256-client grid rows: those with 1,000 µs of
+  read or of I/O, 10 µs per entry, or 500 µs of I/O and 10 µs per entry. Each has an interval
+  above 0 in at least one run, and no row has one below 0. The largest is the 1,000 µs I/O row
+  rerun with 10 rounds: 3.75 ms against 2.75 ms, +35.3% [+16.4%, +41.5%]. p50 changed by at most
+  1.3% in the 256-client rows with a delay. These runs do not show why.
+- Log reads still overlap `apply()` across batches: with 500 µs of read and 500 µs of I/O per
+  call, both builds reach about 131,000 writes/s, against about 100,000 with a single 1,000 µs
+  delay, and the time from commit to apply per entry at p50 differs by at most 1.5% between the
+  builds.
 
 ## What was measured
 
@@ -54,6 +62,12 @@ call with the reads of its range.
   started and 23 to 28 during the later runs; `compare.py` therefore marks every row as
   diagnostic only. The large-commit rows have tight intervals; in the other workloads a row can
   vary by 20 to 50% from round to round.
+- Follow-up runs, in "Follow-up runs" below: the grid again with `--diagnostics`, the two rows
+  with an I/O delay per call with 10 rounds, and the saturated workload with `--diagnostics` and
+  5 rounds. The load average was 11.0 when they started, rose to 55.3 during the grid, and was
+  12.2 when they ended. `--diagnostics` adds a second group of runs built with the
+  `runtime-stats` feature, which reports the time from commit to apply of each entry and the
+  entries of each `apply()` call; the first group is built as before.
 
 ## Results
 
@@ -105,12 +119,55 @@ delay 24 to 41% of their writes/s, which is why the merged code reads fixed chun
 Writes/s changed by +0.2% [−19.3%, +9.4%] and p50 by +0.5% [−2.8%, +15.5%]. Both builds made
 `apply()` calls of 1,024 entries at p50 and p90, each with one read, and peaked at 512 MB.
 
+### Follow-up runs
+
+The two rows with an I/O delay per call, rerun with 10 rounds, µs:
+
+| I/O µs | main writes/s | #2611 writes/s | writes/s change | main p99 | #2611 p99 | p99 change |
+| --: | --: | --: | --: | --: | --: | --: |
+| 500 | 194,686 | 194,630 | −0.1% [−0.6%, +0.4%] | 1,606 | 1,892 | +17.3% [−6.2%, +26.6%] |
+| 1,000 | 99,754 | 99,378 | −0.4% [−2.4%, +0.8%] | 2,753 | 3,752 | +35.3% [+16.4%, +41.5%] |
+
+The losses of the first run do not reappear. In the runs with `runtime-stats`, #2611 made
+`apply()` calls of 109 and 125 entries at p50, against 102 and 107 on main, with intervals that
+contain 0, and as many calls: 236 and 237 against 235. So #2611 does not split these batches
+into smaller calls.
+
+p99 of the 256-client grid rows in the three runs that measured them, as paired changes:
+
+| read µs | I/O µs | entry µs | first run | `--diagnostics` run | I/O rows rerun |
+| --: | --: | --: | --: | --: | --: |
+| 0 | 0 | 0 | +40.0% [−18.5%, +140.0%] | +13.8% [−49.5%, +77.8%] | |
+| 500 | 0 | 0 | −4.3% [−31.6%, +26.1%] | −23.9% [−32.7%, +17.6%] | |
+| 0 | 500 | 0 | −0.8% [−25.9%, +29.2%] | +12.0% [−53.9%, +40.0%] | +17.3% [−6.2%, +26.6%] |
+| 500 | 500 | 0 | −8.6% [−19.6%, +241.6%] | +2.5% [−1.2%, +26.6%] | |
+| 1,000 | 0 | 0 | −0.9% [−36.4%, +650.9%] | +11.9% [+0.9%, +85.9%] | |
+| 0 | 1,000 | 0 | +22.9% [+0.9%, +202.9%] | +1.8% [−0.9%, +22.7%] | +35.3% [+16.4%, +41.5%] |
+| 0 | 0 | 10 | +10.8% [−40.7%, +150.7%] | +14.4% [+0.8%, +17.6%] | |
+| 0 | 500 | 10 | +21.0% [−13.8%, +35.6%] | +26.8% [+11.1%, +85.9%] | |
+
+Four rows have an interval above 0 in at least one run, and none has one below 0. In the
+256-client rows with a delay, p50 changed by at most 1.3% in every run. The time from commit to
+apply of an entry does not follow the write p99: at p99 it rose from 2,809 to 3,330 µs in the
+rerun of the 1,000 µs I/O row, but was equal in that row in the `--diagnostics` run, 2,893 and
+2,892 µs, and lower with #2611 in the 1,000 µs read row, 2,881 against 3,623 µs.
+
+Reads still overlap `apply()`. The commit-to-apply time of an entry at p50 differed by at most
+1.5% between the builds in every 256-client row with a delay, and the row with 500 µs of read
+and 500 µs of I/O reached 133,458 and 131,584 writes/s, −1.0% [−3.4%, +0.6%]. Without the
+overlap it would pay both delays in sequence, like the rows with one 1,000 µs delay, which
+reached about 100,000.
+
+The saturated workload, with 5 rounds at a load average of 28 to 12, changed by −0.3%
+[−0.6%, +5.6%] in writes/s, with equal p50 and p99: 2,884 and 3,342 µs in both builds. Commit to
+apply took 837 and 842 µs at p50.
+
 ## What these numbers do not show
 
 - A store with a real cost per read call, such as a RocksDB seek. A batch of more than 1,024
   entries now pays it once per chunk instead of once per batch.
-- Why the two rows with an I/O delay per call lost 1 to 3%. Entries per `apply()` call in those
-  rows would show whether #2611 merges fewer batches into one call there.
+- Why p99 rises in some 256-client rows. `apply-pipeline` traces of those rows would show
+  whether some writes wait for one more `apply()` call with #2611.
 - Latency on a quiet host: the p99 intervals of the 256-client and saturated rows span up to
   several hundred percent.
 
@@ -142,3 +199,18 @@ python3 benchmarks/minimal/scripts/compare.py --base $BASE --target $TARGET --ru
 python3 benchmarks/minimal/scripts/compare.py --base $BASE --target $TARGET --runs 3 \
   --features apply-pipeline -- $SAT --raft-config "$SAT_CFG" --measure-apply-pipeline
 ```
+
+The follow-up runs, with the same variables:
+
+```sh
+python3 benchmarks/minimal/scripts/compare.py --base $BASE --target $TARGET --apply-delays \
+  --runs 5 --diagnostics
+python3 benchmarks/minimal/scripts/compare.py --base $BASE --target $TARGET --apply-delays \
+  --runs 10 --diagnostics \
+  --scenario 'clients=256/read=0/io=500/entry=0' --scenario 'clients=256/read=0/io=1000/entry=0'
+python3 benchmarks/minimal/scripts/compare.py --base $BASE --target $TARGET --runs 5 \
+  --diagnostics -- $SAT --raft-config "$SAT_CFG" --measure-apply
+```
+
+The time from commit to apply is the `5:committed→applied` row of the "Log Stage Latencies"
+table, which each `runtime-stats` run prints to its `stderr` after `Final:`.
