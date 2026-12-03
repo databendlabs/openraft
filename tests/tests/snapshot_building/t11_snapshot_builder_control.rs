@@ -1,5 +1,7 @@
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use anyhow::Context;
 use anyhow::Result;
 use openraft::Config;
 use openraft::SnapshotPolicy;
@@ -232,9 +234,20 @@ async fn sm_refuse_with_logs_since_last_policy() -> Result<()> {
     log_index += written.count;
     router.wait(&0).applied_index(Some(log_index), "applied upto index=4 logs").await?;
 
-    tracing::info!(log_index, "--- applied upto index=4 logs");
-
-    TypeConfig::sleep(Duration::from_millis(300)).await;
+    tracing::info!(
+        log_index,
+        "--- applied upto index=4 logs; wait for the first snapshot attempt"
+    );
+    {
+        let (_, sm) = router.get_storage_handle(&0)?;
+        TypeConfig::timeout(Duration::from_secs(5), async {
+            while sm.try_create_snapshot_builder_count.load(Ordering::Relaxed) == 0 {
+                TypeConfig::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .context("the state machine is asked for a snapshot builder")?;
+    }
 
     let first_count = take_snapshot_builder_count(&router, 0)?;
 

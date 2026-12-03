@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use anyhow::Result;
 use openraft::Config;
 use openraft::ServerState;
@@ -77,8 +75,6 @@ async fn append_sees_higher_vote() -> Result<()> {
 
             tracing::debug!("--- client_write res: {:?}", res);
         });
-
-        TypeConfig::sleep(Duration::from_millis(500)).await;
 
         router.wait(&0).state(ServerState::Follower, "node-0 becomes follower due to a higher vote").await?;
 

@@ -544,8 +544,6 @@ async fn linearizer_waits_for_periodic_heartbeat_when_immediate_heartbeat_disabl
     let leader = router.leader().expect("leader not found");
     assert_eq!(0, leader);
 
-    TypeConfig::sleep(Duration::from_millis(300)).await;
-
     let leader_handle = router.get_raft_handle(&leader).unwrap();
     let metrics = leader_handle.metrics().borrow_watched().clone();
     let expected_leader_id = metrics.vote.leader_id().to_committed();

@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use anyhow::Result;
 use openraft::Config;
 use openraft::Vote;
@@ -66,8 +64,14 @@ async fn write_then_superseded_by_snapshot_install() -> Result<()> {
         });
     }
 
-    // Wait for the log to be appended on node 0 and its responder installed at index log_index+1.
-    TypeConfig::sleep(Duration::from_millis(500)).await;
+    tracing::info!(
+        log_index,
+        "--- wait for node 0 to append the write and install its responder"
+    );
+    router.wait(&0).log_index(Some(log_index + 1), "the write is appended").await?;
+
+    tracing::info!(log_index, "--- wait for node 0's lease to expire on nodes 1 and 2");
+    router.wait_lease_expired([1, 2]).await?;
 
     tracing::info!(
         log_index,

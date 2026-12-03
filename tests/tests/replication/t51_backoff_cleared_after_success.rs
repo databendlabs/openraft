@@ -3,6 +3,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use anyhow::Context;
 use anyhow::Result;
 use openraft::Config;
 use openraft::errors::RPCError;
@@ -76,15 +77,14 @@ async fn backoff_cleared_after_success_in_stream() -> Result<()> {
     tracing::info!("--- write one entry to trigger both injected errors");
     router.client_request_many(0, "trigger", 1).await?;
 
-    // Give the replication task time to consume both errors and enter the long
-    // pipeline session with backoff enabled.
-    TypeConfig::sleep(Duration::from_millis(300)).await;
-
-    assert_eq!(
-        failures_remaining.load(Ordering::SeqCst),
-        0,
-        "precondition: both injected errors must have been consumed"
-    );
+    tracing::info!("--- wait for the replication task to consume both injected errors");
+    TypeConfig::timeout(Duration::from_secs(5), async {
+        while failures_remaining.load(Ordering::SeqCst) > 0 {
+            TypeConfig::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .context("both injected errors are consumed")?;
 
     let n: u64 = 10;
     tracing::info!("--- write {} entries and time commit latency", n);

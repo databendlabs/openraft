@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use anyhow::Result;
 use openraft::Config;
 use openraft::Vote;
@@ -56,8 +54,11 @@ async fn write_when_leader_quit_and_log_revert() -> Result<()> {
         });
     }
 
-    // wait for log to be appended on leader, and response channel is installed.
-    TypeConfig::sleep(Duration::from_millis(500)).await;
+    tracing::info!(
+        log_index,
+        "--- wait for the leader to append the write and install its responder"
+    );
+    router.wait(&0).log_index(Some(log_index + 1), "the write is appended").await?;
 
     tracing::info!(log_index, "--- force node 0 to give up leadership");
     {
@@ -206,8 +207,11 @@ async fn write_when_leader_switched() -> Result<()> {
         });
     }
 
-    // wait for log to be appended on leader, and response channel is installed.
-    TypeConfig::sleep(Duration::from_millis(500)).await;
+    tracing::info!(
+        log_index,
+        "--- wait for the leader to append the write and install its responder"
+    );
+    router.wait(&0).log_index(Some(log_index + 1), "the write is appended").await?;
 
     tracing::info!(log_index, "--- force node 0 to give up leadership, inform it to commit");
     {
