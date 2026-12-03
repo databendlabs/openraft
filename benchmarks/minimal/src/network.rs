@@ -67,6 +67,7 @@ pub struct Router {
     apply_read_delay: Duration,
     apply_io_delay: Duration,
     apply_entry_delay: Duration,
+    apply_background_io: usize,
     profile: Option<Arc<Profile>>,
     source: u64,
     links: Arc<Mutex<Links>>,
@@ -87,6 +88,7 @@ impl Router {
             apply_read_delay: Duration::ZERO,
             apply_io_delay: Duration::ZERO,
             apply_entry_delay: Duration::ZERO,
+            apply_background_io: 0,
             profile: None,
             source: 0,
             links: Arc::new(Mutex::new(BTreeMap::new())),
@@ -119,6 +121,26 @@ impl Router {
         self.apply_io_delay = io_delay;
         self.apply_entry_delay = entry_delay;
         self
+    }
+
+    /// Pay the I/O delay of each `apply()` call in background tasks, with at most `limit` pending
+    /// per node; 0 pays it inside `apply()`. See [`StateMachineStore::with_apply_background_io`].
+    #[openraft::macros::since(version = "0.10.3")]
+    pub fn with_apply_background_io(mut self, limit: usize) -> Self {
+        self.apply_background_io = limit;
+        self
+    }
+
+    /// The background I/O tasks each node observed, or `null` without background I/O.
+    #[openraft::macros::since(version = "0.10.3")]
+    pub fn apply_background_io_report(&self) -> serde_json::Value {
+        let machines = self.machines.lock().unwrap();
+        let nodes: BTreeMap<_, _> =
+            machines.iter().filter_map(|(id, machine)| Some((*id, machine.background_io_report()?))).collect();
+        if nodes.is_empty() {
+            return serde_json::Value::Null;
+        }
+        serde_json::json!(nodes)
     }
 
     /// Enable application/transport profiles while retaining the direct empty control.
@@ -242,6 +264,7 @@ impl Router {
             self.stores.lock().unwrap().insert(*id, log_store.clone());
             let sm = StateMachineStore::new().with_apply_io_delay(self.apply_io_delay);
             let sm = sm.with_apply_entry_delay(self.apply_entry_delay);
+            let sm = sm.with_apply_background_io(self.apply_background_io);
             let sm = match &self.profile {
                 Some(profile) => sm.with_profile(profile.clone(), *id),
                 None => sm,
