@@ -1,5 +1,6 @@
 //! The writable state-machine database and the `CURRENT` file that names its generation.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::io::Write;
@@ -31,6 +32,9 @@ pub(crate) struct ActiveDb {
 impl ActiveDb {
     /// Open the generation named by `CURRENT`, or create the first one, then remove every other
     /// generation left behind by an earlier process.
+    ///
+    /// When `CURRENT` names anything other than a generation directory of `base_dir`, return
+    /// `InvalidData` before opening or removing anything.
     pub(crate) fn open_or_create(base_dir: &Path) -> io::Result<Arc<Self>> {
         fs::create_dir_all(base_dir)?;
         let active = match read_current(base_dir)? {
@@ -103,12 +107,40 @@ impl ActiveDb {
 }
 
 /// Return the generation directory named by `CURRENT`, or `None` when the file does not exist.
+///
+/// The record must name a generation that startup cleanup would otherwise remove: a directory,
+/// not a link, directly under `base_dir`, with the generation prefix. Cleanup then skips exactly
+/// that entry. Any other record is `InvalidData`, so a damaged record neither opens a database
+/// outside this store nor lets cleanup remove the generation it should keep.
 fn read_current(base_dir: &Path) -> io::Result<Option<PathBuf>> {
-    match fs::read_to_string(base_dir.join(CURRENT_FILE)) {
-        Ok(content) => Ok(Some(base_dir.join(content.trim()))),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
+    let content = match fs::read_to_string(base_dir.join(CURRENT_FILE)) {
+        Ok(content) => content,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let name = content.trim();
+    let invalid = |reason: &str| {
+        let message = format!("{CURRENT_FILE} in {} {reason}: {name:?}", base_dir.display());
+        io::Error::new(io::ErrorKind::InvalidData, message)
+    };
+
+    // Accept only a single file name, without a separator, `.`, `..`, or a root. A trailing
+    // slash, which `file_name` drops, would also make `symlink_metadata` follow a link.
+    let is_file_name = Path::new(name).file_name() == Some(OsStr::new(name));
+    if !is_file_name || !name.starts_with(GENERATION_DIR_PREFIX) {
+        return Err(invalid("does not hold a generation name"));
     }
+
+    let path = base_dir.join(name);
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(invalid("names a missing generation")),
+        Err(error) => return Err(error),
+    };
+    if !metadata.is_dir() {
+        return Err(invalid("names a file or link instead of a generation directory"));
+    }
+    Ok(Some(path))
 }
 
 /// Replace `CURRENT` atomically by renaming a synced temporary file over it.
@@ -143,4 +175,90 @@ fn remove_inactive_generations(base_dir: &Path, active_path: &Path) -> io::Resul
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use rocksdb::checkpoint::Checkpoint;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    /// List every path under `dir` without following links, so that a removal, or a file that
+    /// opening a database creates, changes the result.
+    fn tree(dir: &Path) -> BTreeSet<PathBuf> {
+        let mut paths = BTreeSet::new();
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                paths.extend(tree(&entry.path()));
+            }
+            paths.insert(entry.path());
+        }
+        paths
+    }
+
+    #[test]
+    fn invalid_current_record_opens_and_removes_nothing() {
+        let temp_dir = TempDir::new().unwrap();
+        let root = fs::canonicalize(temp_dir.path()).unwrap();
+        let base = root.join("store");
+
+        tracing::info!(base = %base.display(), "Create a store with an orphan generation, and another store beside it");
+        let (valid_record, active_name, orphan_name, foreign_path) = {
+            let active = ActiveDb::open_or_create(&base).unwrap();
+            let orphan = RocksSnapshotData::checkpoint(active.db(), &base).unwrap();
+            orphan.persist();
+            let checkpoint = Checkpoint::new(active.db()).unwrap();
+            checkpoint.create_checkpoint(base.join("unprefixed")).unwrap();
+            fs::write(base.join(format!("{GENERATION_DIR_PREFIX}file")), "").unwrap();
+            let foreign = ActiveDb::open_or_create(&root.join("other")).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(foreign.db_path(), base.join(format!("{GENERATION_DIR_PREFIX}link"))).unwrap();
+            let valid_record = fs::read_to_string(base.join(CURRENT_FILE)).unwrap();
+            let active_name = active.generation.name().to_string();
+            let orphan_name = orphan.name().to_string();
+            (valid_record, active_name, orphan_name, foreign.db_path().to_path_buf())
+        };
+        let foreign_name = foreign_path.file_name().unwrap().to_str().unwrap();
+
+        tracing::info!(active = %active_name, "Reject each record that names no generation of the store");
+        {
+            let mut records = vec![
+                String::new(),
+                foreign_path.display().to_string(),
+                format!("../other/{foreign_name}"),
+                format!("{active_name}/../{orphan_name}"),
+                format!("./{orphan_name}"),
+                format!("{active_name}\n{orphan_name}\n"),
+                "unprefixed".to_string(),
+                format!("{GENERATION_DIR_PREFIX}missing"),
+                format!("{GENERATION_DIR_PREFIX}file"),
+            ];
+            if cfg!(unix) {
+                records.push(format!("{GENERATION_DIR_PREFIX}link"));
+                records.push(format!("{GENERATION_DIR_PREFIX}link/"));
+            }
+            for record in records {
+                fs::write(base.join(CURRENT_FILE), &record).unwrap();
+                let before = tree(&root);
+                let error = ActiveDb::open_or_create(&base).unwrap_err();
+                assert_eq!(io::ErrorKind::InvalidData, error.kind(), "{record:?}: {error}");
+                assert_eq!(before, tree(&root), "{record:?}");
+                assert_eq!(record, fs::read_to_string(base.join(CURRENT_FILE)).unwrap());
+            }
+        }
+
+        tracing::info!(active = %active_name, "Restore the record the store wrote, and reclaim the orphan");
+        {
+            fs::write(base.join(CURRENT_FILE), valid_record).unwrap();
+            let active = ActiveDb::open_or_create(&base).unwrap();
+            assert_eq!(base.join(&active_name), active.db_path());
+            assert!(!base.join(&orphan_name).exists());
+            assert!(base.join("unprefixed").is_dir());
+            assert!(foreign_path.is_dir());
+        }
+    }
 }

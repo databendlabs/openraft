@@ -133,6 +133,11 @@ impl MemStateMachine {
 // ── Log store ────────────────────────────────────────────────────────────────
 
 pub struct MemLogStore {
+    /// The ID of the last purged log entry.
+    ///
+    /// Accessed only while `log` is locked: `purge()` changes it and removes the purged entries
+    /// under one write lock of `log`, so that `get_log_state()` never reads the marker of one
+    /// purge with the entries of another.
     last_purged_log_id: RwLock<Option<LogIdOf<TypeConfig>>>,
     committed: RwLock<Option<LogIdOf<TypeConfig>>>,
     log: RwLock<BTreeMap<u64, String>>,
@@ -179,8 +184,9 @@ impl RaftLogStorage<TypeConfig> for Arc<MemLogStore> {
 
     async fn get_log_state(&mut self) -> Result<LogState<TypeConfig>, io::Error> {
         let log = self.log.read().await;
-        let last = match log.iter().next_back() {
-            None => *self.last_purged_log_id.read().await,
+        let last_purged_log_id = *self.last_purged_log_id.read().await;
+        let last_log_id = match log.iter().next_back() {
+            None => last_purged_log_id,
             Some((_, s)) => {
                 let ent: EntryOf<TypeConfig> =
                     serde_json::from_str(s).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -188,8 +194,8 @@ impl RaftLogStorage<TypeConfig> for Arc<MemLogStore> {
             }
         };
         Ok(LogState {
-            last_purged_log_id: *self.last_purged_log_id.read().await,
-            last_log_id: last,
+            last_purged_log_id,
+            last_log_id,
         })
     }
 
@@ -233,8 +239,8 @@ impl RaftLogStorage<TypeConfig> for Arc<MemLogStore> {
     }
 
     async fn purge(&mut self, log_id: LogIdOf<TypeConfig>) -> Result<(), io::Error> {
-        *self.last_purged_log_id.write().await = Some(log_id);
         let mut log = self.log.write().await;
+        *self.last_purged_log_id.write().await = Some(log_id);
         let keys: Vec<_> = log.range(..=log_id.index()).map(|(k, _)| *k).collect();
         for k in keys {
             log.remove(&k);

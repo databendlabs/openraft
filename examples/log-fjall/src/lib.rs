@@ -12,9 +12,12 @@ mod test;
 
 use std::fmt::Debug;
 use std::io;
-use std::marker::PhantomData;
+use std::iter;
 use std::ops::RangeBounds;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::mpsc;
+use std::thread;
 
 use fjall::Database;
 use fjall::Keyspace;
@@ -40,7 +43,8 @@ use serde::de::DeserializeOwned;
 /// A [`RaftLogStorage`] backed by a fjall [`Database`].
 ///
 /// Every clone shares the same database, so the clone returned by
-/// [`RaftLogStorage::get_log_reader`] reads every entry written through the store.
+/// [`RaftLogStorage::get_log_reader`] reads every entry written through the store. Every clone
+/// also shares one flush thread, which syncs the journal for [`RaftLogStorage::append`].
 #[derive(Clone)]
 pub struct FjallLogStore<C>
 where C: RaftTypeConfig
@@ -53,7 +57,11 @@ where C: RaftTypeConfig
     /// Log entries, keyed by the big-endian log index so that key order is index order.
     logs: Keyspace,
 
-    _p: PhantomData<C>,
+    /// Queues the callback of each append for the flush thread.
+    ///
+    /// The thread exits once every clone of the store is dropped and every queued callback is
+    /// completed.
+    flush_tx: mpsc::Sender<IOFlushed<C>>,
 }
 
 impl<C> FjallLogStore<C>
@@ -70,15 +78,24 @@ where C: RaftTypeConfig
     ///
     /// Other components, such as a state machine, may share `db` as long as they use other
     /// keyspaces.
+    ///
+    /// This also starts the flush thread that the returned store and its clones share. The thread
+    /// keeps a handle to `db` until every clone is dropped and every pending sync is reported.
     pub fn new(db: Database) -> Result<Self, io::Error> {
         let meta = db.keyspace("meta", KeyspaceCreateOptions::default).map_err(io::Error::other)?;
         let logs = db.keyspace("logs", KeyspaceCreateOptions::default).map_err(io::Error::other)?;
+
+        let (flush_tx, flush_rx) = mpsc::channel();
+        let flush_db = db.clone();
+        thread::Builder::new()
+            .name("log-fjall-flush".to_string())
+            .spawn(move || run_flush_worker(flush_rx, || flush_db.persist(PersistMode::SyncAll)))?;
 
         Ok(Self {
             db,
             meta,
             logs,
-            _p: PhantomData,
+            flush_tx,
         })
     }
 
@@ -189,14 +206,12 @@ where C: RaftTypeConfig
         // Commit before returning: the entries must be readable when this method returns.
         batch.commit().map_err(io::Error::other)?;
 
-        // Make the entries durable on another thread and report the result through `callback`.
-        // All keyspaces of a database share one journal, and syncing it also persists every
-        // earlier write, such as a preceding truncation.
-        let db = self.db.clone();
-        std::thread::spawn(move || {
-            let res = db.persist(PersistMode::SyncAll).map_err(io::Error::other);
-            callback.io_completed(res);
-        });
+        // Queue `callback` only after the commit, so that the next journal sync of the flush thread
+        // persists the batch. The sync also persists every earlier write, such as a preceding
+        // truncation.
+        self.flush_tx
+            .send(callback)
+            .map_err(|_| io::Error::other("the log-fjall flush thread has stopped"))?;
 
         Ok(())
     }
@@ -242,6 +257,35 @@ where C: RaftTypeConfig
         // Purging does not need to be persisted: a crash that loses the batch brings back the
         // entries together with the previous purge point, and Openraft purges them again later.
         Ok(())
+    }
+}
+
+/// Run the flush thread of a [`FjallLogStore`] and its clones: sync the journal with `persist`,
+/// and report the result to the callbacks that [`RaftLogStorage::append`] queues on `rx`.
+///
+/// `append` queues each callback after committing its batch, and all keyspaces of a database share
+/// one journal, so a sync that starts after a callback is received persists that callback's batch.
+/// Before each sync, the thread therefore takes every callback waiting at that point, and reports
+/// that one sync's result, success or failure, to each of them. Callbacks queued during a sync wait
+/// for the next one. A slow disk thus makes callbacks wait in the queue, but adds no thread and no
+/// concurrent sync.
+///
+/// Returns once every sender is dropped and every queued callback is completed.
+fn run_flush_worker<C, P>(rx: mpsc::Receiver<IOFlushed<C>>, mut persist: P)
+where
+    C: RaftTypeConfig,
+    P: FnMut() -> Result<(), fjall::Error>,
+{
+    while let Ok(first) = rx.recv() {
+        let callbacks = iter::once(first).chain(rx.try_iter()).collect::<Vec<_>>();
+
+        // `io::Error` is not `Clone`, so each callback gets its own `io::Error` wrapping the shared
+        // sync error.
+        let res = persist().map_err(Arc::new);
+
+        for callback in callbacks {
+            callback.io_completed(res.clone().map_err(io::Error::other));
+        }
     }
 }
 

@@ -1,12 +1,17 @@
 use std::collections::BTreeSet;
 use std::io;
 use std::io::Cursor;
+use std::pin::pin;
 use std::sync::Arc;
 
+use futures::join;
+use futures::poll;
 use openraft::StorageError;
 use openraft::alias::SnapshotMetaOf;
 use openraft::alias::StoredMembershipOf;
 use openraft::impls::Membership;
+use openraft::storage::LogState;
+use openraft::storage::RaftLogStorage;
 use openraft::storage::RaftStateMachine;
 use openraft::testing::log::StoreBuilder;
 use openraft::testing::log::Suite;
@@ -104,6 +109,50 @@ fn install_snapshot_rejects_metadata_that_disagrees_with_the_data() {
             let current = sm.get_current_snapshot().await.unwrap().unwrap();
             assert_eq!(meta_20, current.meta);
             assert_eq!(&data_20, current.snapshot.get_ref());
+        }
+    });
+}
+
+/// A log-state sample taken while a purge runs reports the purge marker and the log entries of
+/// one purge: on an empty store, its last log ID equals its last purged log ID.
+#[test]
+fn get_log_state_during_purge_reports_one_purge_boundary() {
+    TypeConfig::run(async {
+        let (mut log_store, _sm) = crate::new_mem_store();
+        let purged_3 = log_id::<TypeConfig>(1, NodeId(1), 3);
+        let purged_5 = log_id::<TypeConfig>(1, NodeId(1), 5);
+
+        tracing::info!("purge the empty store up to {purged_3}: it holds no entry");
+        {
+            log_store.purge(purged_3).await.unwrap();
+        }
+
+        tracing::info!("purge up to {purged_5} while a sample that has locked the log map waits for the purge marker");
+        {
+            let marker = log_store.last_purged_log_id.write().await;
+
+            let mut sampler = log_store.clone();
+            let mut purger = log_store.clone();
+            let mut sample = pin!(sampler.get_log_state());
+            let mut purge = pin!(purger.purge(purged_5));
+            assert!(poll!(sample.as_mut()).is_pending());
+            assert!(poll!(purge.as_mut()).is_pending());
+
+            drop(marker);
+            let (state, purged) = join!(sample, purge);
+            purged.unwrap();
+
+            let state = state.unwrap();
+            assert_eq!(state.last_purged_log_id, state.last_log_id, "{state:?}");
+        }
+
+        tracing::info!("sample after the purge: it reports {purged_5} as both boundaries");
+        {
+            let want = LogState {
+                last_purged_log_id: Some(purged_5),
+                last_log_id: Some(purged_5),
+            };
+            assert_eq!(want, log_store.get_log_state().await.unwrap());
         }
     });
 }

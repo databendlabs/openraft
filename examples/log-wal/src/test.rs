@@ -158,3 +158,111 @@ fn test_try_get_log_entries_at_max_index() {
         }
     });
 }
+
+/// Reads the index of the last log id from `get_log_state()`.
+async fn last_index(store: &mut WalLogStore<TypeConfig>) -> Option<u64> {
+    store.get_log_state().await.unwrap().last_log_id.map(|log_id| log_id.index)
+}
+
+/// `truncate_after` compares the kept index with the last stored index, so a request that keeps
+/// every stored entry is a no-op, even when it keeps index `u64::MAX`.
+#[test]
+fn test_truncate_after_boundaries() {
+    TypeConfig::run(async {
+        let (_temp_dir, mut store) = open_store();
+        let max = u64::MAX;
+
+        tracing::info!("--- an empty log has nothing to truncate");
+        {
+            store.truncate_after(None).await.unwrap();
+            store.truncate_after(Some(log_id::<TypeConfig>(1, 1, max))).await.unwrap();
+            assert_eq!(None, last_index(&mut store).await);
+        }
+
+        tracing::info!("--- store entries 0..=10");
+        append(&mut store, 0..=10).await;
+
+        tracing::info!("--- keeping index 10 or {} removes nothing from 0..=10", max);
+        {
+            store.truncate_after(Some(log_id::<TypeConfig>(1, 1, max))).await.unwrap();
+            store.truncate_after(Some(log_id::<TypeConfig>(1, 1, 10))).await.unwrap();
+            let all: Vec<u64> = (0..=10).collect();
+            assert_eq!(all, read_indexes(&mut store, ..).await.unwrap());
+        }
+
+        tracing::info!("--- keeping index 5 removes 6..=10");
+        {
+            store.truncate_after(Some(log_id::<TypeConfig>(1, 1, 5))).await.unwrap();
+            let kept: Vec<u64> = (0..=5).collect();
+            assert_eq!(kept, read_indexes(&mut store, ..).await.unwrap());
+            assert_eq!(Some(5), last_index(&mut store).await);
+        }
+
+        tracing::info!("--- keeping nothing removes every entry");
+        {
+            store.truncate_after(None).await.unwrap();
+            assert_eq!(Vec::<u64>::new(), read_indexes(&mut store, ..).await.unwrap());
+            assert_eq!(None, last_index(&mut store).await);
+        }
+    });
+}
+
+/// `truncate_after` on a log that ends at index `u64::MAX` keeps it when asked to, and removes it
+/// without computing the successor of `u64::MAX`.
+#[test]
+fn test_truncate_after_at_max_index() {
+    TypeConfig::run(async {
+        let (_temp_dir, mut store) = open_store();
+        let max = u64::MAX;
+
+        tracing::info!("--- store entries {}..={}", max - 1, max);
+        append(&mut store, [max - 1, max]).await;
+
+        tracing::info!("--- keeping index {} removes nothing", max);
+        {
+            store.truncate_after(Some(log_id::<TypeConfig>(1, 1, max))).await.unwrap();
+            assert_eq!(Some(max), last_index(&mut store).await);
+        }
+
+        tracing::info!("--- keeping index {} removes the entry at {}", max - 1, max);
+        {
+            store.truncate_after(Some(log_id::<TypeConfig>(1, 1, max - 1))).await.unwrap();
+            assert_eq!(Some(max - 1), last_index(&mut store).await);
+            assert_eq!(vec![max - 1], read_indexes(&mut store, ..).await.unwrap());
+        }
+    });
+}
+
+/// `purge` compares the requested index with the purged one, so repeating a purge, or purging
+/// below it, is a no-op. `raft_log` cannot purge index `u64::MAX`, so that purge returns an error.
+#[test]
+fn test_purge_boundaries() {
+    TypeConfig::run(async {
+        let (_temp_dir, mut store) = open_store();
+        let max = u64::MAX;
+
+        tracing::info!("--- purge through 3 on an empty log moves both purged and last to 3");
+        {
+            store.purge(log_id::<TypeConfig>(1, 1, 3)).await.unwrap();
+            let state = store.get_log_state().await.unwrap();
+            assert_eq!(Some(log_id::<TypeConfig>(1, 1, 3)), state.last_purged_log_id);
+            assert_eq!(Some(log_id::<TypeConfig>(1, 1, 3)), state.last_log_id);
+        }
+
+        tracing::info!("--- purge through 3 again, or through 2, changes nothing");
+        {
+            store.purge(log_id::<TypeConfig>(1, 1, 3)).await.unwrap();
+            store.purge(log_id::<TypeConfig>(1, 1, 2)).await.unwrap();
+            let state = store.get_log_state().await.unwrap();
+            assert_eq!(Some(log_id::<TypeConfig>(1, 1, 3)), state.last_purged_log_id);
+        }
+
+        tracing::info!("--- purge through {} returns an error and changes nothing", max);
+        {
+            let err = store.purge(log_id::<TypeConfig>(1, 1, max)).await.unwrap_err();
+            assert_eq!(io::ErrorKind::Unsupported, err.kind(), "{}", err);
+            let state = store.get_log_state().await.unwrap();
+            assert_eq!(Some(log_id::<TypeConfig>(1, 1, 3)), state.last_purged_log_id);
+        }
+    });
+}

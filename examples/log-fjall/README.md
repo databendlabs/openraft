@@ -22,8 +22,10 @@ startup. A write batch is atomic across keyspaces, and syncing the journal also 
 write made before.
 
 `save_vote` commits the vote and syncs the journal before returning. `append` commits its entries
-in one batch, so that they are readable when it returns, then syncs the journal on another thread
-and reports the result through the callback.
+in one batch, so that they are readable when it returns, then queues the callback for a flush
+thread that the store and its clones share. Before each sync, the thread takes every queued
+callback, then reports the result of that one sync to each of them. A slow disk therefore makes
+callbacks wait in the queue, and appends never run more than one sync at a time.
 
 `truncate_after` and `purge` do not sync. fjall has no range delete, so every removed entry needs
 its own tombstone, and each method writes all of its tombstones in one atomic batch; `purge` adds

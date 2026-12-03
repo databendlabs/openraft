@@ -1,6 +1,8 @@
 use std::fmt::Debug;
 use std::io;
+use std::ops::Bound;
 use std::ops::RangeBounds;
+use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -77,7 +79,13 @@ impl LogStore {
 impl RaftLogReader<TypeConfig> for LogStore {
     async fn try_get_log_entries<R>(&mut self, range: R) -> io::Result<Vec<Entry>>
     where R: RangeBounds<u64> + Clone + Debug + Send {
-        self.read(|state| state.entries.range(range).map(|(_, entry)| entry.clone()).collect()).await
+        let range = inclusive_range(&range);
+        // An empty range still reads through `read`, so a fenced store returns its error.
+        self.read(|state| match range {
+            Some(range) => state.entries.range(range).map(|(_, entry)| entry.clone()).collect(),
+            None => Vec::new(),
+        })
+        .await
     }
 
     async fn read_vote(&mut self) -> io::Result<Option<VoteOf<TypeConfig>>> {
@@ -145,6 +153,26 @@ impl RaftLogStorage<TypeConfig> for LogStore {
         })
         .await
     }
+}
+
+/// Convert `range` to the inclusive range of the indexes it selects, or `None` when it selects
+/// none.
+///
+/// `BTreeMap::range` panics on a start after the end, and on a start and an end that exclude the
+/// same index, although such a range only selects no index.
+fn inclusive_range<R>(range: &R) -> Option<RangeInclusive<u64>>
+where R: RangeBounds<u64> {
+    let start = match range.start_bound() {
+        Bound::Included(&index) => index,
+        Bound::Excluded(&index) => index.checked_add(1)?,
+        Bound::Unbounded => 0,
+    };
+    let last = match range.end_bound() {
+        Bound::Included(&index) => index,
+        Bound::Excluded(&index) => index.checked_sub(1)?,
+        Bound::Unbounded => u64::MAX,
+    };
+    (start <= last).then_some(start..=last)
 }
 
 #[cfg(test)]

@@ -219,15 +219,27 @@ where
     }
 
     async fn truncate_after(&mut self, last_log_id: Option<LogIdOf<C>>) -> Result<(), io::Error> {
-        let truncate_at = last_log_id.next_index();
-
         let mut log = self.inner.write().await;
 
-        let curr_last = log.log_state().last().map(|log_id| log_id.0.clone());
-        if truncate_at >= curr_last.next_index() {
-            tracing::debug!("log-wal: nothing to truncate at index {}", truncate_at);
+        // The kept index and the last stored index are compared as they are,
+        // inclusive, so a request that keeps the entry at `u64::MAX` needs no
+        // successor.
+        let curr_last = log.log_state().last().map(|log_id| log_id.0.index);
+        let truncate_at = match (last_log_id.index(), curr_last) {
+            // The log holds no entry and none was purged.
+            (_, None) => None,
+            // Nothing is kept, so every entry goes.
+            (None, Some(_)) => Some(0),
+            // `keep < last <= u64::MAX`, so `keep + 1` cannot overflow.
+            (Some(keep), Some(last)) if keep < last => Some(keep + 1),
+            // The log ends at or before the kept entry.
+            (Some(_), Some(_)) => None,
+        };
+
+        let Some(truncate_at) = truncate_at else {
+            tracing::debug!("log-wal: nothing to truncate after {:?}", last_log_id);
             return Ok(());
-        }
+        };
 
         log.truncate(truncate_at)?;
 
@@ -240,10 +252,26 @@ where
     async fn purge(&mut self, log_id: LogIdOf<C>) -> Result<(), io::Error> {
         let mut log = self.inner.write().await;
 
+        // The requested and the purged index are compared as they are,
+        // inclusive, so the check needs no successor.
         let curr_purged = log.log_state().purged().map(|log_id| log_id.0.clone());
-        if log_id.index < curr_purged.next_index() {
+        let already_purged = match curr_purged.index() {
+            None => false,
+            Some(purged) => log_id.index <= purged,
+        };
+        if already_purged {
             tracing::debug!("log-wal: already purged up to {:?}", curr_purged);
             return Ok(());
+        }
+
+        // `raft_log` applies a purge by splitting its entry map at the index
+        // after `log_id`, which overflows at `u64::MAX`: a debug build panics,
+        // and a release build wraps to 0 and keeps every entry.
+        if log_id.index == u64::MAX {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "log-wal: raft_log cannot purge the entry at index u64::MAX",
+            ));
         }
 
         log.purge(MsgPack(log_id))?;
