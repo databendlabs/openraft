@@ -96,6 +96,7 @@ def measurements(report):
         result.update({"reads/s": reads["operations_per_second"], "read p50 ns": read_latency.get("p50_ns"),
                        "read p99 ns": read_latency.get("p99_ns")})
     result.update(apply_measurements(report))
+    result.update(background_io_measurements(report))
     result.update(pipeline_measurements(report))
     return result
 
@@ -112,6 +113,16 @@ def apply_measurements(report):
     if commands is not None:
         result["SaveCommittedAndApply commands"] = commands["counts"].get("SaveCommittedAndApply", 0)
     return result
+
+
+def background_io_measurements(report):
+    nodes = report.get("apply_background_io_tasks") or {}
+    initial_leader = nodes.get("0")
+    if initial_leader is None:
+        return {}
+    return {"node 0 background I/O mean pending": initial_leader["mean_pending_batches"],
+            "node 0 background I/O max pending": initial_leader["max_pending_batches"],
+            "node 0 background I/O max pending entries": initial_leader["max_pending_entries"]}
 
 
 def resource_metrics(stderr):
