@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::mpsc;
 
 use openraft::RaftLogReader;
 use openraft::StorageError;
@@ -17,6 +18,7 @@ use openraft_memstore::TypeConfig;
 use tempfile::TempDir;
 
 use crate::FjallLogStore;
+use crate::run_flush_worker;
 
 /// Builds a `FjallLogStore` in a fresh temporary directory.
 ///
@@ -80,6 +82,104 @@ fn test_reopen_reads_back_vote_and_logs() {
                 vec![3, 4],
                 entries.iter().map(|entry| entry.index()).collect::<Vec<_>>()
             );
+        }
+    });
+}
+
+/// Appends through the store and a clone of it overlap, and each is acknowledged once its entry is
+/// durable, so a reopened store reads every acknowledged entry back.
+#[test]
+fn test_overlapping_appends_are_acknowledged_and_durable() {
+    TypeConfig::run(async {
+        let temp_dir = TempDir::new().unwrap();
+        let n = 64;
+
+        tracing::info!(
+            n,
+            "--- append n entries one per call, alternating between two clones, then wait for every callback"
+        );
+        {
+            let mut store = FjallLogStore::<TypeConfig>::open(temp_dir.path()).unwrap();
+            let mut clone = store.clone();
+
+            let mut flushed = Vec::new();
+            for index in 1..=n {
+                let (tx, rx) = TypeConfig::oneshot();
+                let target = if index % 2 == 0 { &mut store } else { &mut clone };
+                target.append([blank_ent::<TypeConfig>(1, 2, index)], IOFlushed::signal(tx)).await.unwrap();
+                flushed.push(rx);
+            }
+
+            for rx in flushed {
+                rx.await.unwrap().unwrap();
+            }
+        }
+
+        tracing::info!(n, "--- reopen: every acknowledged entry is read back");
+        {
+            let mut store = FjallLogStore::<TypeConfig>::open(temp_dir.path()).unwrap();
+            let entries = store.try_get_log_entries(..).await.unwrap();
+            assert_eq!(
+                (1..=n).collect::<Vec<_>>(),
+                entries.iter().map(|entry| entry.index()).collect::<Vec<_>>()
+            );
+        }
+    });
+}
+
+/// The flush thread syncs once for all the callbacks that wait when the sync starts, and reports
+/// that sync's result, success or failure, to each of them.
+#[test]
+fn test_flush_worker_reports_one_sync_to_every_waiting_callback() {
+    TypeConfig::run(async {
+        tracing::info!("--- 3 callbacks wait and the sync succeeds: one sync, every callback gets Ok");
+        {
+            let (flush_tx, flush_rx) = mpsc::channel();
+            let mut flushed = Vec::new();
+            for _ in 0..3 {
+                let (tx, rx) = TypeConfig::oneshot();
+                flush_tx.send(IOFlushed::<TypeConfig>::signal(tx)).unwrap();
+                flushed.push(rx);
+            }
+            drop(flush_tx);
+
+            let mut syncs = 0;
+            run_flush_worker(flush_rx, || {
+                syncs += 1;
+                Ok(())
+            });
+            assert_eq!(1, syncs);
+
+            for rx in flushed {
+                rx.await.unwrap().unwrap();
+            }
+        }
+
+        tracing::info!("--- 2 callbacks wait and the sync fails: one sync, every callback gets the error");
+        {
+            let (flush_tx, flush_rx) = mpsc::channel();
+            let mut flushed = Vec::new();
+            for _ in 0..2 {
+                let (tx, rx) = TypeConfig::oneshot();
+                flush_tx.send(IOFlushed::<TypeConfig>::signal(tx)).unwrap();
+                flushed.push(rx);
+            }
+            drop(flush_tx);
+
+            let mut syncs = 0;
+            run_flush_worker(flush_rx, || {
+                syncs += 1;
+                Err(fjall::Error::Poisoned)
+            });
+            assert_eq!(1, syncs);
+
+            for rx in flushed {
+                let err = rx.await.unwrap().unwrap_err();
+                assert!(
+                    err.to_string().contains("Poisoned"),
+                    "the callback must get the sync error: {err}"
+                );
+            }
         }
     });
 }

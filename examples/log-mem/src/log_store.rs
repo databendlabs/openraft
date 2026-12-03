@@ -105,14 +105,16 @@ impl<C: RaftTypeConfig> LogStoreInner<C> {
     }
 
     async fn truncate_after(&mut self, last_log_id: Option<LogIdOf<C>>) -> Result<(), io::Error> {
-        let start_index = match last_log_id {
-            Some(log_id) => log_id.index() + 1,
-            None => 0,
+        let Some(last_log_id) = last_log_id else {
+            self.log.clear();
+            return Ok(());
         };
 
-        let keys = self.log.range(start_index..).map(|(k, _v)| *k).collect::<Vec<_>>();
-        for key in keys {
-            self.log.remove(&key);
+        // The suffix starts at the index after `last_log_id`. No index follows `u64::MAX`, so
+        // there is no suffix to remove after it.
+        if let Some(start_index) = last_log_id.index().checked_add(1) {
+            // Drop the suffix that `split_off` returns.
+            self.log.split_off(&start_index);
         }
 
         Ok(())
@@ -212,5 +214,39 @@ mod impl_log_store {
         async fn get_log_reader(&mut self) -> Self::LogReader {
             self.clone()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use openraft::RaftLogReader;
+    use openraft::entry::RaftEntry;
+    use openraft::storage::IOFlushed;
+    use openraft::storage::RaftLogStorage;
+    use openraft::testing::blank_ent;
+    use openraft::testing::log_id;
+    use openraft::type_config::TypeConfigExt;
+
+    use crate::LogStore;
+
+    openraft::declare_raft_types!(TypeConfig);
+
+    /// Truncating after the entry at `u64::MAX` keeps every entry: no index follows it, so the
+    /// suffix to remove is empty.
+    #[test]
+    fn test_truncate_after_max_index() {
+        TypeConfig::run(async {
+            let mut store = LogStore::<TypeConfig>::default();
+            let max = u64::MAX;
+
+            let entries = [max - 1, max].map(|index| blank_ent::<TypeConfig>(1, 1, index));
+            store.append(entries, IOFlushed::noop()).await.unwrap();
+
+            store.truncate_after(Some(log_id::<TypeConfig>(1, 1, max))).await.unwrap();
+
+            let entries = store.try_get_log_entries(..).await.unwrap();
+            let indexes: Vec<u64> = entries.iter().map(|entry| entry.index()).collect();
+            assert_eq!(vec![max - 1, max], indexes);
+        });
     }
 }
