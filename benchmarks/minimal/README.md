@@ -711,10 +711,13 @@ Sampled histories include logical IDs, full acknowledged log IDs, retries, actua
 completion, and uncertain batch suffixes. `--history-every` and `--history-capacity` bound raw
 history storage independently of the keyspace. `--duplicate-capacity` bounds recent logical-ID
 observations per state machine; eviction makes older duplicate coverage unknown. Repeated Set
-commands are detected within that window and still apply. Final checks cover acknowledgement
-floors and, after drain, exact values across nodes. Unfinished or locked nodes report incomplete
-coverage. Arrival no-op calibration records no application history. Normal Raft ticks, heartbeats,
-elections, and snapshots remain configurable with `--raft-config`.
+commands are detected within that window and still apply. A state machine that installs a
+snapshot with more IDs than its window keeps the newest that fit, counts the others as evicted,
+and caches that trimmed history, so the snapshot it forwards carries the same IDs as one it
+builds. Final checks cover acknowledgement floors and, after drain, exact values across nodes.
+Unfinished or locked nodes report incomplete coverage. Arrival no-op calibration records no
+application history. Normal Raft ticks, heartbeats, elections, and snapshots remain configurable
+with `--raft-config`.
 
 The `profile` binary measures payload-bearing snapshot allocations after setup writes drain
 and the Raft node stops. This command uses 16,384 unique writes, 4,096 keys, and five repetitions:

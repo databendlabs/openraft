@@ -670,22 +670,31 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
         meta: &SnapshotMetaOf<TypeConfig>,
         snapshot: Self::SnapshotData,
     ) -> Result<(), io::Error> {
-        let new_snapshot = StoredSnapshot {
-            meta: meta.clone(),
-            data: snapshot_bytes(snapshot),
-        };
+        let mut data = snapshot_bytes(snapshot);
 
         // Update the state machine.
         {
-            let mut new_sm: StateMachine = serde_json::from_slice(&new_snapshot.data).map_err(io::Error::other)?;
-            if let Some(profile) = &self.profile {
-                new_sm.trim_profile_ids(profile.duplicate_capacity);
+            let mut new_sm: StateMachine = serde_json::from_slice(&data).map_err(io::Error::other)?;
+            check_snapshot_meta(&new_sm, meta)?;
+            let trimmed = match &self.profile {
+                Some(profile) => new_sm.trim_profile_ids(profile.duplicate_capacity),
+                None => false,
+            };
+            if trimmed {
+                // Cache the history this state machine retained, the one its own build would
+                // encode, so that a forwarded snapshot and a rebuilt one carry the same IDs.
+                let encoded = serde_json::to_vec(&new_sm).map_err(io::Error::other)?;
+                data = compact_snapshot_bytes(encoded);
             }
             let mut sm = self.sm.write().await;
             *sm = new_sm;
         }
 
         // Update current snapshot.
+        let new_snapshot = StoredSnapshot {
+            meta: meta.clone(),
+            data,
+        };
         let mut current_snapshot = self.current_snapshot.write().await;
         *current_snapshot = Some(new_snapshot);
         Ok(())
@@ -722,6 +731,29 @@ pub(crate) async fn blocking_delay(delay: Duration) -> Result<(), io::Error> {
     }
     let sleep = tokio::task::spawn_blocking(move || std::thread::sleep(delay));
     sleep.await.map_err(io::Error::other)
+}
+
+/// Return an `InvalidData` error unless the decoded snapshot state has the applied log ID and the
+/// stored membership that the snapshot metadata states.
+///
+/// Installing a snapshot whose data and metadata disagree would make `applied_state()` and
+/// `get_current_snapshot()` describe different states.
+fn check_snapshot_meta(state: &StateMachine, meta: &SnapshotMetaOf<TypeConfig>) -> Result<(), io::Error> {
+    if state.last_applied_log != meta.last_log_id {
+        let message = format!(
+            "snapshot data is applied through {:?}, but its metadata states {:?}",
+            state.last_applied_log, meta.last_log_id
+        );
+        return Err(io::Error::new(io::ErrorKind::InvalidData, message));
+    }
+    if state.last_membership != meta.last_membership {
+        let message = format!(
+            "snapshot data stores membership {}, but its metadata states {}",
+            state.last_membership, meta.last_membership
+        );
+        return Err(io::Error::new(io::ErrorKind::InvalidData, message));
+    }
+    Ok(())
 }
 
 fn compact_snapshot_bytes(data: Vec<u8>) -> SnapshotBytes {

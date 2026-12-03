@@ -1,5 +1,7 @@
 use futures::FutureExt;
 use futures::stream;
+use maplit::btreeset;
+use openraft::impls::Membership;
 use openraft::testing::blank_ent;
 use openraft::testing::log_id;
 
@@ -102,6 +104,69 @@ async fn build_before_install_selects_the_built_then_the_installed_snapshot() ->
 
         let applied = machine.read().await;
         assert_eq!((meta_20.last_log_id, 20), applied);
+    }
+    Ok(())
+}
+
+/// An installation whose data and metadata disagree on the applied log ID or on the stored
+/// membership fails, and keeps the installed state and the selected snapshot.
+#[tokio::test]
+async fn mismatched_metadata_keeps_the_installed_snapshot() -> anyhow::Result<()> {
+    let mut machine = Arc::new(StateMachineStore::new());
+    let (meta_10, data_10) = state_through(10)?;
+    let (meta_20, data_20) = state_through(20)?;
+
+    tracing::info!("install snapshot 10, which the failed installations must keep");
+    {
+        machine.install_snapshot(&meta_10, SnapshotData::new(data_10.clone())).await?;
+    }
+
+    tracing::info!("install data applied through 20 with metadata applied through 21: it fails");
+    {
+        let meta = SnapshotMetaOf::<TypeConfig> {
+            last_log_id: Some(log_id::<TypeConfig>(1, 0, 21)),
+            ..meta_20.clone()
+        };
+        let res = machine.install_snapshot(&meta, SnapshotData::new(data_20.clone())).await;
+        let err = res.unwrap_err();
+        assert_eq!(io::ErrorKind::InvalidData, err.kind(), "{err}");
+
+        let applied = machine.applied_state().await?;
+        assert_eq!((meta_10.last_log_id, meta_10.last_membership.clone()), applied);
+        let current = machine.get_current_snapshot().await?.unwrap();
+        assert_eq!(meta_10, current.meta);
+        assert_eq!(&data_10, current.snapshot.get_ref());
+        assert_eq!((meta_10.last_log_id, 10), machine.read().await);
+    }
+
+    tracing::info!("install data applied through 20 with metadata of another membership config: it fails");
+    {
+        let stored_log_id = *meta_20.last_membership.log_id();
+        let membership = Membership::new_with_defaults(vec![btreeset! {1, 2, 3}], []);
+        let meta = SnapshotMetaOf::<TypeConfig> {
+            last_membership: StoredMembershipOf::<TypeConfig>::new(stored_log_id, membership),
+            ..meta_20.clone()
+        };
+        let res = machine.install_snapshot(&meta, SnapshotData::new(data_20.clone())).await;
+        let err = res.unwrap_err();
+        assert_eq!(io::ErrorKind::InvalidData, err.kind(), "{err}");
+
+        let applied = machine.applied_state().await?;
+        assert_eq!((meta_10.last_log_id, meta_10.last_membership.clone()), applied);
+        let current = machine.get_current_snapshot().await?.unwrap();
+        assert_eq!(meta_10, current.meta);
+        assert_eq!(&data_10, current.snapshot.get_ref());
+        assert_eq!((meta_10.last_log_id, 10), machine.read().await);
+    }
+
+    tracing::info!("install snapshot 20 with matching metadata: it replaces snapshot 10");
+    {
+        machine.install_snapshot(&meta_20, SnapshotData::new(data_20.clone())).await?;
+
+        let current = machine.get_current_snapshot().await?.unwrap();
+        assert_eq!(meta_20, current.meta);
+        assert_eq!(&data_20, current.snapshot.get_ref());
+        assert_eq!((meta_20.last_log_id, 20), machine.read().await);
     }
     Ok(())
 }

@@ -56,6 +56,12 @@ type Links = BTreeMap<(u64, u64), Arc<WireLink>>;
 /// It matches the responses that `Raft::stream_append()` keeps pending on the follower.
 const PIPELINE_CAPACITY: usize = 64;
 
+/// The node that [`Router::new_cluster`] initializes the cluster on.
+const BOOTSTRAP_NODE: NodeId = 0;
+
+/// The largest node ID that the cut-off set of [`Router::cut_off`] holds, one bit per ID.
+const MAX_NODE_ID: NodeId = u64::BITS as NodeId - 1;
+
 #[derive(Clone)]
 #[openraft::macros::since(version = "0.10.1", change = "optional application and directed-link profiles")]
 pub struct Router {
@@ -248,8 +254,25 @@ impl Router {
         self.cut.send_modify(|cut| *cut &= !cut_bit(node));
     }
 
+    /// Start one node for each of `voter_ids`, initialize the cluster on node 0, and wait until
+    /// every node applies the initial membership.
+    ///
+    /// It fails before it starts any node when `voter_ids` lacks node 0 or holds an ID above 63,
+    /// which [`Self::cut_off`] cannot represent.
+    #[openraft::macros::since(
+        version = "0.10.3",
+        change = "fail before starting nodes when node 0 is absent or an ID is above 63"
+    )]
     #[tracing::instrument(level = "debug", skip_all)]
     pub async fn new_cluster(&mut self, config: Arc<Config>, voter_ids: BTreeSet<NodeId>) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            voter_ids.contains(&BOOTSTRAP_NODE),
+            "voter IDs {voter_ids:?} lack the bootstrap node {BOOTSTRAP_NODE}"
+        );
+        if let Some(id) = voter_ids.last().filter(|id| **id > MAX_NODE_ID) {
+            anyhow::bail!("voter ID {id} is above {MAX_NODE_ID}, the largest ID the cut-off set holds");
+        }
+
         let mut rafts = BTreeMap::new();
 
         for id in voter_ids.iter() {
@@ -283,8 +306,8 @@ impl Router {
             *t = rafts.clone();
         }
 
-        tracing::info!("--- initializing single node cluster: {}", 0);
-        rafts.get_mut(&0).unwrap().initialize(voter_ids.clone()).await?;
+        tracing::info!("--- initializing single node cluster: {}", BOOTSTRAP_NODE);
+        rafts.get_mut(&BOOTSTRAP_NODE).unwrap().initialize(voter_ids.clone()).await?;
         let log_index = 1; // log 0: initial membership log
 
         tracing::info!(log_index, "--- wait for init node to become leader");
@@ -591,7 +614,10 @@ where E: fmt::Display {
 
 /// The bit of `node` in the cut-off set of [`Router::cut_off`].
 fn cut_bit(node: NodeId) -> u64 {
-    assert!(node < 64, "node {node} cannot be cut off: only nodes 0 to 63 can");
+    assert!(
+        node <= MAX_NODE_ID,
+        "node {node} cannot be cut off: only nodes 0 to 63 can"
+    );
     1 << node
 }
 
@@ -753,6 +779,59 @@ mod tests {
         assert_eq!(vec![1, 2, 3], items);
         assert!(elapsed >= delay, "delivered after {elapsed:?}");
         assert!(elapsed < delay * 2, "items waited for each other: {elapsed:?}");
+    }
+
+    /// A voter set without node 0 or with an ID above 63 fails before any node starts, and
+    /// noncontiguous IDs from 0 to 63 form a cluster.
+    #[tokio::test]
+    async fn new_cluster_rejects_unsupported_voter_ids_before_starting_nodes() -> anyhow::Result<()> {
+        let config = Config {
+            enable_tick: false,
+            enable_heartbeat: false,
+            enable_elect: false,
+            ..Config::default()
+        };
+        let config = Arc::new(config.validate()?);
+
+        let unsupported = [
+            (BTreeSet::new(), "lack the bootstrap node 0"),
+            (BTreeSet::from([1, 2]), "lack the bootstrap node 0"),
+            (BTreeSet::from([0, 64]), "voter ID 64 is above 63"),
+        ];
+        for (voter_ids, reason) in unsupported {
+            tracing::info!(
+                ?voter_ids,
+                "--- an unsupported voter set fails and leaves the router empty"
+            );
+            {
+                let mut router = Router::new();
+                let error = router.new_cluster(config.clone(), voter_ids.clone()).await.unwrap_err();
+                assert!(error.to_string().contains(reason), "{voter_ids:?}: {error}");
+                assert!(router.table.lock().unwrap().is_empty());
+                assert!(router.stores.lock().unwrap().is_empty());
+                assert!(router.machines.lock().unwrap().is_empty());
+            }
+        }
+
+        let voter_ids = BTreeSet::from([0, 5, 63]);
+        tracing::info!(
+            ?voter_ids,
+            "--- noncontiguous IDs up to 63 form a cluster, and each can be cut off"
+        );
+        {
+            let mut router = Router::new();
+            router.new_cluster(config, voter_ids.clone()).await?;
+            let started: BTreeSet<_> = router.table.lock().unwrap().keys().copied().collect();
+            assert_eq!(voter_ids, started);
+            for id in voter_ids.iter().copied() {
+                router.cut_off(id);
+                router.reconnect(id);
+            }
+            for id in voter_ids {
+                router.get_raft(id).shutdown().await?;
+            }
+        }
+        Ok(())
     }
 }
 

@@ -607,7 +607,9 @@ fn validate_schedule(args: &Args) -> anyhow::Result<()> {
         0.0
     };
     let transfer_seconds = args.transfer_leader_after_ms.map_or(0.0, |ms| ms as f64 / 1000.0);
-    let cut_ms = args.cut_follower_after_ms.unwrap_or(0) + args.cut_follower_ms.unwrap_or(0);
+    let cut_after_ms = args.cut_follower_after_ms.unwrap_or(0);
+    let cut_ms = cut_after_ms.checked_add(args.cut_follower_ms.unwrap_or(0));
+    let cut_ms = cut_ms.context("cut-follower-after-ms + cut-follower-ms overflows")?;
     let cut_seconds = cut_ms as f64 / 1000.0;
     let workload_seconds = write_seconds.max(read_seconds).max(transfer_seconds).max(cut_seconds);
     let idle = Duration::from_millis(args.read_delay_ms);
@@ -1423,6 +1425,31 @@ mod tests {
         ])?;
         let actual = validate(&args).map_err(|error| error.to_string());
         assert_eq!(Ok(()), actual);
+        Ok(())
+    }
+
+    #[test]
+    fn outage_end_must_be_representable_and_fit_the_deadline() -> anyhow::Result<()> {
+        let max = u64::MAX.to_string();
+        let below_max = (u64::MAX - 1).to_string();
+        let cases = [
+            (["1000", "2000"], Ok(())),
+            (
+                [below_max.as_str(), "1"],
+                Err("arrival schedule plus read delay exceeds the benchmark timeout"),
+            ),
+            (
+                [max.as_str(), "1"],
+                Err("cut-follower-after-ms + cut-follower-ms overflows"),
+            ),
+        ];
+        for ([after, outage], expected) in cases {
+            let flags = ["bench", "--cut-follower-after-ms", after, "--cut-follower-ms", outage];
+            let args = Args::try_parse_from(flags)?;
+            let actual = validate(&args).map_err(|error| error.to_string());
+            let expected = expected.map_err(String::from);
+            assert_eq!(expected, actual, "after {after} ms, cut for {outage} ms");
+        }
         Ok(())
     }
 

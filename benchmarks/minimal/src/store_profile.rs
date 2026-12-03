@@ -225,12 +225,16 @@ impl StateMachineStore {
 }
 
 impl StateMachine {
-    pub(super) fn trim_profile_ids(&mut self, capacity: usize) {
+    /// Evict the oldest logical IDs until at most `capacity` remain, and return whether any ID was
+    /// evicted.
+    pub(super) fn trim_profile_ids(&mut self, capacity: usize) -> bool {
+        let oversized = self.recent.len() > capacity;
         while self.recent.len() > capacity {
             let oldest = self.recent.pop_front().expect("oversized ID window");
             self.seen.remove(&oldest);
             self.evicted_ids += 1;
         }
+        oversized
     }
 
     fn apply_profile_entry(&mut self, entry: EntryOf<TypeConfig>, capacity: usize) {
@@ -386,6 +390,8 @@ mod budget_tests {
 
     use super::*;
 
+    /// A target with a smaller duplicate-ID window keeps the newest IDs that fit, and forwards the
+    /// same trimmed history that its own build encodes.
     #[tokio::test]
     async fn snapshot_restore_trims_the_target_id_window() -> anyhow::Result<()> {
         let profile = Arc::new(Profile {
@@ -393,27 +399,56 @@ mod budget_tests {
             duplicate_capacity: 8,
             ..Profile::default()
         });
-        let mut source = Arc::new(StateMachineStore::new().with_profile(profile.clone(), 0));
-        for index in 1..=4 {
-            let log = openraft::testing::log_id::<TypeConfig>(1, 0, index);
-            let request = profile.request(index)?;
-            let entry = EntryOf::<TypeConfig>::new(log, EntryPayload::Normal(request));
-            source.apply(futures::stream::iter([Ok((entry, None))])).await?;
-        }
-        let snapshot = source.build_snapshot().await?;
-        let target_profile = Profile {
-            duplicate_capacity: 2,
-            ..(*profile).clone()
+        let with_capacity = |duplicate_capacity| {
+            Arc::new(Profile {
+                duplicate_capacity,
+                ..(*profile).clone()
+            })
         };
-        let mut target = Arc::new(StateMachineStore::new().with_profile(Arc::new(target_profile), 1));
-        target.install_snapshot(&snapshot.meta, snapshot.snapshot).await?;
-        let restored = target.profile_state().await;
-        let actual: Vec<_> = restored.recent.into_iter().collect();
-        assert_eq!(vec![3, 4], actual);
-        assert_eq!(2, restored.evicted_ids);
-        let mut actual: Vec<_> = restored.seen.keys().copied().collect();
-        actual.sort_unstable();
-        assert_eq!(vec![3, 4], actual);
+
+        tracing::info!("apply IDs 1-4 on a source whose window holds 8 IDs, then build its snapshot");
+        let snapshot = {
+            let mut source = Arc::new(StateMachineStore::new().with_profile(profile.clone(), 0));
+            for index in 1..=4 {
+                let log = openraft::testing::log_id::<TypeConfig>(1, 0, index);
+                let request = profile.request(index)?;
+                let entry = EntryOf::<TypeConfig>::new(log, EntryPayload::Normal(request));
+                source.apply(futures::stream::iter([Ok((entry, None))])).await?;
+            }
+            source.build_snapshot().await?
+        };
+
+        tracing::info!("install it on a target whose window holds 2 IDs: it keeps IDs 3 and 4");
+        let (mut target, expected) = {
+            let mut target = Arc::new(StateMachineStore::new().with_profile(with_capacity(2), 1));
+            target.install_snapshot(&snapshot.meta, snapshot.snapshot).await?;
+            let restored = target.profile_state().await;
+            let actual: Vec<_> = restored.recent.iter().copied().collect();
+            assert_eq!(vec![3, 4], actual);
+            assert_eq!(2, restored.evicted_ids);
+            let mut actual: Vec<_> = restored.seen.keys().copied().collect();
+            actual.sort_unstable();
+            assert_eq!(vec![3, 4], actual);
+            (target, serde_json::to_value(restored)?)
+        };
+
+        tracing::info!("forward the target's snapshot to a peer whose window holds 4 IDs: it restores IDs 3 and 4");
+        {
+            let forwarded = target.get_current_snapshot().await?.unwrap();
+            let mut peer = Arc::new(StateMachineStore::new().with_profile(with_capacity(4), 2));
+            peer.install_snapshot(&forwarded.meta, forwarded.snapshot).await?;
+            let actual = serde_json::to_value(peer.profile_state().await)?;
+            assert_eq!(expected, actual);
+        }
+
+        tracing::info!("rebuild on the target and install it on another such peer: it restores IDs 3 and 4");
+        {
+            let built = target.build_snapshot().await?;
+            let mut peer = Arc::new(StateMachineStore::new().with_profile(with_capacity(4), 3));
+            peer.install_snapshot(&built.meta, built.snapshot).await?;
+            let actual = serde_json::to_value(peer.profile_state().await)?;
+            assert_eq!(expected, actual);
+        }
         Ok(())
     }
 
