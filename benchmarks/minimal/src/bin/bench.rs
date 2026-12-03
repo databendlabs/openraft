@@ -197,6 +197,12 @@ struct Args {
     #[arg(long, default_value_t = 0)]
     apply_entry_delay_us: u64,
 
+    /// Pay the I/O delay of each `apply()` call in a background task, with at most this many
+    /// pending per node: `apply()` publishes its entries and returns, and its responses wait for
+    /// the task. 0 pays the delay inside `apply()`.
+    #[arg(long, default_value_t = 0)]
+    apply_background_io: usize,
+
     /// Successful writes before measurement starts.
     #[arg(long, default_value_t = WARMUP_WRITES)]
     warmup_writes: usize,
@@ -261,6 +267,7 @@ struct BenchConfig {
     pub apply_read_delay_us: u64,
     pub apply_io_delay_us: u64,
     pub apply_entry_delay_us: u64,
+    pub apply_background_io: usize,
     pub warmup_writes: usize,
     pub arrival: arrival::ArrivalConfig,
     pub measurement: measurement::MeasurementConfig,
@@ -395,6 +402,7 @@ fn main() -> anyhow::Result<()> {
         apply_read_delay_us: args.apply_read_delay_us,
         apply_io_delay_us: args.apply_io_delay_us,
         apply_entry_delay_us: args.apply_entry_delay_us,
+        apply_background_io: args.apply_background_io,
         warmup_writes: args.warmup_writes,
         arrival: args.arrival.clone(),
         profile: args.profile.clone(),
@@ -417,6 +425,12 @@ fn validate(args: &Args) -> anyhow::Result<()> {
     args.profile.validate()?;
     if args.profile.profile && args.read_clients > 0 {
         ensure!(args.read_query, "profile readers require --read-query");
+    }
+    if args.profile.profile {
+        ensure!(
+            args.apply_background_io == 0,
+            "--apply-background-io does not apply to --profile"
+        );
     }
     validate_arrivals(args)?;
     validate_reads(args)?;
@@ -689,6 +703,7 @@ fn create_cluster(server_rt: &Runtime, bench_config: &BenchConfig) -> anyhow::Re
         let apply_io_delay = Duration::from_micros(bench_config.apply_io_delay_us);
         let apply_entry_delay = Duration::from_micros(bench_config.apply_entry_delay_us);
         let router = router.with_apply_delays(apply_read_delay, apply_io_delay, apply_entry_delay);
+        let router = router.with_apply_background_io(bench_config.apply_background_io);
         let mut router = router.with_profile(bench_config.profile.clone());
         router.new_cluster(config, bench_config.members.clone()).await?;
         let leader = router.get_raft(0);
@@ -1027,6 +1042,7 @@ async fn do_bench(
             "profile":profile_report,"window":window,"monitoring":monitoring,"memory":memory,"apply_metrics":apply_metrics,
             "command_counts":command_counts,"resolved_raft_config":resolved_config,"follower_lag":follower_lag,"leader_change":leader_change});
         report["catch_up"] = serde_json::to_value(&catch_up)?;
+        report["apply_background_io_tasks"] = router.apply_background_io_report();
         report["apply_pipeline"] = serde_json::to_value(apply_pipeline)?;
         println!("{report}");
         return Ok(());
@@ -1055,7 +1071,9 @@ async fn do_bench(
             "network_delay_us":bench_config.network_delay_us,"replication_read_delay_us":bench_config.replication_read_delay_us,
             "apply_read_delay_us":bench_config.apply_read_delay_us,"apply_io_delay_us":bench_config.apply_io_delay_us,
             "apply_entry_delay_us":bench_config.apply_entry_delay_us,"arrival":bench_config.arrival,"measurement":bench_config.measurement});
+        report["apply_background_io"] = serde_json::json!(bench_config.apply_background_io);
         report["catch_up"] = serde_json::to_value(&catch_up)?;
+        report["apply_background_io_tasks"] = router.apply_background_io_report();
         report["compiled_features"] = compiled_features();
         report["apply_pipeline"] = serde_json::to_value(apply_pipeline)?;
         println!("{report}");

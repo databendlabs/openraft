@@ -264,6 +264,9 @@ pub struct StateMachineStore {
     apply_io_delay: Duration,
     /// Simulated processing time of each applied entry, paid inside `apply()`.
     apply_entry_delay: Duration,
+    /// Pay `apply_io_delay` in background tasks instead of inside `apply()`; see
+    /// [`Self::with_apply_background_io`].
+    background_io: Option<BackgroundIo>,
     apply_observer: OnceLock<Arc<ApplyObserver>>,
     profile: Option<Arc<Profile>>,
     node: u64,
@@ -287,6 +290,7 @@ impl StateMachineStore {
             current_snapshot: RwLock::new(None),
             apply_io_delay: Duration::ZERO,
             apply_entry_delay: Duration::ZERO,
+            background_io: None,
             apply_observer: OnceLock::new(),
             profile: None,
             node: 0,
@@ -329,10 +333,32 @@ impl StateMachineStore {
     ///
     /// The cost is paid as one sleep, together with the I/O delay, rather than one sleep per
     /// entry: the total is the same, and one short sleep per entry would mostly measure the
-    /// wakeup cost of the blocking pool.
+    /// wakeup cost of the blocking pool. With [`Self::with_apply_background_io`], the entry delay
+    /// is still paid inside `apply()`, and only the I/O delay moves to a task.
     pub fn with_apply_entry_delay(mut self, delay: Duration) -> Self {
         self.apply_entry_delay = delay;
         self
+    }
+
+    /// Pay the I/O delay of each `apply()` call in a background task instead of inside the call,
+    /// with at most `limit` tasks pending at once; 0 pays it inside the call.
+    ///
+    /// `apply()` then applies its entries under the state-machine lock, pays their entry delay,
+    /// and releases the lock, which publishes them; it returns once a task slot is free. The task
+    /// pays the I/O delay and then sends the call's responses, after every earlier task has sent
+    /// its own. A task never changes the state machine: snapshots, which read the published
+    /// state, and snapshot installation need no coordination with it. A failed task makes the next
+    /// `apply()` call fail.
+    #[openraft::macros::since(version = "0.10.3")]
+    pub fn with_apply_background_io(mut self, limit: usize) -> Self {
+        self.background_io = (limit > 0).then(|| BackgroundIo::new(limit));
+        self
+    }
+
+    /// The pending background tasks observed so far, or `None` without background I/O.
+    #[openraft::macros::since(version = "0.10.3")]
+    pub fn background_io_report(&self) -> Option<serde_json::Value> {
+        self.background_io.as_ref().map(BackgroundIo::report)
     }
 
     fn notify_applied(&self, applied: Option<LogIdOf<TypeConfig>>, count: u32) {
@@ -581,7 +607,11 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
         if cfg!(feature = "realistic-profiles") && self.profile.is_some() {
             return self.apply_profile(entries).await;
         }
-        let delayed = !self.apply_io_delay.is_zero() || !self.apply_entry_delay.is_zero();
+        if let Some(background) = &self.background_io {
+            background.check()?;
+        }
+        let delayed =
+            !self.apply_io_delay.is_zero() || !self.apply_entry_delay.is_zero() || self.background_io.is_some();
         let mut delayed_responders = Vec::new();
         let mut entry_count: u32 = 0;
         let mut sm = self.sm.write().await;
@@ -605,6 +635,20 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
                     responder.send(ClientResponse {});
                 }
             }
+        }
+
+        if let Some(background) = &self.background_io {
+            blocking_delay(self.apply_entry_delay * entry_count).await?;
+            let last_applied = sm.last_applied_log;
+            drop(sm);
+            self.notify_applied(last_applied, entry_count);
+            let persist = blocking_delay(self.apply_io_delay);
+            let respond = move || {
+                for responder in delayed_responders {
+                    responder.send(ClientResponse {});
+                }
+            };
+            return background.submit(u64::from(entry_count), persist, respond).await;
         }
 
         if delayed {
@@ -822,6 +866,34 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn background_io_publishes_and_returns_before_the_io_delay() -> anyhow::Result<()> {
+        let delay = Duration::from_millis(500);
+        let sm = StateMachineStore::new().with_apply_io_delay(delay).with_apply_background_io(2);
+        let mut sm = Arc::new(sm);
+        let leader_id = LeaderId::new_committed(1, 0);
+        let log_id = LogIdOf::<TypeConfig>::new(leader_id, 3);
+        let entries: Vec<_> = (1..=3)
+            .map(|index| {
+                let log_id = LogIdOf::<TypeConfig>::new(leader_id, index);
+                let entry = EntryOf::<TypeConfig>::new_blank(log_id);
+                Ok((entry, None))
+            })
+            .collect();
+
+        sm.apply(stream::iter(entries)).await?;
+
+        let (applied, _) = sm.read().await;
+        assert_eq!(Some(log_id), applied);
+        let report = sm.background_io_report().expect("background I/O is on");
+        assert_eq!(
+            1, report["pending_batches_at_report"],
+            "the I/O delay ended before apply() returned"
+        );
+        assert_eq!(3, report["max_pending_entries"]);
+        Ok(())
+    }
+
     #[test]
     #[cfg(not(feature = "realistic-profiles"))]
     fn empty_request_keeps_its_zero_sized_drop_free_representation() -> anyhow::Result<()> {
@@ -840,6 +912,10 @@ mod tests {
 
 #[path = "store_profile.rs"]
 mod store_profile;
+
+mod background_io;
+
+use self::background_io::BackgroundIo;
 
 #[cfg(all(test, feature = "apply-pipeline"))]
 mod pipeline_tests;

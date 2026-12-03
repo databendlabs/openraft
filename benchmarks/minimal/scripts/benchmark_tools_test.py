@@ -128,6 +128,18 @@ class WorkloadTest(unittest.TestCase):
                     "node 0 apply calls": 0, "node 0 entries/apply p50": None, "node 0 entries/apply p90": None}
         self.assertEqual(expected, runner.measurements(report))
 
+    def test_background_io_reports_the_initial_leaders_pending_tasks(self):
+        report = {"write": {"operations_per_second": 10, "latency": None},
+                  "apply_background_io_tasks": {"0": {"mean_pending_batches": 1.5, "max_pending_batches": 2,
+                                                      "max_pending_entries": 300},
+                                                "1": {"mean_pending_batches": 1.0, "max_pending_batches": 1,
+                                                      "max_pending_entries": 9}}}
+        actual = runner.measurements(report)
+        self.assertEqual(1.5, actual["node 0 background I/O mean pending"])
+        self.assertEqual(2, actual["node 0 background I/O max pending"])
+        self.assertEqual(300, actual["node 0 background I/O max pending entries"])
+        self.assertEqual({}, runner.background_io_measurements({"apply_background_io_tasks": None}))
+
     def test_custom_comparisons_reject_outer_workload_overrides(self):
         command = ["compare.py", "--base", "HEAD", "--seed", "7", "--", "--latency", "-n", "10"]
         output = io.StringIO()

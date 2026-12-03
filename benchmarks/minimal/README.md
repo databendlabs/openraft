@@ -187,6 +187,41 @@ cargo build --release --bin bench
   --apply-read-delay-us 500 --apply-io-delay-us 500
 ```
 
+### Background apply I/O
+
+`--apply-background-io N` models a state machine that persists in the background with the
+current `apply()` API, the baseline that
+[#2351](https://github.com/databendlabs/openraft/issues/2351) asks for. With N above 0, each
+`apply()` call applies its entries under the state-machine lock, pays the entry delay, and
+releases the lock, which publishes the entries to readers. It then hands its I/O delay and its
+client responses to a task and returns, so Openraft can call `apply()` for the next batch while
+the I/O of earlier ones is pending. Without the flag, or with 0, the call pays both delays and
+sends its responses before it returns, holding the lock all the while.
+
+- **Bound:** at most N tasks are pending per node; `apply()` waits for a free slot before it
+  returns. A task is pending until it has sent its responses.
+- **Order:** the tasks pay their I/O delays concurrently, but each one sends its responses only
+  after every earlier task has sent its own, so acknowledged entries are always a prefix of the
+  log.
+- **Snapshots:** a task only waits and responds; it never changes the state machine. A snapshot
+  reads the published state, which may include entries whose I/O is pending, and a late task
+  cannot overwrite an installed snapshot. In a real store, a snapshot of state whose I/O is
+  pending is durable only if the snapshot itself is.
+- **Recovery:** the benchmark keeps everything in memory, so it does not model a crash. Applied
+  progress reaches Openraft when `apply()` returns, before the I/O finishes: a store that
+  recovers from its own durable state must still retain or replay the committed logs of the
+  entries whose I/O did not finish, as for a transient state machine.
+- **Failure:** a task whose I/O fails sends none of its responses, nor does any later task, and
+  the next `apply()` call returns the failure. If no later call arrives, nothing reports it:
+  the clients of the dropped responses get an error that no response arrived.
+
+The JSON report gives each node's tasks under `apply_background_io_tasks`: the tasks started,
+the most batches and entries pending at once, and the mean pending when a task started, itself
+included. `compare.py` reports the initial leader's as "node 0 background I/O" metrics. The
+counts cover the whole run, warmup included.
+
+The flag does not apply to `--profile`, whose transactions have their own delays.
+
 ### Apply latency below saturation
 
 In the saturated runs above every write waits in a queue anyway, so they cannot show whether
@@ -619,6 +654,7 @@ the source observer.
 --network-delay-us    One-way delay of every AppendEntries request and response [default: 0]
 --replication-read-delay-us Delay of every replication log read [default: 0]
 --apply-entry-delay-us State-machine delay of each applied entry [default: 0]
+--apply-background-io Pay each apply() call's I/O delay in a background task, at most N pending [default: 0]
 ```
 
 Numbers support underscores and unit suffixes: `1_000`, `100k`, `20m`, `1g`
