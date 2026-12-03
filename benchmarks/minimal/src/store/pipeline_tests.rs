@@ -1,6 +1,8 @@
 use std::sync::Mutex;
 
 use futures::FutureExt;
+use futures::StreamExt;
+use futures::stream;
 use openraft::Config;
 
 use super::*;

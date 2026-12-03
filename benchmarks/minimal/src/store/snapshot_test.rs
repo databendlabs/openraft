@@ -1,4 +1,5 @@
 use futures::FutureExt;
+use futures::stream;
 use openraft::testing::blank_ent;
 use openraft::testing::log_id;
 

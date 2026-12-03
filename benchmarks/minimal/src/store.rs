@@ -15,9 +15,6 @@ use std::time::Duration;
 use std::time::Instant;
 
 use futures::Stream;
-use futures::StreamExt;
-use futures::future::Either;
-use futures::stream;
 use openraft::OptionalSend;
 use openraft::RaftTypeConfig;
 use openraft::alias::DefaultEntryOf;
@@ -720,6 +717,7 @@ pub(crate) fn snapshot_bytes(data: SnapshotData) -> SnapshotBytes {
 
 #[cfg(test)]
 mod tests {
+    use futures::stream;
     use openraft::type_config::TypeConfigExt;
     use openraft::vote::RaftLeaderIdExt;
 
