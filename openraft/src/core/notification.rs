@@ -62,8 +62,8 @@ where C: RaftTypeConfig
         leader_vote: CommittedVoteOf<C>,
     },
 
-    /// The completion watch's forwarder delivers the first fatal local storage error to
-    /// [`RaftCore`](crate::core::RaftCore).
+    /// The first fatal local storage error, which [`RaftCore`](crate::core::RaftCore) reads from
+    /// the completion watch.
     StorageError { error: StorageError<C> },
 
     /// The latest successful local I/O completions from the completion watch.

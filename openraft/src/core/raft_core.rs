@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use display_more::DisplayOptionExt;
 use display_more::DisplaySliceExt;
+use futures_util::FutureExt;
 use tracing::Instrument;
 use tracing::Level;
 use tracing::Span;
@@ -23,7 +24,7 @@ use crate::async_runtime::Mutex;
 use crate::async_runtime::OneshotSender;
 use crate::async_runtime::Select2;
 use crate::async_runtime::Select3;
-use crate::async_runtime::Select4;
+use crate::async_runtime::Select5;
 use crate::async_runtime::TryRecvError;
 use crate::async_runtime::mpsc::BatchingReceiver;
 use crate::async_runtime::watch::WatchReceiver;
@@ -127,6 +128,7 @@ use crate::replication::replication_handle::ReplicationHandle;
 use crate::replication::snapshot_transmitter::SnapshotTransmitter;
 use crate::runtime::RaftRuntime;
 use crate::storage::IOCompletionKind;
+use crate::storage::IOCompletionReceiver;
 use crate::storage::IOCompletionSender;
 use crate::storage::IOCompletions;
 use crate::storage::IOFlushed;
@@ -304,9 +306,14 @@ where
 
     /// Sender for local I/O completions and the first storage error.
     ///
-    /// The completion forwarder reads this watch and sends [`Notification::LocalIO`] or
-    /// [`Notification::StorageError`] to RaftCore.
+    /// RaftCore reads this watch through [`Self::local_io_completion_rx`] and handles its value
+    /// as a [`Notification::LocalIO`] or a [`Notification::StorageError`].
     pub(crate) local_io_completion_tx: IOCompletionSender<C>,
+
+    /// The latest local I/O completions. `RaftCore` waits on this watch beside `notifications`
+    /// in its main loop, and reads it once per pass in [`Self::process_notification`]; see
+    /// [`Self::handle_io_completed`].
+    pub(crate) local_io_completion_rx: IOCompletionReceiver<C>,
 
     /// The watch channels that broadcast I/O and commit progress to replication tasks.
     pub(crate) io_broadcast: IoBroadcast<C>,
@@ -1507,26 +1514,27 @@ where
 
             // Check shutdown first so that a message flood in `tx_api` won't block shutting down.
             self.runtime_stats.end_core_busy(busy_since);
-            let selected = C::select4(
+            let selected = C::select5(
                 self.rx_control.changed(),
                 self.notifications.recv(),
+                self.local_io_completion_rx.changed(),
                 self.rx_install_snapshot.recv(),
                 self.rx_api.wait_non_empty(),
             )
             .await;
             busy_since = self.runtime_stats.begin_core_busy();
             match selected {
-                Select4::First(Ok(())) => {
+                Select5::First(Ok(())) => {
                     // A wake-up: the top of the loop reads the runtime switches again.
                     tracing::debug!("woken up through rx_control");
                 }
 
-                Select4::First(Err(_)) => {
+                Select5::First(Err(_)) => {
                     tracing::info!("rx_control is closed, shut down");
                     return Err(Fatal::Stopped);
                 }
 
-                Select4::Second(notify_res) => {
+                Select5::Second(notify_res) => {
                     match notify_res {
                         Some(notify) => self.handle_notification(notify)?,
                         None => {
@@ -1536,7 +1544,16 @@ where
                     };
                 }
 
-                Select4::Third(install_res) => {
+                Select5::Third(Ok(())) => {
+                    self.handle_io_completed()?;
+                }
+
+                Select5::Third(Err(_)) => {
+                    tracing::error!("the local I/O completion watch is closed");
+                    return Err(Fatal::Stopped);
+                }
+
+                Select5::Fourth(install_res) => {
                     match install_res {
                         Some(req) => self.handle_install_full_snapshot_request(*req),
                         None => {
@@ -1546,7 +1563,7 @@ where
                     };
                 }
 
-                Select4::Fourth(non_empty) => {
+                Select5::Fifth(non_empty) => {
                     if !non_empty {
                         tracing::info!("all rx_api senders are dropped");
                         return Err(Fatal::Stopped);
@@ -1579,6 +1596,45 @@ where
 
             self.run_engine_commands().await?;
         }
+    }
+
+    /// Handle the latest local I/O completions, which the watch has just reported as changed.
+    ///
+    /// Reading the watch here replaces a forwarder task that slept until 1 µs after it woke and
+    /// then sent the value through `notifications`. The sleep and the task were measured for #2602
+    /// on the write-path rows of `benchmarks/minimal`, in the
+    /// [write-path wakeups report](https://github.com/databendlabs/openraft/blob/main/benchmarks/reports/2026-12-03-write-path-wakeups/report-full.md):
+    ///
+    /// - Forwarding each completion at once, without the sleep, changed no row.
+    /// - Removing the task, as here, gave 3.4 to 4.6% more writes/s only in rows with no storage or
+    ///   network delay, and nothing in rows with delays.
+    ///
+    /// # Ordering
+    ///
+    /// RaftCore reads the watch itself, so it may handle a completion before notifications that
+    /// were queued earlier. That is safe because handling local I/O does not depend on its order
+    /// relative to other notifications. Code added later must keep it that way:
+    ///
+    /// - The watch only advances. [`IOCompletionSender`] keeps the newest [`IOId`] of each kind and
+    ///   the first storage error, and [`Self::handle_local_io`] ignores progress that is not newer
+    ///   than what it has recorded.
+    /// - Log appends, saved votes, I/O progress updates and installed snapshots all advance the
+    ///   flushed I/O position through this watch, so none of them can overtake another. A purge
+    ///   reports through `notifications`, but it advances only the purge progress.
+    /// - The other notifications come from replication streams, the state machine worker and the
+    ///   snapshot path. They run as separate tasks, with no fixed order relative to a flush: with
+    ///   the forwarder, a flush that completed sooner, or a task that sent later, gave the same
+    ///   order.
+    /// - [`Self::handle_local_io`] checks a completion against the current state. It records the
+    ///   persisted stage only while the log still holds the entry, and it updates the leader's
+    ///   local progress only for the current leader's vote.
+    fn handle_io_completed(&mut self) -> Result<(), Fatal<C>> {
+        let result = self.local_io_completion_rx.borrow_and_update().clone();
+        let notification = match result {
+            Ok(completed) => Notification::LocalIO { completed },
+            Err(error) => Notification::StorageError { error },
+        };
+        self.handle_notification(notification)
     }
 
     /// Process RaftMsg up to the budget, yielding to ready notifications in eager mode.
@@ -1654,6 +1710,16 @@ where
         self.runtime_stats.notification_budget.record(at_most);
 
         let mut processed = 0u64;
+
+        // Read a local I/O completion that arrived while this pass was busy, without waiting.
+        if let Some(changed) = self.local_io_completion_rx.changed().now_or_never() {
+            if changed.is_err() {
+                tracing::error!("the local I/O completion watch is closed");
+                return Err(Fatal::Stopped);
+            }
+            self.handle_io_completed()?;
+            processed += 1;
+        }
 
         for _i in 0..at_most {
             let res = self.notifications.try_recv();
@@ -3034,9 +3100,8 @@ where
                 // the task records the error on the local I/O completion watch before dropping
                 // the receiving end of that command channel.
                 //
-                // RaftCore's command send can fail before it receives `Notification::StorageError`
-                // from `io_completion_forwarder`. The forwarder may still be waiting for space on
-                // RaftCore's bounded notification channel. Read the error directly from the watch.
+                // This loop does not wait on the completion watch, so the command send can fail
+                // before RaftCore has read the error. Read it directly from the watch.
                 Select3::Second(Err(_)) => {
                     if let Some(error) = self.local_io_completion_tx.first_error() {
                         return Err(Fatal::StorageError(error));

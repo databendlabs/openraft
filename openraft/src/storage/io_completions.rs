@@ -6,7 +6,7 @@ use crate::storage::IOCompletionKind::AppendEntries;
 /// The latest successful I/O completions carried in a [`Notification::LocalIO`].
 ///
 /// The completion watch keeps only its latest value. Node 1 can flush membership log
-/// `(term 0, node 1, index 0)` and then save its term-1 vote before the forwarder reads the watch.
+/// `(term 0, node 1, index 0)` and then save its term-1 vote before RaftCore reads the watch.
 /// Keeping both [`IOId`]s lets RaftCore record [`Stage::Persisted`] for the entry and advance
 /// its flushed I/O to the saved vote from the same notification. Each field is `None` until its
 /// first report.

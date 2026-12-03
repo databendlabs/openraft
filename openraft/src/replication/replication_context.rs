@@ -160,7 +160,7 @@ where C: RaftTypeConfig
     /// Store a failed read of the local log or snapshot on the I/O completion watch.
     ///
     /// The replication task records the error synchronously. The watch retains it if the
-    /// transport drops the request stream while the forwarder waits to notify [`RaftCore`].
+    /// transport drops the request stream before [`RaftCore`] reads the watch.
     ///
     /// [`RaftCore`]: crate::core::RaftCore
     pub(crate) fn notify_storage_error(&self, error: StorageError<C>) {

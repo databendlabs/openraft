@@ -145,7 +145,6 @@ use crate::raft::raft_inner::RaftInner;
 pub use crate::raft::runtime_config_handle::RuntimeConfigHandle;
 use crate::raft::trigger::Trigger;
 use crate::raft_state::IOId;
-use crate::storage::IOCompletionReceiver;
 use crate::storage::IOCompletionSender;
 use crate::storage::RaftLogStorage;
 use crate::storage::RaftStateMachine;
@@ -439,68 +438,6 @@ where
     }
 }
 
-/// Forward local I/O completion watch values to RaftCore's notification channel.
-///
-/// Wait for a watch change and read the latest value after the batching deadline. Send one
-/// notification for that value. The forwarder returns after reporting the first storage error.
-///
-/// The sleep and the task itself were measured for #2602 on the write-path rows of
-/// `benchmarks/minimal`, in the
-/// [write-path wakeups report](https://github.com/databendlabs/openraft/blob/main/benchmarks/reports/2026-12-03-write-path-wakeups/report-full.md):
-///
-/// - Forwarding each completion at once, without the sleep, changed no row.
-/// - Removing this task, with `RaftCore` waiting on the watch beside its notification channel, gave
-///   3.4 to 4.6% more writes/s only in rows with no storage or network delay, and nothing in rows
-///   with delays. It also stops ordering a completion after the notifications sent before it.
-///
-/// The diffs of both experiments are in that report's `results/`.
-async fn io_completion_forwarder<C>(
-    mut rx_io: IOCompletionReceiver<C>,
-    weak_tx_notify: MpscWeakSenderOf<C, Notification<C>>,
-) where
-    C: RaftTypeConfig,
-{
-    const BATCH_INTERVAL: Duration = Duration::from_micros(1);
-
-    loop {
-        let deadline = C::now() + BATCH_INTERVAL;
-
-        // Wait for IO completion notification
-        if rx_io.changed().await.is_err() {
-            // Watch sender dropped, exit forwarder
-            tracing::debug!("IO completion watch channel closed, forwarder exiting");
-            break;
-        }
-
-        let now = C::now();
-        if now < deadline {
-            C::sleep_until(deadline).await;
-        }
-
-        // Read the latest value after batching interval
-        let result = rx_io.borrow_and_update().clone();
-
-        // Try to upgrade weak sender
-        let Some(tx) = weak_tx_notify.upgrade() else {
-            tracing::debug!("Notification channel closed, forwarder exiting");
-            break;
-        };
-
-        let completed = match result {
-            Ok(completed) => completed,
-            Err(error) => {
-                let _ = tx.send(Notification::StorageError { error }).await;
-                return;
-            }
-        };
-        let notification = Notification::LocalIO { completed };
-        if let Err(e) = tx.send(notification).await {
-            tracing::warn!("failed to forward IO completion: {}", e.0);
-            return;
-        }
-    }
-}
-
 impl<C, SM> Raft<C, SM>
 where
     C: RaftTypeConfig,
@@ -623,9 +560,6 @@ where
 
         let (local_io_completion_tx, local_io_completion_rx) = IOCompletionSender::channel();
 
-        // Create weak sender for forwarder before moving tx_notify into RaftCore
-        let weak_tx_notify = tx_notify.downgrade();
-
         let (tx_progress, progress_watcher) = IoProgressWatcher::new();
         let (tx_control, rx_control) = C::watch_channel(());
 
@@ -731,6 +665,7 @@ where
                     notifications: NotificationChannel::new(tx_notify, rx_notify),
 
                     local_io_completion_tx,
+                    local_io_completion_rx,
                     io_broadcast: IoBroadcast {
                         accepted: io_accepted_tx,
                         submitted: io_submitted_tx,
@@ -752,9 +687,6 @@ where
 
                     span: core_span,
                 };
-
-                // Spawn forwarder task to bridge Watch channel to notification channel
-                let _forwarder_handle = C::spawn(io_completion_forwarder::<C>(local_io_completion_rx, weak_tx_notify));
 
                 StepDownWatcher::<C>::spawn(
                     rx_server_metrics.clone(),

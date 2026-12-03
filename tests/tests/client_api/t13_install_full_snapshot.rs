@@ -1,5 +1,9 @@
+use std::time::Duration;
+
 use openraft::Config;
 use openraft::Vote;
+use openraft::type_config::TypeConfigExt;
+use openraft_memstore::TypeConfig;
 
 use crate::fixtures::RaftRouter;
 use crate::fixtures::log_id;
@@ -84,6 +88,8 @@ async fn install_full_snapshot() -> anyhow::Result<()> {
     {
         let n2 = router.get_raft_handle(&2)?;
         let previous_contact = n2.with_raft_state(|s| s.last_leader_contact()).await?;
+        tracing::info!("let the simulated clock move past node-2's last leader contact");
+        TypeConfig::sleep(Duration::from_millis(1)).await;
 
         let resp = n2.install_full_snapshot(Vote::new_committed(1, 0), snap.clone()).await?;
         assert_eq!(Vote::new_committed(1, 0), resp.vote,);
