@@ -82,8 +82,44 @@ pub fn example_config() -> Config {
 /// [`openraft::Raft::new`] rebuilds the state machine before it returns, so the
 /// returned [`StateMachineStore`] already holds every entry the WAL had
 /// committed.
+///
+/// # Errors
+///
+/// Returns an error of kind [`io::ErrorKind::InvalidInput`], before opening
+/// the WAL, when `config.max_in_snapshot_log_to_keep` is not `u64::MAX`.
+/// `sm-mem` keeps its snapshots in memory, so after a restart the WAL is the
+/// only copy of the applied entries. A finite limit lets Openraft purge the
+/// WAL after each snapshot this node builds, automatically or through
+/// [`Trigger::snapshot`](openraft::raft::trigger::Trigger::snapshot).
+///
+/// # Limitations
+///
+/// Two purges ignore `max_in_snapshot_log_to_keep`, so this check cannot
+/// prevent them:
+///
+/// - [`Trigger::purge_log`](openraft::raft::trigger::Trigger::purge_log) deletes the entries up to
+///   the given index that a snapshot covers.
+/// - Installing a snapshot received from the leader deletes the entries that the snapshot covers. A
+///   leader sends one only to a follower that needs entries the leader has purged.
+///
+/// After either purge, the next [`new_raft_node`] on the same `data_dir`
+/// fails: the WAL no longer holds the entries the fresh state machine must
+/// re-apply.
 pub async fn new_raft_node(node_id: NodeId, data_dir: String, config: Config) -> io::Result<(Raft, StateMachineStore)> {
     let config = config.validate().map_err(io::Error::other)?;
+
+    if config.max_in_snapshot_log_to_keep != u64::MAX {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "max_in_snapshot_log_to_keep is {}, but must be u64::MAX: \
+                 sm-mem loses its snapshots on restart, \
+                 so the WAL must keep every entry to rebuild the state machine",
+                config.max_in_snapshot_log_to_keep
+            ),
+        ));
+    }
+
     let config = Arc::new(config);
 
     let log_store = LogStore::open(data_dir)?;
@@ -101,7 +137,7 @@ fn new_http_server(app: Arc<App>) -> app_http::Server<App> {
     app_http::Server::new(app)
         .add_openraft_routes()
         .post("/read", http_api::read)
-        .post("/linearizable_read", http_api::linearizable_read)
+        .post_raft("/linearizable_read", http_api::linearizable_read)
         .post("/follower_read", http_api::follower_read)
 }
 

@@ -51,7 +51,7 @@ fn http(app: Arc<rocks::app::App>) -> Server<rocks::app::App> {
         .add_openraft_routes()
         .benchmark_routes("rocks", 0)
         .post("/read", rocks::http_api::read)
-        .post("/linearizable_read", rocks::http_api::linearizable_read)
+        .post_raft("/linearizable_read", rocks::http_api::linearizable_read)
         .post("/follower_read", follower_read)
 }
 

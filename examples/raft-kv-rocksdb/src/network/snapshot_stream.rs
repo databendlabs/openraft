@@ -1,6 +1,7 @@
 //! The wire format of one snapshot transfer: length-prefixed MessagePack messages.
 //!
-//! The first message is the `(vote, meta)` pair; every following message is one [`DirFrame`].
+//! The first message is the `(vote, meta)` pair; every following message is one
+//! [`DirFrame`](dir_transfer::DirFrame).
 //!
 //! No message may be longer than `MAX_MESSAGE_SIZE`, and the sender checks this limit as the
 //! receiver does, so the sender fails on a message that the receiver would reject. `dir-transfer`
@@ -13,9 +14,7 @@ use std::io;
 use bytes::BufMut;
 use bytes::Bytes;
 use bytes::BytesMut;
-use dir_transfer::DirFrame;
 use dir_transfer::DirFrameProducer;
-use dir_transfer::FrameSource;
 use futures::StreamExt;
 use futures::TryStreamExt;
 use futures::stream;
@@ -141,12 +140,6 @@ impl BodySource {
         let mut payload = vec![0; len];
         self.reader.read_exact(&mut payload).await?;
         rmp_serde::from_slice(&payload).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-    }
-}
-
-impl FrameSource for BodySource {
-    async fn recv_frame(&mut self) -> io::Result<DirFrame> {
-        self.recv().await
     }
 }
 

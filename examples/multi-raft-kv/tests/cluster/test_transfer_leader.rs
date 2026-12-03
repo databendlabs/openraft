@@ -78,7 +78,7 @@ fn test_transfer_leader_to_lagging_node() {
             .await
             .expect("node 1 sends a transfer request to node 2");
 
-            let req: TransferLeaderRequest<TypeConfig> = decode(&transfer_msg.payload);
+            let req: TransferLeaderRequest<TypeConfig> = decode(&transfer_msg.payload).unwrap();
             assert_eq!(Some(&users), transfer_msg.group_id.as_ref());
             assert_eq!(&2, req.to_node_id());
             assert_eq!(Some(&written), req.last_log_id());
@@ -127,7 +127,7 @@ fn test_transfer_leader_to_lagging_node() {
                 .await
                 .unwrap();
 
-            let metrics: Result<RaftMetrics, Infallible> = decode(&rx.await.unwrap());
+            let metrics: Result<RaftMetrics, Infallible> = decode(&rx.await.unwrap().unwrap()).unwrap();
             assert_eq!(2, metrics.unwrap().id);
 
             let transfer = transfer_rx.try_recv();
@@ -162,7 +162,8 @@ fn test_transfer_leader_to_lagging_node() {
         );
         {
             let response = transfer_rx.await.unwrap();
-            let res: Result<TransferLeaderResponse<TypeConfig>, RaftError> = decode(&response);
+            let res: Result<TransferLeaderResponse<TypeConfig>, RaftError> =
+                decode(response.as_ref().unwrap()).unwrap();
             assert_eq!(Ok(Ok(())), res);
 
             // Node 1 may have stopped waiting for the response.

@@ -70,6 +70,12 @@ The client and server handlers use these endpoints:
 Requests and responses are JSON. The response body is a serialized
 `Result<T, E>`; Raft-level errors are returned in that body.
 
+The server reads the body only of these endpoints, and only up to a limit. An
+`/append` or `/vote` body may hold `Server::max_body_size()` bytes, 4 MiB by
+default. A `/snapshot` body may also hold the JSON of one snapshot chunk: 4
+bytes for each byte of the node's `Config::snapshot_max_chunk_size`. The server
+answers a larger body with `413 Payload Too Large`.
+
 ## Error Mapping
 
 The implementation does not retry RPCs itself. It maps connection failures to

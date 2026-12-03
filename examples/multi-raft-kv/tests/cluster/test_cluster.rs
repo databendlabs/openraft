@@ -94,11 +94,17 @@ fn test_multi_raft_cluster() {
         TypeConfig::spawn(node1.run());
         TypeConfig::spawn(node2.run());
 
-        run_test(&node1_rafts, &node2_rafts, &node1_batcher, &group_ids).await;
+        run_test(&router, &node1_rafts, &node2_rafts, &node1_batcher, &group_ids).await;
     });
 }
 
-async fn run_test(node1_rafts: &[Raft], node2_rafts: &[Raft], node1_batcher: &AppendBatcher, group_ids: &[GroupId]) {
+async fn run_test(
+    router: &Router,
+    node1_rafts: &[Raft],
+    node2_rafts: &[Raft],
+    node1_batcher: &AppendBatcher,
+    group_ids: &[GroupId],
+) {
     // Wait for servers to start up
     TypeConfig::sleep(Duration::from_millis(200)).await;
 
@@ -176,6 +182,17 @@ async fn run_test(node1_rafts: &[Raft], node2_rafts: &[Raft], node1_batcher: &Ap
             group_ids[i]
         );
     }
+
+    // =========================================================================
+    // Read through the node's read endpoint
+    // =========================================================================
+    println!("\n=== Reading user:1 through Node 1's /app/read ===\n");
+
+    // The read waits for Node 1 to apply its read log ID, then returns the stored value.
+    let resp: types_kv::Response = router.send(1, &group_ids[0], "/app/read", "user:1".to_string()).await.unwrap();
+    let value = resp.value.map(|v| v.value);
+    println!("  ✓ Group 'users': user:1={:?}", value);
+    assert_eq!(value.as_deref(), Some("Alice"));
 
     // =========================================================================
     // Verify heartbeats share batches

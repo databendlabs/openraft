@@ -125,8 +125,19 @@ where
     let mut offset_writer = OffsetWriter::new(&mut w);
 
     rmp_serde::encode::write_named(&mut offset_writer, value).map_err(|e| {
-        let msg = format!("{e}; when:(encode {})", type_name::<T>());
-        io::Error::new(io::ErrorKind::InvalidData, msg)
+        // A failed write to `w` surfaces as `InvalidValueWrite`, which wraps the
+        // writer's own error. Its kind is carried over, so that the caller can
+        // tell a writer failure from a value that cannot be serialized.
+        let (kind, reason) = match e {
+            rmp_serde::encode::Error::InvalidValueWrite(write_err) => {
+                let io_err = io::Error::from(write_err);
+                (io_err.kind(), format!("invalid value write: {io_err}"))
+            }
+            e => (io::ErrorKind::InvalidData, e.to_string()),
+        };
+
+        let msg = format!("{reason}; when:(encode {})", type_name::<T>());
+        io::Error::new(kind, msg)
     })?;
 
     Ok(offset_writer.offset())

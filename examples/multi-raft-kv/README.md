@@ -49,8 +49,10 @@ A string identifier that uniquely identifies each Raft group (e.g., "users", "or
 Multiple Raft groups share the same network infrastructure (`Router`), reducing connection overhead. Messages are routed to the correct group using the `group_id`.
 
 Each node's dispatcher, `Node::run()` in `app.rs`, handles the messages of its inbox one at a
-time. It runs a transfer-leader request in a task of its own, because the designated successor
-waits for log entries that reach it through the same inbox.
+time. It runs a request whose reply waits for other nodes in a task of its own: a client write or
+read, an add-learner, a membership change, or a transfer-leader request. Awaited in the
+dispatcher, such a request would stop the node from receiving the messages of its other groups,
+and the nodes it waits for may need those messages before they can answer.
 
 ### Independent Consensus
 Each group runs its own Raft consensus independently:
@@ -102,5 +104,7 @@ multi-raft-kv/
     └── cluster/
         ├── main.rs
         ├── test_cluster.rs   # Integration tests
-        └── test_transfer_leader.rs  # Leader transfer to a lagging node
+        ├── test_transfer_leader.rs  # Leader transfer to a lagging node
+        ├── test_type_mismatch.rs  # A request or reply of the wrong type fails only itself
+        └── test_waiting_write.rs  # A waiting client write lets other groups go on
 ```

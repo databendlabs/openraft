@@ -97,6 +97,15 @@ where C: RaftTypeConfig
             }
         })?;
 
+        // The server answers a request it could not handle with a non-success status. Such a
+        // response is no RPC reply, even when its body decodes as one, so it is never decoded.
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(RPCError::Network(NetworkError::from_string(format!(
+                "HTTP {status} from {url}"
+            ))));
+        }
+
         let res: Result<Resp, Err> = resp.json().await.map_err(|e| NetworkError::new(&e))?;
         // println!(
         //     "<<< network recv reply from {}: {}",
@@ -146,5 +155,152 @@ where C: RaftTypeConfig
     ) -> Result<VoteResponse<C>, RPCError<C, RaftError<C>>> {
         let res = self.request::<_, _, Infallible>("vote", req, &option).await.map_err(RPCError::with_raft_error)?;
         Ok(res.unwrap())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+    use std::time::Duration;
+
+    use bytes::Bytes;
+    use http_body_util::BodyExt;
+    use http_body_util::Full;
+    use hyper::Request;
+    use hyper::Response;
+    use hyper::StatusCode;
+    use hyper::body::Incoming;
+    use hyper::server::conn::http1;
+    use hyper::service::service_fn;
+    use hyper_util::rt::TokioIo;
+    use openraft::StoredMembership;
+    use openraft::Vote;
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    openraft::declare_raft_types!(TypeConfig);
+
+    /// Starts an HTTP server that answers every request with `status` and `body` encoded as JSON,
+    /// and returns a [`Network`] to node 1 that sends to it.
+    async fn serve<T>(status: StatusCode, body: &T) -> Result<Network<TypeConfig>, Box<dyn Error>>
+    where T: Serialize {
+        let body = Bytes::from(serde_json::to_vec(body)?);
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?.to_string();
+
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let body = body.clone();
+                let service = service_fn(move |req: Request<Incoming>| {
+                    let body = body.clone();
+                    async move {
+                        // Read the whole request, so that closing the connection does not reset it
+                        // before the client reads the response.
+                        req.into_body().collect().await?;
+                        let mut resp = Response::new(Full::new(body));
+                        *resp.status_mut() = status;
+                        Ok::<_, hyper::Error>(resp)
+                    }
+                });
+                tokio::spawn(http1::Builder::new().serve_connection(TokioIo::new(stream), service));
+            }
+        });
+
+        Ok(Network {
+            addr,
+            client: Client::builder().no_proxy().build()?,
+            target: 1,
+        })
+    }
+
+    fn option() -> RPCOption {
+        RPCOption::new(Duration::from_secs(5))
+    }
+
+    fn snapshot_request() -> InstallSnapshotRequest<TypeConfig> {
+        InstallSnapshotRequest {
+            vote: Vote::new_committed(1, 2),
+            meta: SnapshotMeta {
+                last_log_id: None,
+                last_membership: StoredMembership::default(),
+                snapshot_id: "snap".to_string(),
+            },
+            offset: 0,
+            data: vec![1, 2, 3],
+            done: true,
+        }
+    }
+
+    /// The transport error of a 500 response from `network` to `endpoint`.
+    fn internal_server_error<E>(network: &Network<TypeConfig>, endpoint: &str) -> RPCError<TypeConfig, E>
+    where E: Error {
+        RPCError::Network(NetworkError::from_string(format!(
+            "HTTP 500 Internal Server Error from http://{}/{endpoint}",
+            network.addr
+        )))
+    }
+
+    /// A 500 response does not grant the vote, even when its body is a granting reply.
+    #[tokio::test]
+    async fn non_success_status_does_not_grant_a_vote() -> Result<(), Box<dyn Error>> {
+        let granted = VoteResponse::<TypeConfig>::new(Vote::new(1, 2), None, true);
+        let mut network = serve(StatusCode::INTERNAL_SERVER_ERROR, &Ok::<_, Infallible>(granted)).await?;
+
+        let res = network.vote(VoteRequest::new(Vote::new(1, 2), None), option()).await;
+
+        assert_eq!(Err(internal_server_error(&network, "vote")), res);
+        Ok(())
+    }
+
+    /// A 500 response does not acknowledge the entries, even when its body is a success reply.
+    #[tokio::test]
+    async fn non_success_status_does_not_acknowledge_entries() -> Result<(), Box<dyn Error>> {
+        let success = AppendEntriesResponse::<TypeConfig>::Success;
+        let mut network = serve(StatusCode::INTERNAL_SERVER_ERROR, &Ok::<_, Infallible>(success)).await?;
+
+        let req = AppendEntriesRequest {
+            vote: Vote::new_committed(1, 2),
+            prev_log_id: None,
+            entries: vec![],
+            leader_commit: None,
+        };
+        let res = network.append_entries(req, option()).await;
+
+        assert_eq!(Err(internal_server_error(&network, "append")), res);
+        Ok(())
+    }
+
+    /// A 500 response does not acknowledge the snapshot chunk, even when its body is a success
+    /// reply.
+    #[tokio::test]
+    async fn non_success_status_does_not_acknowledge_a_snapshot_chunk() -> Result<(), Box<dyn Error>> {
+        let installed = InstallSnapshotResponse::<TypeConfig> {
+            vote: Vote::new_committed(1, 2),
+        };
+        let body = Ok::<_, InstallSnapshotError>(installed);
+        let mut network = serve(StatusCode::INTERNAL_SERVER_ERROR, &body).await?;
+
+        let res = network.install_snapshot(snapshot_request(), option()).await;
+
+        assert_eq!(Err(internal_server_error(&network, "snapshot")), res);
+        Ok(())
+    }
+
+    /// A `SnapshotMismatch` in a 200 response reaches the caller as a typed remote error.
+    #[tokio::test]
+    async fn snapshot_mismatch_stays_a_typed_remote_error() -> Result<(), Box<dyn Error>> {
+        let mismatch = SnapshotMismatch {
+            expect: SnapshotSegmentId::from(("snap", 3)),
+            got: SnapshotSegmentId::from(("snap", 0)),
+        };
+        let body = Err::<InstallSnapshotResponse<TypeConfig>, _>(InstallSnapshotError::from(mismatch.clone()));
+        let mut network = serve(StatusCode::OK, &body).await?;
+
+        let res = network.install_snapshot(snapshot_request(), option()).await;
+
+        let want = RemoteError::new(1, RaftError::APIError(InstallSnapshotError::SnapshotMismatch(mismatch)));
+        assert_eq!(Err(RPCError::RemoteError(want)), res);
+        Ok(())
     }
 }

@@ -7,6 +7,7 @@ use raft_kv_log_wal_sm_mem as wal;
 use wal::TypeConfig;
 use wal::typ::Infallible;
 use wal::typ::LinearizableReadError;
+use wal::typ::RaftError;
 
 use crate::Options;
 use crate::faults::Faults;
@@ -51,7 +52,7 @@ fn http(app: Arc<App>, apply_delay_us: u64) -> Server<App> {
         .add_openraft_routes()
         .benchmark_routes("wal", apply_delay_us)
         .post("/read", read)
-        .post("/linearizable_read", linearizable_read)
+        .post_raft("/linearizable_read", linearizable_read)
         .post("/follower_read", follower_read)
 }
 
@@ -63,7 +64,7 @@ async fn read(app: Arc<App>, key: String) -> Result<types_kv::Response, Infallib
     Ok(types_kv::Response { value })
 }
 
-async fn linearizable_read(app: Arc<App>, key: String) -> Result<types_kv::Response, LinearizableReadError> {
+async fn linearizable_read(app: Arc<App>, key: String) -> Result<types_kv::Response, RaftError<LinearizableReadError>> {
     app.ensure_linearizable().await?;
     let value = app.data.get(&key).await;
     Ok(types_kv::Response { value })

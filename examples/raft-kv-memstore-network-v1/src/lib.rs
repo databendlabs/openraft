@@ -73,7 +73,7 @@ pub async fn run_raft_node(app: Arc<App>) -> std::io::Result<()> {
     let app_server = app_http::Server::new(app)
         .add_openraft_routes()
         .post("/read", api::read)
-        .post("/linearizable_read", api::linearizable_read)
+        .post_raft("/linearizable_read", api::linearizable_read)
         .run(api_addr);
 
     tokio::try_join!(raft_server, app_server)?;

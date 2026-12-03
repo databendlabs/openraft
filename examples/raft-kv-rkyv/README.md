@@ -165,6 +165,9 @@ amplification while preserving the same entry/payload and recovery contracts.
   have independent allocations with byte-identical archives.
 - Cloning an archive and changing an entry's log ID do not copy its payload.
 - Snapshot round trips preserve archived values and membership/applied metadata.
+- The transport reports an absent or stopped target as `Unreachable`, an elapsed
+  deadline as a `Timeout` that names the RPC and its target, and a codec failure as
+  a `Network` error that keeps the codec's cause.
 - Malformed/truncated archives, unknown wire versions, and trailing bytes are
   rejected rather than exposed as archived references.
 - The persistent store passes OpenRaft's storage test suite.

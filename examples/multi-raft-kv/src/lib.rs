@@ -56,8 +56,13 @@ pub fn encode<T: serde::Serialize>(t: T) -> String {
     serde_json::to_string(&t).unwrap()
 }
 
-pub fn decode<T: serde::de::DeserializeOwned>(s: &str) -> T {
-    serde_json::from_str(s).unwrap()
+/// Decode a `T` from the JSON in `s`.
+///
+/// It returns an error when `s` holds another type, such as a request sent to the wrong path, or a
+/// reply read as the wrong response type.
+pub fn decode<T>(s: &str) -> Result<T, serde_json::Error>
+where T: serde::de::DeserializeOwned {
+    serde_json::from_str(s)
 }
 
 /// How often a leader sends heartbeats, in milliseconds.

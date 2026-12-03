@@ -18,6 +18,13 @@ use crate::typ::RaftError;
 pub type NodeTx = mpsc::Sender<NodeMessage>;
 pub type NodeRx = mpsc::Receiver<NodeMessage>;
 
+/// The reply to a [`NodeMessage`]: the JSON response of the handler of its path, or the error
+/// from decoding its payload as the request type of that path.
+///
+/// A node that cannot decode a request replies with this error without acting on the request, and
+/// goes on with its next message.
+pub type NodeReply = Result<String, serde_json::Error>;
+
 #[derive(Debug)]
 pub struct RouterError(pub String);
 
@@ -36,7 +43,7 @@ pub struct NodeMessage {
     pub group_id: Option<GroupId>,
     pub path: String,
     pub payload: String,
-    pub response_tx: oneshot::Sender<String>,
+    pub response_tx: oneshot::Sender<NodeReply>,
 }
 
 /// Multi-Raft Router with per-node connection sharing.
@@ -67,6 +74,9 @@ impl Router {
     }
 
     /// Send a request to a specific (node, group).
+    ///
+    /// A `req` that the node cannot decode as the request type of `path`, or a reply that does not
+    /// decode as `Result<Resp, RaftError>`, returns an [`Unreachable`] error that names `path`.
     pub async fn send<Req, Resp>(
         &self,
         to_node: NodeId,
@@ -135,7 +145,13 @@ impl Router {
 
         tx.send(msg).await.map_err(|e| Unreachable::new(&RouterError(e.to_string())))?;
 
-        let resp_str = resp_rx.await.map_err(|e| Unreachable::new(&RouterError(e.to_string())))?;
+        let reply = resp_rx.await.map_err(|e| Unreachable::new(&RouterError(e.to_string())))?;
+        let resp_str = reply.map_err(|e| {
+            Unreachable::new(&RouterError(format!(
+                "node {} cannot decode the {} request: {}",
+                to_node, path, e
+            )))
+        })?;
         tracing::debug!(
             "resp from: node={}, group={:?}, path={}, resp={}",
             to_node,
@@ -144,7 +160,12 @@ impl Router {
             resp_str
         );
 
-        let res = decode::<Result<Resp, RaftError>>(&resp_str);
+        let res = decode::<Result<Resp, RaftError>>(&resp_str).map_err(|e| {
+            Unreachable::new(&RouterError(format!(
+                "cannot decode the {} reply from node {}: {}",
+                path, to_node, e
+            )))
+        })?;
         res.map_err(|e| Unreachable::new(&RouterError(e.to_string())))
     }
 

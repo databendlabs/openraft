@@ -31,3 +31,7 @@ tokio              = { version = "1.35.1", features = ["full"] }
 tokio-util         = { version = "0.7", features = ["io"] }
 tracing            = { version = "0.1.40" }
 tracing-subscriber = { version = "0.3.0", features = ["env-filter"] }
+
+[dev-dependencies]
+rocksdb  = { version = "0.22.0" }
+tempfile = { version = "3.4.0" }

@@ -84,12 +84,22 @@ impl NetworkConnection {
     }
 
     /// Creates a gRPC client to the target node.
+    ///
+    /// Returns [`Unreachable`] when the target's `rpc_addr` does not form a valid URI, because no
+    /// retry reaches the node until its address changes, or when the connection fails.
     async fn make_client(&self) -> Result<RaftServiceClient<Channel>, RPCError> {
         let server_addr = &self.target_node.rpc_addr;
-        let channel = Channel::builder(format!("http://{}", server_addr).parse().unwrap())
-            .connect()
-            .await
-            .map_err(|e| RPCError::Unreachable(Unreachable::<TypeConfig>::new(&e)))?;
+        let endpoint = Channel::from_shared(format!("http://{}", server_addr)).map_err(|e| {
+            let e = AnyError::new(&e).add_context(|| {
+                format!(
+                    "parse the rpc_addr {:?} of node {}",
+                    server_addr, self.target_node.node_id
+                )
+            });
+            RPCError::Unreachable(Unreachable::<TypeConfig>::new(&e))
+        })?;
+        let channel =
+            endpoint.connect().await.map_err(|e| RPCError::Unreachable(Unreachable::<TypeConfig>::new(&e)))?;
         Ok(RaftServiceClient::new(channel))
     }
 
@@ -230,7 +240,7 @@ impl NetVote<TypeConfig> for NetworkConnection {
                 .map_err(|e| RPCError::Network(NetworkError::<TypeConfig>::new(&e)))?;
 
             let proto_vote_resp: PbVoteResponse = response.into_inner();
-            Ok(proto_vote_resp.into())
+            VoteResponse::try_from(proto_vote_resp).map_err(|e| RPCError::Network(NetworkError::<TypeConfig>::new(&e)))
         };
 
         TypeConfig::timeout(timeout, call).await.map_err(|_elapsed| {
@@ -256,7 +266,7 @@ impl NetVote<TypeConfig> for NetworkConnection {
                 .map_err(|e| RPCError::Network(NetworkError::<TypeConfig>::new(&e)))?;
 
             let proto_vote_resp: PbVoteResponse = response.into_inner();
-            Ok(proto_vote_resp.into())
+            VoteResponse::try_from(proto_vote_resp).map_err(|e| RPCError::Network(NetworkError::<TypeConfig>::new(&e)))
         };
 
         TypeConfig::timeout(timeout, call).await.map_err(|_elapsed| {
@@ -320,16 +330,67 @@ impl NetTransferLeader<TypeConfig> for NetworkConnection {
 
 #[cfg(test)]
 mod tests {
+    use std::net::TcpListener;
+
     use openraft::raft::AppendError;
     use openraft::raft::ConflictHint;
+    use openraft::type_config::TypeConfigExt;
     use prost::Message;
 
     use super::MAX_SNAPSHOT_CHUNK_SIZE;
     use super::NetworkConnection;
+    use crate::TypeConfig;
     use crate::grpc::raft_service::MAX_MESSAGE_SIZE;
     use crate::protobuf as pb;
     use crate::typ::AppendResult;
     use crate::typ::LogId;
+    use crate::typ::RPCError;
+
+    /// A peer address that does not form a URI returns `Unreachable`, which names the address and
+    /// the node, instead of panicking.
+    #[test]
+    fn make_client_rejects_an_invalid_address() {
+        TypeConfig::run(async {
+            let target = pb::Node {
+                node_id: 2,
+                rpc_addr: "127.0.0.1:5002 bad".to_string(),
+            };
+            let connection = NetworkConnection::new(1, target);
+
+            let result = connection.make_client().await;
+
+            let Err(RPCError::Unreachable(unreachable)) = result else {
+                panic!("expected Unreachable, got: {:?}", result.err());
+            };
+            let message = unreachable.to_string();
+            assert!(
+                message.contains(r#"parse the rpc_addr "127.0.0.1:5002 bad" of node 2"#),
+                "{message}"
+            );
+        });
+    }
+
+    /// A valid peer address whose connection is refused still returns `Unreachable`.
+    ///
+    /// The address is the port of a listener that is already closed.
+    #[test]
+    fn make_client_returns_unreachable_when_connect_fails() {
+        TypeConfig::run(async {
+            let rpc_addr = {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                listener.local_addr().unwrap().to_string()
+            };
+            let connection = NetworkConnection::new(1, pb::Node { node_id: 2, rpc_addr });
+
+            let result = connection.make_client().await;
+
+            assert!(
+                matches!(result, Err(RPCError::Unreachable(_))),
+                "expected Unreachable, got: {:?}",
+                result.err()
+            );
+        });
+    }
 
     /// A snapshot chunk follows the RPC hint but stays small enough for one Raft-service message.
     #[test]

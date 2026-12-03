@@ -14,31 +14,35 @@ use crate::app::GroupApp;
 use crate::append_reply::AppendReply;
 use crate::decode;
 use crate::encode;
+use crate::router::NodeReply;
 use crate::typ::*;
 
 /// Write a key-value pair to the group's state machine
-pub async fn write(app: &GroupApp, req: String) -> String {
-    let res = app.raft.client_write(decode(&req)).await;
-    encode(res)
+pub async fn write(app: &GroupApp, req: String) -> NodeReply {
+    let res = app.raft.client_write(decode(&req)?).await;
+    Ok(encode(res))
 }
 
 /// Read a value from the group's state machine using linearizable read
-pub async fn read(app: &GroupApp, req: String) -> String {
-    let key: String = decode(&req);
+///
+/// When Raft stops before this node applies the read log ID, the reply is the [`Fatal`] error
+/// that stopped it, and the state machine is not read.
+pub async fn read(app: &GroupApp, req: String) -> NodeReply {
+    let key: String = decode(&req)?;
 
     let ret = app.raft.get_read_linearizer(ReadPolicy::ReadIndex).await;
 
-    let res = match ret {
-        Ok(linearizer) => {
-            linearizer.await_ready(&app.raft).await.unwrap();
-            let value = app.state_machine.get(&key).await;
-
-            let res: Result<types_kv::Response, RaftError<LinearizableReadError>> = Ok(types_kv::Response { value });
-            res
-        }
+    let res: Result<types_kv::Response, RaftError<LinearizableReadError>> = match ret {
+        Ok(linearizer) => match linearizer.await_ready(&app.raft).await {
+            Ok(_) => {
+                let value = app.state_machine.get(&key).await;
+                Ok(types_kv::Response { value })
+            }
+            Err(fatal) => Err(RaftError::Fatal(fatal)),
+        },
         Err(e) => Err(e),
     };
-    encode(res)
+    Ok(encode(res))
 }
 
 // ============================================================================
@@ -46,29 +50,29 @@ pub async fn read(app: &GroupApp, req: String) -> String {
 // ============================================================================
 
 /// Handle vote request
-pub async fn vote(app: &GroupApp, req: String) -> String {
-    let res = app.raft.vote(decode(&req)).await;
-    encode(res)
+pub async fn vote(app: &GroupApp, req: String) -> NodeReply {
+    let res = app.raft.vote(decode(&req)?).await;
+    Ok(encode(res))
 }
 
 /// Handle pre-vote request
-pub async fn pre_vote(app: &GroupApp, req: String) -> String {
-    let res = app.raft.pre_vote(decode(&req)).await;
-    encode(res)
+pub async fn pre_vote(app: &GroupApp, req: String) -> NodeReply {
+    let res = app.raft.pre_vote(decode(&req)?).await;
+    Ok(encode(res))
 }
 
 /// Handle append entries request
-pub async fn append(app: &GroupApp, req: String) -> String {
-    let res = app.raft.append_entries(decode(&req)).await;
-    encode(res.map(AppendReply::from))
+pub async fn append(app: &GroupApp, req: String) -> NodeReply {
+    let res = app.raft.append_entries(decode(&req)?).await;
+    Ok(encode(res.map(AppendReply::from)))
 }
 
 /// Handle a batch of AppendEntries requests for several groups of this node.
 ///
 /// The requests run concurrently, and the reply holds their results in request order. The reply
 /// waits for every request, so a slow group delays the results of the others in its batch.
-pub async fn append_batch(groups: &BTreeMap<GroupId, GroupApp>, req: String) -> String {
-    let requests: Vec<(GroupId, AppendEntriesRequest)> = decode(&req);
+pub async fn append_batch(groups: &BTreeMap<GroupId, GroupApp>, req: String) -> NodeReply {
+    let requests: Vec<(GroupId, AppendEntriesRequest)> = decode(&req)?;
 
     let appends = requests.into_iter().map(|(group_id, rpc)| {
         let raft = groups.get(&group_id).map(|group| group.raft.clone());
@@ -81,27 +85,27 @@ pub async fn append_batch(groups: &BTreeMap<GroupId, GroupApp>, req: String) -> 
     });
     let results: Vec<Result<AppendReply<TypeConfig>, RaftError>> = futures::future::join_all(appends).await;
 
-    encode(Ok::<_, RaftError>(results))
+    Ok(encode(Ok::<_, RaftError>(results)))
 }
 
 /// Receive a snapshot and install it
-pub async fn snapshot(app: &GroupApp, req: String) -> String {
+pub async fn snapshot(app: &GroupApp, req: String) -> NodeReply {
     // Receive Vec<u8> and wrap with Cursor for SnapshotData
-    let (vote, snapshot_meta, snapshot_data): (Vote, SnapshotMeta, Vec<u8>) = decode(&req);
+    let (vote, snapshot_meta, snapshot_data): (Vote, SnapshotMeta, Vec<u8>) = decode(&req)?;
     let snapshot = Snapshot {
         meta: snapshot_meta,
         snapshot: Cursor::new(snapshot_data),
     };
     let res = app.raft.install_full_snapshot(vote, snapshot).await.map_err(RaftError::<Infallible>::Fatal);
-    encode(res)
+    Ok(encode(res))
 }
 
 /// Handle transfer leader request
-pub async fn transfer_leader(raft: &crate::Raft, req: String) -> String {
-    let transfer_req: TransferLeaderRequest<TypeConfig> = decode(&req);
+pub async fn transfer_leader(raft: &crate::Raft, req: String) -> NodeReply {
+    let transfer_req: TransferLeaderRequest<TypeConfig> = decode(&req)?;
     let res: Result<TransferLeaderResponse<TypeConfig>, RaftError> =
         raft.handle_transfer_leader(transfer_req).await.map_err(RaftError::Fatal);
-    encode(res)
+    Ok(encode(res))
 }
 
 // ============================================================================
@@ -112,18 +116,18 @@ pub async fn transfer_leader(raft: &crate::Raft, req: String) -> String {
 ///
 /// This should be done before adding a node as a member into the cluster
 /// (by calling `change-membership`)
-pub async fn add_learner(app: &GroupApp, req: String) -> String {
-    let node_id: NodeId = decode(&req);
+pub async fn add_learner(app: &GroupApp, req: String) -> NodeReply {
+    let node_id: NodeId = decode(&req)?;
     let node = BasicNode { addr: "".to_string() };
     let res = app.raft.add_learner(node_id, node, true).await;
-    encode(res)
+    Ok(encode(res))
 }
 
 /// Changes specified learners to members, or remove members from this group.
-pub async fn change_membership(app: &GroupApp, req: String) -> String {
-    let node_ids: BTreeSet<NodeId> = decode(&req);
+pub async fn change_membership(app: &GroupApp, req: String) -> NodeReply {
+    let node_ids: BTreeSet<NodeId> = decode(&req)?;
     let res = app.raft.change_membership(node_ids, false).await;
-    encode(res)
+    Ok(encode(res))
 }
 
 /// Initialize a single-node cluster for this group.

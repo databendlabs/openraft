@@ -303,6 +303,7 @@ jobs:
           - 'sm-fjall'
           - 'sm-rocks'
           - 'types-kv'
+          - 'network-v1-http'
           - 'network-v2-http'
           - 'raft-kv-log-wal-sm-mem'
           - 'raft-kv-memstore'

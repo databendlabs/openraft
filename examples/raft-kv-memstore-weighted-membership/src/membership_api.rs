@@ -7,7 +7,7 @@ use std::sync::Arc;
 use openraft::NodeInfo;
 use openraft::errors::ClientWriteError;
 use openraft::errors::InitializeError;
-use openraft::errors::decompose::DecomposeResult;
+use openraft::errors::RaftError;
 use openraft::raft::ClientWriteResponse;
 use openraft::type_config::TypeConfigExt;
 use openraft_membership::WeightedChange;
@@ -48,31 +48,39 @@ pub struct ChangeMembershipRequest {
 /// Initializes the cluster with the `WeightedMembership` that `req` describes.
 ///
 /// A weight of 0, or a write weight outside `1..=total_weight`, fails with
-/// `InitializeError::InvalidMembership`.
-pub async fn init(app: Arc<App>, req: InitRequest) -> Result<(), InitializeError<TypeConfig>> {
+/// `InitializeError::InvalidMembership`. A `RaftError::Fatal` means that Raft stopped on this
+/// node; the `/init` route answers it with a server error.
+pub async fn init(app: Arc<App>, req: InitRequest) -> Result<(), RaftError<TypeConfig, InitializeError<TypeConfig>>> {
     let mut nodes = req.nodes;
     let this_node = NodeInfo::new(app.raft_addr.clone(), app.api_addr.clone());
     nodes.entry(app.id).or_insert(this_node);
 
     let membership = WeightedMembership::new(req.weights, req.write_weight, nodes);
-    let membership = membership.map_err(|e| e.map_user_defined(|e| TypeConfig::err_from_error(&e)))?;
+    let membership = membership.map_err(|e| {
+        let invalid = e.map_user_defined(|e| TypeConfig::err_from_error(&e));
+        RaftError::APIError(InitializeError::InvalidMembership(invalid))
+    })?;
 
-    app.raft.initialize(membership).await.decompose().unwrap()
+    app.raft.initialize(membership).await
 }
 
 /// Sets the voters and their weights with a `WeightedChange`, and the write weight if `req` gives
 /// one.
 ///
 /// A change of the weights moves through a joint config, so OpenRaft appends two log entries, and
-/// the response is the one of the second.
+/// the response is the one of the second. A `RaftError::Fatal` means that Raft stopped on this
+/// node; the `/change-membership` route answers it with a server error.
 pub async fn change_membership(
     app: Arc<App>,
     req: ChangeMembershipRequest,
-) -> Result<ClientWriteResponse<TypeConfig>, ClientWriteError<TypeConfig>> {
+) -> Result<ClientWriteResponse<TypeConfig>, RaftError<TypeConfig, ClientWriteError<TypeConfig>>> {
     let mut change = WeightedChange::weights(req.weights);
     if let Some(write_weight) = req.write_weight {
         change = change.with_write_weight(write_weight);
     }
 
-    app.raft.change_membership(change, false).await.decompose().unwrap()
+    app.raft.change_membership(change, false).await
 }
+
+#[cfg(test)]
+mod membership_api_test;

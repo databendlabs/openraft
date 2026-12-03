@@ -74,6 +74,9 @@ pub fn spawn_nodes(base: u16) {
 }
 
 /// Start `count` example raft nodes running `config`, each on its own thread and runtime.
+///
+/// A node that fails to start, or whose server stops, panics its thread with the error, which
+/// the panic hook logs.
 pub fn spawn_nodes_with_config(base: u16, count: u64, config: Config) {
     init_observability();
 
@@ -81,12 +84,15 @@ pub fn spawn_nodes_with_config(base: u16, count: u64, config: Config) {
         let config = config.clone();
         thread::spawn(move || {
             let mut rt = AsyncRuntimeOf::<TypeConfig>::new(1);
-            let _ = rt.block_on(start_example_raft_node_with_config(
+            let res = rt.block_on(start_example_raft_node_with_config(
                 id,
                 api_addr(base, id),
                 raft_addr(base, id),
                 config,
             ));
+            if let Err(e) = res {
+                panic!("node {id} stopped: {e}");
+            }
         });
     }
 }

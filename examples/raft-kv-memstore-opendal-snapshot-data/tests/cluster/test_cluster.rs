@@ -4,12 +4,15 @@ use std::collections::HashMap;
 use std::panic::PanicHookInfo;
 use std::time::Duration;
 
+use futures::SinkExt;
+use futures::channel::oneshot;
 use openraft::BasicNode;
 use openraft::ServerState;
 use openraft::async_runtime::WatchReceiver;
 use openraft::type_config::TypeConfigExt;
 use raft_kv_memstore_opendal_snapshot_data::Raft;
 use raft_kv_memstore_opendal_snapshot_data::TypeConfig;
+use raft_kv_memstore_opendal_snapshot_data::encode;
 use raft_kv_memstore_opendal_snapshot_data::new_raft;
 use raft_kv_memstore_opendal_snapshot_data::router::Router;
 use tracing_subscriber::EnvFilter;
@@ -76,8 +79,6 @@ fn test_cluster() {
 }
 
 async fn run_test(rafts: &[Raft], router: Router) {
-    let _ = router;
-
     // Wait for server to start up.
     TypeConfig::sleep(Duration::from_millis(200)).await;
 
@@ -98,6 +99,31 @@ async fn run_test(rafts: &[Raft], router: Router) {
         println!("write resp: {:#?}", resp);
         let resp = raft1.client_write(types_kv::Request::set("foo2", "bar2")).await.unwrap();
         println!("write resp: {:#?}", resp);
+    }
+
+    println!("=== read foo1 through node-1's /app/read");
+    {
+        // The read waits for node 1 to apply its read log ID, then returns the stored value.
+        let resp: types_kv::Response = router.send(1, "/app/read", "foo1".to_string()).await.unwrap();
+        println!("read resp: {:#?}", resp);
+        assert_eq!(resp.value.map(|v| v.value).as_deref(), Some("bar1"));
+    }
+
+    println!("=== send node-1 a /app/read whose caller already dropped the reply receiver");
+    {
+        let (resp_tx, resp_rx) = oneshot::channel();
+        drop(resp_rx);
+
+        let mut tx = router.targets.lock().unwrap().get(&1).unwrap().clone();
+        tx.send(("/app/read".to_string(), encode("foo1"), resp_tx)).await.unwrap();
+    }
+
+    println!("=== read foo2 through node-1's /app/read after the abandoned request");
+    {
+        // Node 1 discards the undeliverable reply and keeps serving its inbox.
+        let resp: types_kv::Response = router.send(1, "/app/read", "foo2".to_string()).await.unwrap();
+        println!("read resp: {:#?}", resp);
+        assert_eq!(resp.value.map(|v| v.value).as_deref(), Some("bar2"));
     }
 
     println!("=== let node-1 take a snapshot");

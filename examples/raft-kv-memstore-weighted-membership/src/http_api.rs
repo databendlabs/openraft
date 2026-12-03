@@ -4,6 +4,7 @@ use app_http::FOLLOWER_READ_TIMEOUT;
 use app_http::FollowerReadError;
 use openraft::errors::Infallible;
 use openraft::errors::LinearizableReadError;
+use openraft::errors::RaftError;
 
 use crate::TypeConfig;
 use crate::app::App;
@@ -19,7 +20,7 @@ pub async fn read(app: Arc<App>, key: String) -> Result<types_kv::Response, Infa
 pub async fn linearizable_read(
     app: Arc<App>,
     key: String,
-) -> Result<types_kv::Response, LinearizableReadError<TypeConfig>> {
+) -> Result<types_kv::Response, RaftError<TypeConfig, LinearizableReadError<TypeConfig>>> {
     app.ensure_linearizable().await?;
     let value = app.data.get(&key).await;
 

@@ -21,7 +21,9 @@ Application HTTP components:
 - `app_http::Server<D>` is a small JSON-over-HTTP server. `Server::new(app)`
   starts with no routes. Examples call `add_openraft_routes()` for the common
   endpoints from `app_http::App`, then add their own read endpoints because
-  reading depends on the state machine.
+  reading depends on the state machine. It answers `413 Payload Too Large` to a
+  request body over 2 MiB without calling the handler; `max_body_size()` sets
+  another limit.
 - `app_http::Client<C>` is a test/demo client for the application API. It sends
   requests to the application server and updates its target when OpenRaft
   returns `ForwardToLeader` with a known leader.
@@ -100,6 +102,29 @@ let app_server = app_http::Server::new(app)
 `add_openraft_routes()` installs `/init`, `/add-learner`,
 `/change-membership`, `/metrics`, `/readiness`, `/get_linearizer`, and `/write`.
 `Server::new(app)` by itself is only the generic JSON route framework.
+
+A route sends the JSON of the handler's `Result<T, E>`. A handler that calls
+Raft returns a `RaftError<C, E>` instead: its `Fatal` variant means that Raft
+stopped on this node, and no typed reply exists. Register such a handler with
+`post_raft()` or `get_raft()`. They send the same JSON for any other result, and
+answer a fatal error with `500 Internal Server Error` and the error's message.
+The `App` handlers that call Raft, such as `write` and `get_linearizer`, and
+`App::ensure_linearizable()` return `RaftError`, so a read handler that calls
+`ensure_linearizable()` is registered the same way:
+
+```rust
+let app_server = app_http::Server::new(app)
+    .add_openraft_routes()
+    .post_raft("/linearizable_read", api::linearizable_read)
+    .run(api_addr);
+```
+
+A handler that can fail in a way no typed reply describes, such as a read whose
+storage fails, returns `Result<Resp, Err>` with any `Err` that implements
+`Display`, and is registered with `post_fallible()`. The route sends the JSON of
+`Resp`, and answers an `Err` with `500 Internal Server Error` and its message.
+[`raft-kv-rocksdb`](../raft-kv-rocksdb/) registers its reads this way, so a read
+gets a server error when Raft has stopped or RocksDB fails it.
 
 ## Client
 

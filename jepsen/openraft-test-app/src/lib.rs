@@ -16,6 +16,7 @@ use crate::app::App;
 
 pub mod app;
 pub mod http_api;
+pub mod read_error;
 
 // Share the RocksDB example's checkpoint transport with Jepsen's type configuration.
 #[path = "../../../examples/raft-kv-rocksdb/src/network/mod.rs"]
@@ -125,7 +126,8 @@ pub async fn start_raft_node(options: Opt) -> std::io::Result<()> {
         config.max_in_snapshot_log_to_keep = keep;
     }
 
-    let config = Arc::new(config.validate().unwrap());
+    let config = config.validate().map_err(|e| std::io::Error::other(format!("invalid Raft config: {e}")))?;
+    let config = Arc::new(config);
 
     let mut log_store = LogStore::open(dir.join("log"))?;
     let state_machine_dir = dir.join("sm");
@@ -134,10 +136,11 @@ pub async fn start_raft_node(options: Opt) -> std::io::Result<()> {
 
     let network = network::NetworkFactory::new();
 
-    // Create a local raft instance.
+    // Create a local raft instance. Return a recovery error instead of panicking: the binary's
+    // panic marker flags implementation panics only.
     let raft = openraft::Raft::new(node_id.clone(), config.clone(), network, log_store, state_machine_store)
         .await
-        .unwrap();
+        .map_err(|e| std::io::Error::other(format!("failed to start Raft node {node_id}: {e}")))?;
 
     let app = Arc::new(App {
         id: node_id,
@@ -159,8 +162,8 @@ pub async fn start_raft_node(options: Opt) -> std::io::Result<()> {
         app_http::Server::new(app)
             .add_openraft_routes()
             .post("/append-membership", http_api::append_membership)
-            .post("/read", http_api::read)
-            .post("/linearizable_read", http_api::linearizable_read)
+            .post_raft("/read", http_api::read)
+            .post_raft("/linearizable_read", http_api::linearizable_read)
             .post("/transfer-leader", http_api::transfer_leader)
             .run(api_addr)
             .await
@@ -177,6 +180,7 @@ mod tests {
     use clap::Parser;
 
     use super::Opt;
+    use super::start_raft_node;
     use super::timing_config;
 
     #[test]
@@ -240,5 +244,39 @@ mod tests {
         let options = parse("100").unwrap();
         assert_eq!(NonZeroU64::new(100), options.snapshot_threshold);
         assert!(parse("0").is_err());
+    }
+
+    #[tokio::test]
+    async fn recovery_failure_is_returned_as_an_error() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let data_dir_arg = data_dir.path().to_str().unwrap();
+
+        tracing::info!(?data_dir, "store a vote that does not decode, so that recovery fails");
+        {
+            let mut options = rocksdb::Options::default();
+            options.create_if_missing(true);
+            options.create_missing_column_families(true);
+            let db = rocksdb::DB::open_cf(&options, data_dir.path().join("log"), ["meta", "logs"]).unwrap();
+            db.put_cf(db.cf_handle("meta").unwrap(), "vote", b"not a vote").unwrap();
+        }
+
+        tracing::info!("start the node: Raft::new() must fail and the error must reach the caller");
+        {
+            let options = Opt::try_parse_from([
+                "openraft-jepsen-app",
+                "--id",
+                "n1",
+                "--api-addr",
+                "n1:21001",
+                "--raft-addr",
+                "n1:22001",
+                "--data-dir",
+                data_dir_arg,
+            ])
+            .unwrap();
+
+            let err = start_raft_node(options).await.unwrap_err();
+            assert!(err.to_string().starts_with("failed to start Raft node n1: "), "{err}");
+        }
     }
 }

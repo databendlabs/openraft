@@ -12,7 +12,10 @@ pub async fn read(app: Arc<App>, key: String) -> Result<types_kv::Response, Infa
     Ok(types_kv::Response { value })
 }
 
-pub async fn linearizable_read(app: Arc<App>, key: String) -> Result<types_kv::Response, LinearizableReadError> {
+pub async fn linearizable_read(
+    app: Arc<App>,
+    key: String,
+) -> Result<types_kv::Response, RaftError<LinearizableReadError>> {
     app.ensure_linearizable().await?;
     let value = app.data.get(&key).await;
 

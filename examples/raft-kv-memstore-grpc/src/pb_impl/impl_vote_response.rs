@@ -1,3 +1,5 @@
+use openraft::AnyError;
+
 use crate::pb;
 use crate::typ::VoteResponse;
 
@@ -11,10 +13,57 @@ impl From<VoteResponse> for pb::VoteResponse {
     }
 }
 
-impl From<pb::VoteResponse> for VoteResponse {
-    fn from(proto_vote_resp: pb::VoteResponse) -> Self {
-        let vote = proto_vote_resp.vote.unwrap();
+/// Decodes a vote or pre-vote response from the wire.
+///
+/// Protobuf lets a message omit any field, so a response without the `vote` that
+/// [`VoteResponse`] requires is an error that names the missing field.
+impl TryFrom<pb::VoteResponse> for VoteResponse {
+    type Error = AnyError;
+
+    fn try_from(proto_vote_resp: pb::VoteResponse) -> Result<Self, Self::Error> {
+        let vote = proto_vote_resp.vote.ok_or_else(|| AnyError::error("Missing `vote` in VoteResponse"))?;
         let last_log_id = proto_vote_resp.last_log_id.map(|log_id| log_id.into());
-        VoteResponse::new(vote, last_log_id, proto_vote_resp.vote_granted)
+        Ok(VoteResponse::new(vote, last_log_id, proto_vote_resp.vote_granted))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use openraft::vote::RaftLeaderId;
+    use openraft::vote::RaftVote;
+    use prost::Message;
+
+    use crate::pb;
+    use crate::typ::LogId;
+    use crate::typ::VoteResponse;
+
+    /// A response keeps its fields across the wire, with or without a last log id.
+    #[test]
+    fn round_trip() -> Result<(), prost::DecodeError> {
+        let vote = pb::Vote::from_leader_id(pb::LeaderId::new(3, 1), false);
+
+        for (last_log_id, granted) in [(None, false), (Some(LogId::new(2, 5)), true)] {
+            let response = VoteResponse::new(vote, last_log_id, granted);
+
+            let bytes = pb::VoteResponse::from(response.clone()).encode_to_vec();
+            let decoded = pb::VoteResponse::decode(bytes.as_slice())?;
+            let actual = VoteResponse::try_from(decoded).unwrap();
+
+            assert_eq!(response, actual);
+        }
+        Ok(())
+    }
+
+    /// A response without a vote fails to decode with an error that names the field.
+    #[test]
+    fn missing_vote() {
+        let no_vote = pb::VoteResponse {
+            vote: None,
+            vote_granted: true,
+            last_log_id: Some(LogId::new(2, 5).into()),
+        };
+
+        let err = VoteResponse::try_from(no_vote).unwrap_err();
+        assert_eq!("Missing `vote` in VoteResponse", err.to_string());
     }
 }

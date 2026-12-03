@@ -20,21 +20,24 @@ pub async fn write(app: &mut App, req: String) -> String {
     encode(res)
 }
 
+/// Read a value from the state machine using linearizable read
+///
+/// When Raft stops before this node applies the read log ID, the reply is the [`Fatal`] error
+/// that stopped it, and the state machine is not read.
 pub async fn read(app: &mut App, req: String) -> String {
     let key: String = decode(&req);
 
     let ret = app.raft.get_read_linearizer(ReadPolicy::ReadIndex).await;
 
-    let res = match ret {
-        Ok(linearizer) => {
-            linearizer.await_ready(&app.raft).await.unwrap();
-
-            let state_machine = app.state_machine.state_machine.borrow();
-            let value = state_machine.data.get(&key).cloned();
-
-            let res: Result<String, RaftError<LinearizableReadError>> = Ok(value.unwrap_or_default());
-            res
-        }
+    let res: Result<String, RaftError<LinearizableReadError>> = match ret {
+        Ok(linearizer) => match linearizer.await_ready(&app.raft).await {
+            Ok(_) => {
+                let state_machine = app.state_machine.state_machine.borrow();
+                let value = state_machine.data.get(&key).cloned();
+                Ok(value.unwrap_or_default())
+            }
+            Err(fatal) => Err(RaftError::Fatal(fatal)),
+        },
         Err(e) => Err(e),
     };
     encode(res)

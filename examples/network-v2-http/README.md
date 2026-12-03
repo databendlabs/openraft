@@ -83,16 +83,27 @@ For simplicity, snapshots are encoded as one JSON request containing the vote,
 snapshot metadata, and snapshot bytes. A production network may choose a
 streaming format instead.
 
+The server reads at most a fixed number of bytes of each request body. A
+full snapshot may take 256 MiB, and every other RPC 16 MiB.
+`Server::max_snapshot_body_size()` and `Server::max_rpc_body_size()` set other
+limits. JSON encodes each snapshot byte as a decimal number and a comma, up to
+4 bytes, so the snapshot limit must be about 4 times the largest snapshot.
+
 ## Error Mapping
 
-The client does not retry RPCs itself. Connection failures are mapped to
-`RPCError::Unreachable`, letting OpenRaft apply its normal backoff behavior.
-Other HTTP and decode failures are mapped to `RPCError::Network`.
+The client does not retry RPCs itself. A request whose deadline,
+`RPCOption::soft_ttl()`, expires while it is sent or while its response body is
+read is mapped to `RPCError::Timeout`, which names the RPC, the sending node,
+and the target. Connection failures are mapped to `RPCError::Unreachable`,
+letting OpenRaft apply its normal backoff behavior. Other HTTP and decode
+failures are mapped to `RPCError::Network`.
 
 The server returns:
 
 - `400 Bad Request` for invalid request bodies.
-- `404 Not Found` for unsupported methods or paths.
+- `404 Not Found` for unsupported methods or paths, without reading the body.
+- `413 Payload Too Large` for a request body over its limit, without calling
+  Raft.
 - `500 Internal Server Error` if a response cannot be serialized.
 
 ## Complete Examples
