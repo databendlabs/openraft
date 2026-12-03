@@ -221,7 +221,8 @@ impl LogStore {
         store
     }
 
-    /// Delay every `entries_stream()` call, which only the state-machine apply path issues.
+    /// Delay every `try_get_log_entries()` call, through which the state-machine worker reads the
+    /// entries to apply, one call per chunk of up to 1,024 entries; startup replay pays it too.
     ///
     /// Replication reads go through `limited_get_log_entries()` and are not delayed.
     pub fn with_apply_read_delay(mut self, delay: Duration) -> Self {
@@ -231,10 +232,17 @@ impl LogStore {
 
     /// Delay every `limited_get_log_entries()` call, which only replication issues.
     ///
-    /// The apply path reads through `entries_stream()` and is not delayed.
+    /// The apply path reads through `try_get_log_entries()` and is not delayed.
     pub fn with_replication_read_delay(mut self, delay: Duration) -> Self {
         self.replication_read_delay = delay;
         self
+    }
+
+    /// Clone the stored entries of `range`, without any delay.
+    async fn read_entries<RB>(&self, range: RB) -> Vec<EntryOf<TypeConfig>>
+    where RB: RangeBounds<u64> {
+        let log = self.log.read().await;
+        log.range(range).map(|(_, entry)| entry.clone()).collect()
     }
 
     pub async fn new_async() -> Arc<Self> {
@@ -374,46 +382,25 @@ impl Default for StateMachineStore {
 }
 
 impl RaftLogReader<TypeConfig> for Arc<LogStore> {
+    /// Read the entries of `range` after the apply read delay: the state-machine worker reads the
+    /// entries to apply through this method, one call per chunk.
     async fn try_get_log_entries<RB: RangeBounds<u64> + Clone + Debug + OptionalSend>(
         &mut self,
         range: RB,
     ) -> Result<Vec<EntryOf<TypeConfig>>, io::Error> {
-        let mut entries = vec![];
-        {
-            let log = self.log.read().await;
-            for (_, ent) in log.range(range.clone()) {
-                entries.push(ent.clone());
-            }
-        };
-
-        Ok(entries)
-    }
-
-    async fn entries_stream<RB>(
-        &mut self,
-        range: RB,
-    ) -> impl Stream<Item = Result<EntryOf<TypeConfig>, io::Error>> + OptionalSend
-    where
-        RB: RangeBounds<u64> + Clone + Debug + OptionalSend,
-    {
         #[cfg(feature = "apply-pipeline")]
         let mut pipeline = crate::apply_pipeline::Span::read(self.pipeline_observer.get(), &range);
         let result = if cfg!(feature = "realistic-profiles") && self.profile.is_some() {
             self.profiled_read(range, self.apply_read_delay).await
         } else {
-            if let Err(error) = blocking_delay(self.apply_read_delay).await {
-                #[cfg(feature = "apply-pipeline")]
-                pipeline.finish_read(&Err(io::Error::other(error.to_string())));
-                return Either::Right(stream::iter([Err(error)]));
+            match blocking_delay(self.apply_read_delay).await {
+                Ok(()) => Ok(self.read_entries(range).await),
+                Err(error) => Err(error),
             }
-            self.try_get_log_entries(range).await
         };
         #[cfg(feature = "apply-pipeline")]
         pipeline.finish_read(&result);
-        match result {
-            Ok(entries) => Either::Left(stream::iter(entries).map(Ok)),
-            Err(error) => Either::Right(stream::iter([Err(error)])),
-        }
+        result
     }
 
     async fn limited_get_log_entries(&mut self, start: u64, end: u64) -> Result<Vec<EntryOf<TypeConfig>>, io::Error> {
@@ -421,7 +408,7 @@ impl RaftLogReader<TypeConfig> for Arc<LogStore> {
             return self.profiled_read(start..end, self.replication_read_delay).await;
         }
         blocking_delay(self.replication_read_delay).await?;
-        self.try_get_log_entries(start..end).await
+        Ok(self.read_entries(start..end).await)
     }
 
     async fn read_vote(&mut self) -> Result<Option<Vote<LeaderId>>, io::Error> {
@@ -761,11 +748,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn apply_read_delay_delays_only_entries_stream() -> anyhow::Result<()> {
-        use futures::TryStreamExt;
-
+    async fn apply_read_delay_delays_only_try_get_log_entries() -> anyhow::Result<()> {
         let delay = Duration::from_millis(20);
         let store = LogStore::new().with_apply_read_delay(delay);
+        let mut store = Arc::new(store);
+        let leader_id = LeaderId::new_committed(1, 0);
+        let log_id = LogIdOf::<TypeConfig>::new(leader_id, 0);
+        let entry = EntryOf::<TypeConfig>::new_blank(log_id);
+        let expected = vec![entry];
+        let (tx, rx) = TypeConfig::oneshot();
+        let callback = IOFlushed::signal(tx);
+        store.append(expected.clone(), callback).await?;
+        rx.await??;
+
+        let started = tokio::time::Instant::now();
+        let entries = store.limited_get_log_entries(0, 1).await?;
+        let undelayed = started.elapsed();
+        assert_eq!(expected, entries);
+        assert!(undelayed < delay, "limited_get_log_entries() took {undelayed:?}");
+
+        let started = tokio::time::Instant::now();
+        let entries = store.try_get_log_entries(0..1).await?;
+        let delayed = started.elapsed();
+        assert_eq!(expected, entries);
+        assert!(delayed >= delay, "try_get_log_entries() took {delayed:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn replication_read_delay_delays_only_limited_get_log_entries() -> anyhow::Result<()> {
+        let delay = Duration::from_millis(20);
+        let store = LogStore::new().with_replication_read_delay(delay);
         let mut store = Arc::new(store);
         let leader_id = LeaderId::new_committed(1, 0);
         let log_id = LogIdOf::<TypeConfig>::new(leader_id, 0);
@@ -781,38 +794,6 @@ mod tests {
         let undelayed = started.elapsed();
         assert_eq!(expected, entries);
         assert!(undelayed < delay, "try_get_log_entries() took {undelayed:?}");
-
-        let started = tokio::time::Instant::now();
-        let stream = store.entries_stream(0..1).await;
-        let entries: Vec<_> = stream.try_collect().await?;
-        let delayed = started.elapsed();
-        assert_eq!(expected, entries);
-        assert!(delayed >= delay, "entries_stream() took {delayed:?}");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn replication_read_delay_delays_only_limited_get_log_entries() -> anyhow::Result<()> {
-        use futures::TryStreamExt;
-
-        let delay = Duration::from_millis(20);
-        let store = LogStore::new().with_replication_read_delay(delay);
-        let mut store = Arc::new(store);
-        let leader_id = LeaderId::new_committed(1, 0);
-        let log_id = LogIdOf::<TypeConfig>::new(leader_id, 0);
-        let entry = EntryOf::<TypeConfig>::new_blank(log_id);
-        let expected = vec![entry];
-        let (tx, rx) = TypeConfig::oneshot();
-        let callback = IOFlushed::signal(tx);
-        store.append(expected.clone(), callback).await?;
-        rx.await??;
-
-        let started = tokio::time::Instant::now();
-        let stream = store.entries_stream(0..1).await;
-        let entries: Vec<_> = stream.try_collect().await?;
-        let undelayed = started.elapsed();
-        assert_eq!(expected, entries);
-        assert!(undelayed < delay, "entries_stream() took {undelayed:?}");
 
         let started = tokio::time::Instant::now();
         let entries = store.limited_get_log_entries(0, 1).await?;

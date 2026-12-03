@@ -2,12 +2,11 @@
 //! which reads the range with `try_get_log_entries()` in chunks of up to 1,024 entries.
 //!
 //! The log holds `LOGS` normal entries with a `PAYLOAD`-byte string each. They stay in the RocksDB
-//! memtable, where the state machine reads recently committed entries from. Each read takes `len`
-//! entries from the middle of the log, with two consumers:
+//! memtable, where recently committed entries are read from. Each read takes `len` entries from the
+//! middle of the log, with two consumers:
 //!
 //! - `consume` drops each entry as it arrives, as a streaming consumer does.
-//! - `collect` collects the stream into a `Vec`, as the state-machine worker does before it calls
-//!   `apply()`.
+//! - `collect` collects the stream into a `Vec`.
 //!
 //! Before timing the reads, it prints the Rust heap allocations of one read, and how far the heap
 //! grows during it, including the collected `Vec`. A reallocation counts as one allocation. RocksDB
@@ -155,7 +154,7 @@ where R: RaftLogReader<TypeConfig> {
     read.now_or_never().expect("a RocksDB read completes without waiting")
 }
 
-/// Reads `len` entries into a `Vec`, as the state-machine worker does.
+/// Reads `len` entries into a `Vec`.
 fn collect<R>(reader: &mut R, len: u64) -> Vec<Result<EntryOf<TypeConfig>, io::Error>>
 where R: RaftLogReader<TypeConfig> {
     let read = async { reader.entries_stream(range(len)).await.collect().await };

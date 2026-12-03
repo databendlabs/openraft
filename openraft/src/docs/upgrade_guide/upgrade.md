@@ -16,6 +16,17 @@ A commit message starting with these keywords needs attention:
 
 - Fix: bug fix. No modification is required.
 
+## Upgrade from v0.10.2 to v0.10.3
+
+- The state-machine worker passes entries to `RaftStateMachine::apply()` as it reads them from
+  the log, with `RaftLogReader::try_get_log_entries()` in chunks, instead of reading a whole
+  batch first. While `apply()` waits on its stream, it must not hold a lock that the log reader
+  needs, or the read and the call wait for each other. An `apply()` that returns `Ok(())`
+  before it takes every entry of its stream now fails the worker.
+- Openraft no longer calls `RaftLogReader::entries_stream()`. An override that streamed entries
+  to speed up applying has no effect there; optimize the fixed cost of a
+  `try_get_log_entries()` call instead.
+
 ## Upgrade from v0.10.1 to v0.10.2
 
 - `RaftLogId::new` and `RaftLogId::to_type` are removed: `RaftLogId` only

@@ -9,7 +9,6 @@ use crate::RaftTypeConfig;
 use crate::StorageError;
 use crate::async_runtime::MpscReceiver;
 use crate::async_runtime::OneshotSender;
-use crate::async_runtime::watch::WatchSender;
 use crate::core::ApplyResult;
 use crate::core::notification::Notification;
 use crate::core::sm::Command;
@@ -23,20 +22,21 @@ use crate::errors::StorageIOResult;
 use crate::storage::RaftStateMachine;
 use crate::storage::v2::entry_responder::EntryResponderBuilder;
 use crate::type_config::TypeConfigExt;
+use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::JoinHandleOf;
 use crate::type_config::alias::MpscReceiverOf;
 use crate::type_config::alias::MpscSenderOf;
 use crate::type_config::alias::OneshotSenderOf;
 use crate::type_config::alias::SnapshotOf;
-use crate::type_config::alias::WatchSenderOf;
 use crate::type_config::async_runtime::mpsc::MpscSender;
 
 mod feeder;
-mod progress;
+mod range_entries;
 mod work;
 
+use self::feeder::Chunk;
 use self::feeder::Feeder;
-use self::progress::Progress;
+use self::range_entries::RangeEntries;
 use self::work::Work;
 
 pub(crate) struct Worker<C, SM>
@@ -102,13 +102,13 @@ where
     #[tracing::instrument(level = "debug", skip_all, fields(id = %self.id))]
     async fn worker_loop<LR>(self, reader: LR, commands: CommandReceiver<C, SM>) -> Result<(), StorageError<C>>
     where LR: RaftLogReader<C> {
-        let (loaded_tx, loaded_rx) = C::mpsc(STAGE_CHANNEL_SIZE);
-        let (progress_tx, progress_rx) = C::watch_channel(Progress::default());
+        let (work_tx, work_rx) = C::mpsc(WORK_CHANNEL_SIZE);
+        let (chunk_tx, chunk_rx) = C::mpsc(CHUNK_CHANNEL_SIZE);
 
-        let feed_stage = Feeder::new(commands, reader, loaded_tx, progress_rx);
+        let feed_stage = Feeder::new(commands, reader, work_tx, chunk_tx);
 
         let feed_future = feed_stage.run();
-        let apply_future = self.apply_loop(loaded_rx, progress_tx);
+        let apply_future = self.apply_loop(work_rx, chunk_rx);
 
         try_join(feed_future, apply_future).await?;
         Ok(())
@@ -157,25 +157,29 @@ where
         Ok(())
     }
 
+    /// Apply `batch` with one `apply()` call, which takes its entries from `chunks` as the feeder
+    /// reads them.
+    ///
+    /// A read error that ends the stream is reported as that read error, whatever `apply()`
+    /// returns. An `apply()` that returns `Ok` before the stream reaches the end of the batch fails
+    /// the worker, instead of reporting entries it did not take as applied.
     #[tracing::instrument(level = "debug", skip_all)]
-    async fn apply(state_machine: &mut SM, batch: ApplyBatch<C>) -> Result<ApplyResult<C>, StorageError<C>> {
+    async fn apply(
+        state_machine: &mut SM,
+        chunks: &mut MpscReceiverOf<C, Chunk<C>>,
+        batch: ApplyBatch<C>,
+    ) -> Result<ApplyResult<C>, StorageError<C>> {
         let since = batch.since();
         let end = batch.end();
         let last = batch.last;
 
-        #[cfg(debug_assertions)]
-        let (got_last_index, last_apply) = {
-            let l = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-            (l.clone(), l)
-        };
-
-        let strm = futures_util::stream::iter(batch.entries);
+        let mut entries = RangeEntries::new(chunks, since, end);
 
         // Convert Vec to an iterator for efficient matching
         let mut responder_iter = batch.client_resp_channels.into_iter().peekable();
 
-        // Prepare entries with responders upfront.
-        let strm = strm.map_ok(move |entry| {
+        // Attach each responder to the entry at its index.
+        let strm = (&mut entries).map_ok(move |entry: EntryOf<C>| {
             let log_index = entry.index();
 
             // Check if the next responder matches this log index
@@ -187,9 +191,6 @@ where
 
             let item = EntryResponderBuilder { entry, responder };
 
-            #[cfg(debug_assertions)]
-            last_apply.store(log_index, std::sync::atomic::Ordering::Relaxed);
-
             tracing::debug!("Applying entry to state machine: {}", item);
 
             let (ent, responder) = item.into_parts();
@@ -197,11 +198,19 @@ where
             (ent, responder)
         });
 
-        state_machine.apply(Box::pin(strm)).await.sto_apply(last.clone())?;
+        let applied = state_machine.apply(Box::pin(strm)).await;
 
-        #[cfg(debug_assertions)]
-        {
-            assert_eq!(end - 1, got_last_index.load(std::sync::atomic::Ordering::Relaxed));
+        if let Some(read_error) = entries.take_read_error() {
+            return Err(read_error);
+        }
+        applied.sto_apply(last.clone())?;
+        if let Some(index) = entries.unconsumed() {
+            let err = C::err_from_string(format!(
+                "apply() returned Ok before it took the entries from index {} to {}",
+                index,
+                end - 1
+            ));
+            return Err(StorageError::apply(last, err));
         }
 
         let resp = ApplyResult {
@@ -266,30 +275,26 @@ where
     async fn apply_and_notify(
         state_machine: &mut SM,
         resp_tx: &MpscSenderOf<C, Notification<C>>,
+        chunks: &mut MpscReceiverOf<C, Chunk<C>>,
         batch: ApplyBatch<C>,
     ) -> Result<(), StorageError<C>> {
-        let applied = Self::apply(state_machine, batch).await?;
+        let applied = Self::apply(state_machine, chunks, batch).await?;
         let res = CommandResult::new(Ok(Response::Apply(applied)));
         resp_tx.send(Notification::sm(res)).await.ok();
         Ok(())
     }
+
     async fn apply_loop(
         mut self,
         incoming: MpscReceiverOf<C, Work<C, SM>>,
-        progress_tx: WatchSenderOf<C, Progress>,
+        mut chunks: MpscReceiverOf<C, Chunk<C>>,
     ) -> Result<(), StorageError<C>> {
         let mut incoming = incoming.peekable();
-        let mut progress = Progress::default();
         while let Some(mut work) = incoming.recv().await {
             work.coalesce(&mut incoming);
             match work {
                 Work::Apply(batch) => {
-                    let entries = batch.entry_count();
-                    progress.started += entries;
-                    progress_tx.send(progress).ok();
-                    Self::apply_and_notify(&mut self.state_machine, &self.resp_tx, batch).await?;
-                    progress.finished += entries;
-                    progress_tx.send(progress).ok();
+                    Self::apply_and_notify(&mut self.state_machine, &self.resp_tx, &mut chunks, batch).await?;
                 }
                 Work::Barrier { command, finished } => {
                     self.run_command(command).await?;
@@ -301,11 +306,18 @@ where
     }
 }
 
-/// Only whole commands that fit this speculative entry budget are read during another apply.
-const MAX_PREFETCH_ENTRIES: u64 = 1024;
+/// Entries of one read at most. A batch of up to this many entries takes one read, as it did
+/// before `apply()` took entries as they were read; a larger one streams to `apply()` a chunk at a
+/// time.
+const CHUNK_ENTRIES: u64 = 1024;
 
-/// Entry credits bound the one-entry messages queued for the apply stage and the active read.
-const STAGE_CHANNEL_SIZE: usize = MAX_PREFETCH_ENTRIES as usize;
+/// Chunks read and not yet taken by `apply()`. With the chunk `apply()` is taking and the one being
+/// read, the worker holds at most six chunks of entries. A batch reaches the apply stage only with
+/// its first chunk, so this also bounds how many queued batches one `apply()` call can merge.
+const CHUNK_CHANNEL_SIZE: usize = 4;
+
+/// Batches and barriers queued for the apply stage; they hold no entry.
+const WORK_CHANNEL_SIZE: usize = 64;
 
 #[cfg(test)]
 mod worker_test;

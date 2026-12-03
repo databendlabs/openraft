@@ -183,7 +183,8 @@ struct Args {
     #[arg(long, default_value_t = 0)]
     replication_read_delay_us: u64,
 
-    /// Delay of the log read that loads each apply batch, in microseconds.
+    /// Delay of each log read of an apply batch, one per chunk of up to 1,024 entries, in
+    /// microseconds.
     #[arg(long, default_value_t = 0)]
     apply_read_delay_us: u64,
 

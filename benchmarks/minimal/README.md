@@ -85,8 +85,10 @@ What these numbers do not show:
 These runs measure how the state-machine worker handles a slow log read, slow state-machine
 I/O, and state-machine work per entry. Each delay column models a different cost:
 
-- "read µs", `--apply-read-delay-us`: paid once per log read that loads an apply batch
-  (`entries_stream()`). Replication reads are not delayed.
+- "read µs", `--apply-read-delay-us`: paid once per log read of the apply path
+  (`try_get_log_entries()`). Replication reads are not delayed. The worker reads an apply batch
+  in chunks of up to 1,024 entries, one call per chunk, so a batch of up to 1,024 entries pays
+  the delay once.
 - "I/O µs", `--apply-io-delay-us`: paid once per `apply()` call, like an fsync or a round trip.
 - "entry µs", `--apply-entry-delay-us`: paid once per applied entry, like writing each entry to
   its own key or running business logic per entry. An `apply()` call of n entries waits n times
@@ -243,7 +245,7 @@ These runs measure whether the leader's log read for replication is ever on the 
 by delaying it together with the network. `--network-delay-us` delays every AppendEntries
 request and every response. `--replication-read-delay-us` delays every
 `limited_get_log_entries()` call, which only replication issues; the apply path reads through
-`entries_stream()` and is not delayed. Both delays occupy a blocking-pool thread, like the
+`try_get_log_entries()` and is not delayed. Both delays occupy a blocking-pool thread, like the
 append, flush, and apply delays, so they keep sub-millisecond accuracy.
 
 Setup: as in "Apply-path delays", with 256 clients doing 30,000 writes per run. The table shows
@@ -612,7 +614,7 @@ the source observer.
 --transfer-leader-after-ms Move leadership from node 0 to node 1 after this delay; clients follow it
 --cut-follower-after-ms Cut node 2 off from the other nodes after this delay (requires --cut-follower-ms)
 --cut-follower-ms     How long node 2 stays cut off; the report says how it caught up
---apply-read-delay-us Delay of the log read that loads each apply batch [default: 0]
+--apply-read-delay-us Delay of each log read of an apply batch, one per chunk [default: 0]
 --apply-io-delay-us   State-machine I/O delay of each apply batch [default: 0]
 --network-delay-us    One-way delay of every AppendEntries request and response [default: 0]
 --replication-read-delay-us Delay of every replication log read [default: 0]

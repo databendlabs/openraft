@@ -107,8 +107,12 @@ where C: RaftTypeConfig
     /// `runtime-stats` feature, `RuntimeStats::apply_batch` reports the observed number of
     /// entries per call, and so does [`MetricsRecorder::record_apply_batch()`].
     ///
-    /// The worker reads the next batch from the log, through
-    /// [`RaftLogReader::entries_stream()`], while this call runs.
+    /// The entries arrive while this call runs: the worker reads them from the log in chunks with
+    /// [`RaftLogReader::try_get_log_entries()`], and the stream waits for a chunk that is not read
+    /// yet. While it waits on the stream, an implementation must therefore not hold a lock that
+    /// its log reader needs: the read could not finish, and neither could this call. A lock that
+    /// only the state machine uses is safe, but it is held while the log is read, so readers of the
+    /// state machine may wait longer for it.
     ///
     /// An implementation may persist either the state machine or its snapshots:
     ///
@@ -122,15 +126,20 @@ where C: RaftTypeConfig
     ///
     /// An `apply()` stream may commit successive prefixes. A later error may leave an earlier
     /// prefix durable; the entire call need not roll back. `Ok(())` must account for the whole
-    /// supplied stream. Durable state, snapshots, and retained committed logs must reconstruct
-    /// every acknowledged entry. The membership-ahead allowance in [`Self::applied_state`] still
-    /// applies when the required logs remain available.
+    /// supplied stream: an `Ok(())` returned before the stream ends fails the worker with a storage
+    /// error, and no entry of the call is reported as applied. Durable state, snapshots, and
+    /// retained committed logs must reconstruct every acknowledged entry. The membership-ahead
+    /// allowance in [`Self::applied_state`] still applies when the required logs remain available.
     ///
     /// [`EntryPayload`]: crate::entry::EntryPayload
     /// [`RaftPayload::with_membership()`]: crate::entry::RaftPayload::with_membership
     /// [`RaftLogStorage::save_committed()`]: crate::storage::RaftLogStorage::save_committed
     /// [`MetricsRecorder::record_apply_batch()`]: crate::metrics::MetricsRecorder::record_apply_batch
-    /// [`RaftLogReader::entries_stream()`]: crate::storage::RaftLogReader::entries_stream
+    /// [`RaftLogReader::try_get_log_entries()`]: crate::storage::RaftLogReader::try_get_log_entries
+    #[since(
+        version = "0.10.3",
+        change = "entries arrive while apply() runs; an early Ok(()) fails the worker"
+    )]
     #[since(version = "0.10.0", change = "Entry-Responder-Result stream")]
     async fn apply<Strm>(&mut self, entries: Strm) -> Result<(), io::Error>
     where Strm: Stream<Item = Result<EntryResponder<C>, io::Error>> + Unpin + OptionalSend;

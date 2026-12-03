@@ -17,8 +17,9 @@ This implementation is useful as a durable example, but it does not provide opti
 performance. Benchmark the workload and consider a dedicated append-only storage engine for
 production deployments where log throughput or latency matters.
 
-`RocksLogStore` overrides `entries_stream()`, through which the state machine reads the entries
-it applies: it streams them from a RocksDB iterator bounded to the requested range, without
-collecting the range first. `benches/entries_stream.rs` compares it with the default
+`RocksLogStore` overrides `entries_stream()` for applications that read the log with it: it
+streams the entries from a RocksDB iterator bounded to the requested range, without collecting
+the range first. Openraft itself reads the entries to apply with `try_get_log_entries()`, one
+call per chunk. `benches/entries_stream.rs` compares the override with the default
 implementation; see
 [the benchmark report](../../benchmarks/reports/2026-12-01-log-rocks-entries-stream/report-full.md).

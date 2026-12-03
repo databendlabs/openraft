@@ -30,9 +30,10 @@ There are several threads, also known as tokio-tasks, in this Raft implementatio
     entry or constructing a snapshot.
 
     It runs commands in the order RaftCore sends them. Consecutive queued apply commands are
-    merged into one batch and applied with one `RaftStateMachine::apply()` call. While a batch
-    applies, the task reads the next batch from the log with `RaftLogReader::entries_stream()`,
-    so at most one batch is being applied and one is being read.
+    merged into one batch and applied with one `RaftStateMachine::apply()` call. The task reads
+    each batch from the log with `RaftLogReader::try_get_log_entries()`, in chunks of up to
+    1,024 entries, and `apply()` takes the entries as the chunks arrive. Reads run
+    ahead of `apply()` by at most four chunks, within a batch and into the next one.
 
     **Lifecycle**:
     - Spawned when the `RaftCore` is initialized, and continues running until

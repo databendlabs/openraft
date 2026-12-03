@@ -6,6 +6,8 @@ use std::ops::RangeBounds;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use futures_util::Stream;
@@ -18,9 +20,6 @@ use crate::StorageError;
 use crate::async_runtime::MpscReceiver;
 use crate::async_runtime::MpscSender;
 use crate::async_runtime::OneshotSender;
-use crate::async_runtime::TryRecvError;
-use crate::async_runtime::watch::WatchReceiver;
-use crate::async_runtime::watch::WatchSender;
 use crate::core::ApplyResult;
 use crate::core::notification::Notification;
 use crate::core::sm::Command;
@@ -30,8 +29,6 @@ use crate::core::sm::apply_batch::ApplyBatch;
 use crate::core::sm::command_receiver::CommandReceiver;
 use crate::core::sm::handle::Handle;
 use crate::core::sm::worker::Worker;
-use crate::core::sm::worker::feeder::Feeder;
-use crate::core::sm::worker::progress::Progress;
 use crate::core::sm::worker::work::Work;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
@@ -59,10 +56,12 @@ const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Gates that hold an `apply()` or a read until the test releases them.
 ///
 /// A gate is keyed by the stage and the first index of its range, such as `apply 2` or `read 2`.
+/// It also lists the entries that reads leave out, as a store that loses an entry would.
 #[derive(Clone, Default)]
 struct Gates {
     gates: Arc<Mutex<BTreeMap<String, OneshotReceiverOf<UTConfig, ()>>>>,
     failures: Arc<Mutex<BTreeSet<String>>>,
+    omitted: Arc<Mutex<BTreeSet<u64>>>,
 }
 
 impl Gates {
@@ -89,6 +88,15 @@ impl Gates {
     fn fail(&self, stage: &str, index: u64) {
         self.failures.lock().unwrap().insert(format!("{stage} {index}"));
     }
+
+    /// Make every read leave out the entry at `index`.
+    fn omit(&self, index: u64) {
+        self.omitted.lock().unwrap().insert(index);
+    }
+
+    fn omits(&self, index: u64) -> bool {
+        self.omitted.lock().unwrap().contains(&index)
+    }
 }
 
 /// The log ids of the entries that each `apply()` call consumed, one list per call, in the order
@@ -101,12 +109,14 @@ type Applied = Arc<Mutex<Vec<Vec<LogIdOf<UTConfig>>>>>;
 /// Each `apply()` call also appends the log id of every entry it consumed to `applied`. The `n`th
 /// list belongs to the `n`th `apply` event, so the events place each list relative to barriers.
 ///
-/// An `apply()` with an `apply` gate on its first index waits for the gate before it returns.
+/// An `apply()` with an `apply` gate on its first index waits for the gate before it returns. After
+/// it takes an entry, it records the entry's index in `taken`, and waits for a `take` gate on it.
 #[derive(Clone, Default)]
 struct RecordingStateMachine {
     events: Events,
     applied: Applied,
     gates: Gates,
+    taken: Arc<AtomicU64>,
 }
 
 impl RaftStateMachine<UTConfig> for RecordingStateMachine {
@@ -122,6 +132,8 @@ impl RaftStateMachine<UTConfig> for RecordingStateMachine {
         let mut log_ids = Vec::new();
         while let Some((entry, responder)) = entries.try_next().await? {
             log_ids.push(entry.log_id());
+            self.taken.store(entry.index(), Ordering::Relaxed);
+            self.gates.pass("take", entry.index()).await?;
             if let Some(responder) = responder {
                 responder.send(());
             }
@@ -175,24 +187,9 @@ impl RaftLogReader<UTConfig> for BlankLogReader {
         let event = format!("read [{},{}]", start, end - 1);
         self.events.lock().unwrap().push(event);
         self.gates.pass("read", start).await?;
-        let entries = (start..end).map(|index| EntryOf::<UTConfig>::new_blank(log_id(1, 0, index)));
+        let indexes = (start..end).filter(|index| !self.gates.omits(*index));
+        let entries = indexes.map(|index| EntryOf::<UTConfig>::new_blank(log_id(1, 0, index)));
         Ok(entries.collect())
-    }
-
-    /// Reads the whole range with one `try_get_log_entries()` call, so that each read of the worker
-    /// is one `read` event, however long its range.
-    async fn entries_stream<RB>(
-        &mut self,
-        range: RB,
-    ) -> impl Stream<Item = Result<EntryOf<UTConfig>, io::Error>> + OptionalSend
-    where
-        RB: RangeBounds<u64> + Clone + std::fmt::Debug + OptionalSend,
-    {
-        let (entries, err) = match self.try_get_log_entries(range).await {
-            Ok(entries) => (entries, None),
-            Err(err) => (Vec::new(), Some(err)),
-        };
-        futures_util::stream::iter(entries.into_iter().map(Ok).chain(err.map(Err)))
     }
 
     async fn read_vote(&mut self) -> Result<Option<<UTConfig as RaftTypeConfig>::Vote>, io::Error> {
@@ -650,8 +647,8 @@ async fn next_read_error_follows_apply_success_async() -> anyhow::Result<()> {
         let error = error.downcast::<StorageError<UTConfig>>()?;
         let source = io::Error::other("injected read 2 failure");
         let source = UTConfig::<()>::err_from_error(&source);
-        let expected = StorageError::apply(log_id(1, 0, 2), source);
-        assert_eq!(expected, error);
+        let expected = StorageError::read_log_at_index(2, source);
+        assert_eq!(expected, error, "the worker reports the read error, not an apply error");
         let got = events.lock().unwrap().clone();
         let want = vec!["read [1,1]", "apply [1,1]", "read [2,2]", "done [1,1]"];
         assert_eq!(want, got);
@@ -940,162 +937,6 @@ async fn late_commands_continue_prefetch_before_apply_finishes_async() -> anyhow
 }
 
 #[test]
-fn prefetch_cap_bounds_loaded_and_reading_entries() -> anyhow::Result<()> {
-    let test = prefetch_cap_bounds_loaded_and_reading_entries_async();
-    UTConfig::<()>::run(test)
-}
-
-async fn prefetch_cap_bounds_loaded_and_reading_entries_async() -> anyhow::Result<()> {
-    let sm = RecordingStateMachine::default();
-    let events = sm.events.clone();
-    let applied = sm.applied.clone();
-    let gates = sm.gates.clone();
-    let (cmd_tx, cmd_rx) = UTConfig::<()>::mpsc(16);
-    let (resp_tx, mut resp_rx) = UTConfig::<()>::mpsc(16);
-    let apply_1 = gates.gate("apply", 1);
-    let apply_2 = gates.gate("apply", 2);
-    let read_514 = gates.gate("read", 514);
-    let read_tail = gates.gate("read", 1026);
-    let _handle = spawn_worker(sm, cmd_tx.clone(), cmd_rx, resp_tx);
-
-    tracing::info!("--- reserve 512 loaded plus 512 reading entries while the current apply remains held");
-    {
-        let (command, _client) = apply_cmd(1, 1);
-        let sent = cmd_tx.send(command).await;
-        let accepted = sent.is_ok();
-        assert!(accepted);
-        wait_event(&events, "apply [1,1]").await;
-        let (command, _client) = apply_cmd(2, 513);
-        let sent = cmd_tx.send(command).await;
-        let accepted = sent.is_ok();
-        assert!(accepted);
-        wait_event(&events, "read [2,513]").await;
-        let (command, _client) = apply_cmd(514, 1025);
-        let sent = cmd_tx.send(command).await;
-        let accepted = sent.is_ok();
-        assert!(accepted);
-        wait_event(&events, "read [514,1025]").await;
-        let (command, _client) = apply_cmd(1026, 1026);
-        let sent = cmd_tx.send(command).await;
-        let accepted = sent.is_ok();
-        assert!(accepted);
-        let actual = event_snapshot(&events);
-        let expected = vec!["read [1,1]", "apply [1,1]", "read [2,513]", "read [514,1025]"];
-        assert_eq!(expected, actual);
-    }
-
-    tracing::info!("--- starting B returns credits without waiting for the pending read of C");
-    {
-        drop(apply_1);
-        let first = recv_applied(&mut resp_rx).await?;
-        let last = log_id(1, 0, 1);
-        let expected = (1, 2, last);
-        assert_eq!(expected, first);
-        wait_event(&events, "apply [2,513]").await;
-        drop(read_514);
-        wait_event(&events, "read [1026,1026]").await;
-        drop(apply_2);
-        let second = recv_applied(&mut resp_rx).await?;
-        let last = log_id(1, 0, 513);
-        let expected = (2, 514, last);
-        assert_eq!(expected, second);
-        let third = recv_applied(&mut resp_rx).await?;
-        let last = log_id(1, 0, 1025);
-        let expected = (514, 1026, last);
-        assert_eq!(expected, third);
-        drop(read_tail);
-        let tail = recv_applied(&mut resp_rx).await?;
-        let last = log_id(1, 0, 1026);
-        let expected = (1026, 1027, last);
-        assert_eq!(expected, tail);
-        let actual = event_snapshot(&events);
-        let expected = vec![
-            "read [1,1]",
-            "apply [1,1]",
-            "read [2,513]",
-            "read [514,1025]",
-            "done [1,1]",
-            "apply [2,513]",
-            "read [1026,1026]",
-            "done [2,513]",
-            "apply [514,1025]",
-            "done [514,1025]",
-            "apply [1026,1026]",
-            "done [1026,1026]",
-        ];
-        assert_eq!(expected, actual);
-        let actual = applied_snapshot(&applied);
-        let expected = vec![log_ids(1, 1), log_ids(2, 513), log_ids(514, 1025), log_ids(1026, 1026)];
-        assert_eq!(expected, actual);
-    }
-    Ok(())
-}
-
-#[test]
-fn oversized_prefetch_command_waits_without_splitting_log_ids() -> anyhow::Result<()> {
-    UTConfig::<()>::run(oversized_prefetch_command_waits_without_splitting_log_ids_async())
-}
-
-async fn oversized_prefetch_command_waits_without_splitting_log_ids_async() -> anyhow::Result<()> {
-    let sm = RecordingStateMachine::default();
-    let events = sm.events.clone();
-    let applied = sm.applied.clone();
-    let gates = sm.gates.clone();
-    let (cmd_tx, cmd_rx) = UTConfig::<()>::mpsc(1);
-    let (resp_tx, mut resp_rx) = UTConfig::<()>::mpsc(16);
-    let apply_1 = gates.gate("apply", 1);
-    let _handle = spawn_worker(sm, cmd_tx.clone(), cmd_rx, resp_tx);
-
-    tracing::info!("--- put an oversized command into the only command-channel slot during a held apply");
-    {
-        let (cmd, _client) = apply_cmd(1, 1);
-        let sent = cmd_tx.send(cmd).await;
-        let accepted = sent.is_ok();
-        assert!(accepted, "the worker is running");
-        wait_event(&events, "apply [1,1]").await;
-        let (cmd, _client) = apply_cmd(2, 1026);
-        let sent = cmd_tx.send(cmd).await;
-        let accepted = sent.is_ok();
-        assert!(accepted, "the worker is running");
-    }
-
-    tracing::info!("--- peeking frees command capacity while the oversized range stays unread");
-    {
-        let command = record_func("func");
-        let sending = cmd_tx.send(command);
-        let sent = UTConfig::<()>::timeout(WAIT_TIMEOUT, sending).await?;
-        let accepted = sent.is_ok();
-        assert!(accepted, "peeking frees one channel slot");
-        let actual = event_snapshot(&events);
-        let expected = vec!["read [1,1]", "apply [1,1]"];
-        assert_eq!(expected, actual);
-        drop(apply_1);
-        let first = recv_applied(&mut resp_rx).await?;
-        let expected = (1, 2, log_id(1, 0, 1));
-        assert_eq!(expected, first);
-        let next = recv_applied(&mut resp_rx).await?;
-        let expected = (2, 1027, log_id(1, 0, 1026));
-        assert_eq!(expected, next);
-        wait_event(&events, "func").await;
-        let actual = event_snapshot(&events);
-        let expected = vec![
-            "read [1,1]",
-            "apply [1,1]",
-            "done [1,1]",
-            "read [2,1026]",
-            "apply [2,1026]",
-            "done [2,1026]",
-            "func",
-        ];
-        assert_eq!(expected, actual);
-        let actual = applied_snapshot(&applied);
-        let expected = vec![log_ids(1, 1), log_ids(2, 1026)];
-        assert_eq!(expected, actual);
-    }
-    Ok(())
-}
-
-#[test]
 fn snapshot_command_stops_late_prefetch() -> anyhow::Result<()> {
     UTConfig::<()>::run(snapshot_command_stops_late_prefetch_async())
 }
@@ -1362,46 +1203,42 @@ async fn queued_loaded_prefix_coalesces_before_barrier_async() -> anyhow::Result
     let sm = RecordingStateMachine::default();
     let events = sm.events.clone();
     let applied = sm.applied.clone();
-    let (loaded_tx, loaded_rx) = UTConfig::<()>::mpsc(4);
+    let (work_tx, work_rx) = UTConfig::<()>::mpsc(4);
+    let (chunk_tx, chunk_rx) = UTConfig::<()>::mpsc(4);
     let (resp_tx, mut resp_rx) = UTConfig::<()>::mpsc(16);
-    let (progress_tx, progress_rx) = UTConfig::<()>::watch_channel(Progress::default());
 
     tracing::info!(
-        "--- queue two loaded batches, a function barrier, and a separate loaded tail before starting the applier"
+        "--- queue two read batches, a function barrier, and a separate read tail before starting the applier"
     );
     {
+        for index in [2, 3, 4] {
+            let entry = EntryOf::<UTConfig>::new_blank(log_id(1, 0, index));
+            let sent = chunk_tx.send(Ok(vec![entry])).await;
+            assert!(sent.is_ok());
+        }
         for index in [2, 3] {
             let first = log_id(1, 0, index);
-            let last = first;
-            let entry = EntryOf::<UTConfig>::new_blank(first);
-            let mut batch = ApplyBatch::new(first, last, Vec::new());
-            batch.entries.push(Ok(entry));
-            let sent = loaded_tx.send(Work::Apply(batch)).await;
-            let accepted = sent.is_ok();
-            assert!(accepted);
+            let batch = ApplyBatch::new(first, first, Vec::new());
+            let sent = work_tx.send(Work::Apply(batch)).await;
+            assert!(sent.is_ok());
         }
         let (finished, acknowledged) = UTConfig::<()>::oneshot();
         let command = record_func("func");
         let barrier = Work::Barrier { command, finished };
-        let sent = loaded_tx.send(barrier).await;
-        let accepted = sent.is_ok();
-        assert!(accepted);
+        let sent = work_tx.send(barrier).await;
+        assert!(sent.is_ok());
         let first = log_id(1, 0, 4);
-        let last = first;
-        let entry = EntryOf::<UTConfig>::new_blank(first);
-        let mut batch = ApplyBatch::new(first, last, Vec::new());
-        batch.entries.push(Ok(entry));
-        let sent = loaded_tx.send(Work::Apply(batch)).await;
-        let accepted = sent.is_ok();
-        assert!(accepted);
-        drop(loaded_tx);
+        let batch = ApplyBatch::new(first, first, Vec::new());
+        let sent = work_tx.send(Work::Apply(batch)).await;
+        assert!(sent.is_ok());
+        drop(work_tx);
 
         let worker = Worker {
             id: 0,
             state_machine: sm,
             resp_tx,
         };
-        let applying = worker.apply_loop(loaded_rx, progress_tx);
+        let applying = worker.apply_loop(work_rx, chunk_rx);
         let handle = UTConfig::<()>::spawn(applying);
         let merged = recv_applied(&mut resp_rx).await?;
         let expected_last = log_id(1, 0, 3);
@@ -1421,12 +1258,6 @@ async fn queued_loaded_prefix_coalesces_before_barrier_async() -> anyhow::Result
         let actual = applied_snapshot(&applied);
         let expected = vec![[log_ids(2, 2), log_ids(3, 3)].concat(), log_ids(4, 4)];
         assert_eq!(expected, actual);
-        let actual = *progress_rx.borrow_watched();
-        let expected = Progress {
-            started: 3,
-            finished: 3,
-        };
-        assert_eq!(expected, actual);
     }
     Ok(())
 }
@@ -1441,114 +1272,271 @@ fn applied_snapshot(applied: &Applied) -> Vec<Vec<LogIdOf<UTConfig>>> {
     applied.clone()
 }
 
-#[test]
-fn feeder_limits_admitted_entries_until_apply_starts() -> anyhow::Result<()> {
-    let test = feeder_limits_admitted_entries_until_apply_starts_async();
-    UTConfig::<()>::run(test)
+/// Wait until `apply()` has taken the entry at `index`.
+async fn wait_taken(taken: &AtomicU64, index: u64) {
+    for _ in 0..5_000 {
+        if taken.load(Ordering::Relaxed) == index {
+            return;
+        }
+        UTConfig::<()>::sleep(Duration::from_millis(1)).await;
+    }
+    panic!(
+        "timed out waiting for apply() to take entry {index}, got: {}",
+        taken.load(Ordering::Relaxed)
+    );
 }
 
-async fn feeder_limits_admitted_entries_until_apply_starts_async() -> anyhow::Result<()> {
-    let (commands, incoming) = UTConfig::<()>::mpsc(4);
-    let (output, mut prepared) = UTConfig::<()>::mpsc(4);
-    let (progress, observed) = UTConfig::<()>::watch_channel(Progress::default());
-    for (first, last) in [(1, 512), (513, 1024), (1025, 2048), (2049, 3072)] {
-        let (command, _client) = apply_cmd(first, last);
-        let sent = commands.send(command).await;
-        let accepted = sent.is_ok();
-        assert!(accepted);
-    }
-    let incoming = CommandReceiver::<UTConfig, RecordingStateMachine>::new(incoming, false);
-    let events = Events::default();
-    let reader = BlankLogReader {
-        events: events.clone(),
-        gates: Gates::default(),
-    };
-    let feeder = Feeder::new(incoming, reader, output, observed);
-    let mut feeder = Box::pin(feeder.run());
+/// A batch is read in chunks of up to 1,024 entries, and a batch of fewer entries takes one read.
+#[test]
+fn batch_reads_take_up_to_1024_entries() -> anyhow::Result<()> {
+    UTConfig::<()>::run(batch_reads_take_up_to_1024_entries_async())
+}
 
-    tracing::info!("--- drive the feeder until 1024 entries fill its reservation, without any applier polling");
+async fn batch_reads_take_up_to_1024_entries_async() -> anyhow::Result<()> {
+    let sm = RecordingStateMachine::default();
+    let events = sm.events.clone();
+    let applied = sm.applied.clone();
+    let (cmd_tx, cmd_rx) = UTConfig::<()>::mpsc(16);
+    let (resp_tx, mut resp_rx) = UTConfig::<()>::mpsc(16);
+    let _handle = spawn_worker(sm, cmd_tx.clone(), cmd_rx, resp_tx);
+
+    tracing::info!("--- apply entries 1 to 3000 in one batch");
     {
-        let polled = futures_util::poll!(feeder.as_mut());
-        let pending = polled.is_pending();
-        assert!(pending);
-        let batch = recv_apply_batch(&mut prepared);
-        let first = log_id(1, 0, 1);
-        let last = log_id(1, 0, 1024);
-        let expected = (first, last);
-        let actual = (batch.first, batch.last);
-        assert_eq!(expected, actual);
-        let responders = batch.client_resp_channels.into_iter();
-        let indexes: Vec<_> = responders.map(|(index, _)| index).collect();
-        let expected = vec![512, 1024];
-        assert_eq!(expected, indexes);
-        assert_eq!(1024, batch.entries.len(), "the feeder reads the whole reserved batch");
-        assert_eq!(vec!["read [1,1024]"], event_snapshot(&events));
-        let next = prepared.try_recv();
-        let error = next.err();
-        assert_eq!(Some(TryRecvError::Empty), error);
+        let (cmd, _client) = apply_cmd(1, 3000);
+        let sent = cmd_tx.send(cmd).await;
+        assert!(sent.is_ok(), "the worker is running");
+        let applied = UTConfig::<()>::timeout(WAIT_TIMEOUT, recv_applied(&mut resp_rx)).await??;
+        assert_eq!((1, 3001, log_id(1, 0, 3000)), applied);
     }
 
-    tracing::info!("--- starting an apply returns credits even while its completion and notification remain pending");
+    tracing::info!("--- apply entries 3001 to 3100, which take one read");
     {
-        let started = Progress {
-            started: 1024,
-            finished: 0,
-        };
-        let sent = progress.send(started);
-        assert_eq!(Ok(()), sent);
-        let polled = futures_util::poll!(feeder.as_mut());
-        let pending = polled.is_pending();
-        assert!(pending);
-        let batch = recv_apply_batch(&mut prepared);
-        let first = log_id(1, 0, 1025);
-        let last = log_id(1, 0, 2048);
-        let expected = (first, last);
-        let actual = (batch.first, batch.last);
-        assert_eq!(expected, actual);
-        let next = prepared.try_recv();
-        let error = next.err();
-        assert_eq!(Some(TryRecvError::Empty), error);
+        let (cmd, _client) = apply_cmd(3001, 3100);
+        let sent = cmd_tx.send(cmd).await;
+        assert!(sent.is_ok(), "the worker is running");
+        let applied = UTConfig::<()>::timeout(WAIT_TIMEOUT, recv_applied(&mut resp_rx)).await??;
+        assert_eq!((3001, 3101, log_id(1, 0, 3100)), applied);
     }
 
-    tracing::info!("--- coalesced progress updates retain the absolute credit total, then EOF drains");
+    let want = vec![
+        "read [1,1024]",
+        "read [1025,2048]",
+        "read [2049,3000]",
+        "apply [1,3000]",
+        "done [1,3000]",
+        "read [3001,3100]",
+        "apply [3001,3100]",
+        "done [3001,3100]",
+    ];
+    assert_eq!(want, event_snapshot(&events));
+    assert_eq!(vec![log_ids(1, 3000), log_ids(3001, 3100)], applied_snapshot(&applied));
+    Ok(())
+}
+
+/// `apply()` takes the entries of the first chunk while the second chunk of its batch is still
+/// being read.
+#[test]
+fn apply_takes_entries_before_its_batch_is_read() -> anyhow::Result<()> {
+    UTConfig::<()>::run(apply_takes_entries_before_its_batch_is_read_async())
+}
+
+async fn apply_takes_entries_before_its_batch_is_read_async() -> anyhow::Result<()> {
+    let sm = RecordingStateMachine::default();
+    let events = sm.events.clone();
+    let taken = sm.taken.clone();
+    let read_1025 = sm.gates.gate("read", 1025);
+    let (cmd_tx, cmd_rx) = UTConfig::<()>::mpsc(16);
+    let (resp_tx, mut resp_rx) = UTConfig::<()>::mpsc(16);
+    let _handle = spawn_worker(sm, cmd_tx.clone(), cmd_rx, resp_tx);
+
+    tracing::info!("--- hold the second read of entries 1 to 2000; apply() takes the first 1,024 entries");
     {
-        let started = Progress {
-            started: 2048,
-            finished: 1024,
-        };
-        let sent = progress.send(started);
-        assert_eq!(Ok(()), sent);
-        let finished = Progress {
-            started: 2048,
-            finished: 2048,
-        };
-        let sent = progress.send(finished);
-        assert_eq!(Ok(()), sent);
-        let polled = futures_util::poll!(feeder.as_mut());
-        let pending = polled.is_pending();
-        assert!(pending);
-        let batch = recv_apply_batch(&mut prepared);
-        let first = log_id(1, 0, 2049);
-        let last = log_id(1, 0, 3072);
-        let expected = (first, last);
-        let actual = (batch.first, batch.last);
-        assert_eq!(expected, actual);
-        drop(commands);
-        let finished = feeder.await;
-        assert_eq!(Ok(()), finished);
-        let next = prepared.try_recv();
-        let error = next.err();
-        assert_eq!(Some(TryRecvError::Disconnected), error);
+        let (cmd, _client) = apply_cmd(1, 2000);
+        let sent = cmd_tx.send(cmd).await;
+        assert!(sent.is_ok(), "the worker is running");
+        wait_taken(&taken, 1024).await;
+        assert_eq!(vec!["read [1,1024]", "read [1025,2000]"], event_snapshot(&events));
+    }
+
+    tracing::info!("--- release the second read; apply() takes the rest of the batch");
+    {
+        drop(read_1025);
+        let applied = UTConfig::<()>::timeout(WAIT_TIMEOUT, recv_applied(&mut resp_rx)).await??;
+        assert_eq!((1, 2001, log_id(1, 0, 2000)), applied);
+        let want = vec!["read [1,1024]", "read [1025,2000]", "apply [1,2000]", "done [1,2000]"];
+        assert_eq!(want, event_snapshot(&events));
     }
     Ok(())
 }
 
-fn recv_apply_batch(
-    incoming: &mut MpscReceiverOf<UTConfig, Work<UTConfig, RecordingStateMachine>>,
-) -> ApplyBatch<UTConfig> {
-    let received = incoming.try_recv();
-    let Ok(Work::Apply(batch)) = received else {
-        panic!("the next admitted work is an apply batch");
+/// While `apply()` takes no entry, the feeder stops reading once the chunk channel is full: the
+/// worker holds a bounded number of chunks, however long the batch is.
+#[test]
+fn reads_stop_while_apply_takes_no_entry() -> anyhow::Result<()> {
+    UTConfig::<()>::run(reads_stop_while_apply_takes_no_entry_async())
+}
+
+async fn reads_stop_while_apply_takes_no_entry_async() -> anyhow::Result<()> {
+    let sm = RecordingStateMachine::default();
+    let events = sm.events.clone();
+    let take_1 = sm.gates.gate("take", 1);
+    let (cmd_tx, cmd_rx) = UTConfig::<()>::mpsc(16);
+    let (resp_tx, mut resp_rx) = UTConfig::<()>::mpsc(16);
+    let mut worker = {
+        let log_reader = BlankLogReader {
+            events: events.clone(),
+            gates: sm.gates.clone(),
+        };
+        let cmd_rx = CommandReceiver::new(cmd_rx, false);
+        let worker = Worker {
+            id: 0,
+            state_machine: sm,
+            resp_tx,
+        };
+        Box::pin(worker.worker_loop(log_reader, cmd_rx))
     };
-    batch
+    let first_reads = vec![
+        "read [1,1024]",
+        "read [1025,2048]",
+        "read [2049,3072]",
+        "read [3073,4096]",
+        "read [4097,5120]",
+        "read [5121,6144]",
+    ];
+
+    tracing::info!("--- apply() holds entry 1 of 10,000: one chunk taken, four queued, one waiting to be sent");
+    {
+        let (cmd, _client) = apply_cmd(1, 10_000);
+        let sent = cmd_tx.send(cmd).await;
+        assert!(sent.is_ok(), "the worker is running");
+        drive_until(&mut worker, &events, "read [5121,6144]").await;
+        let polled = futures_util::poll!(worker.as_mut());
+        assert!(polled.is_pending());
+        assert_eq!(
+            first_reads,
+            event_snapshot(&events),
+            "no read starts while the chunks wait"
+        );
+    }
+
+    tracing::info!("--- release entry 1; the feeder reads the rest of the batch");
+    {
+        drop(take_1);
+        let _running = UTConfig::<()>::spawn(worker);
+        let applied = UTConfig::<()>::timeout(WAIT_TIMEOUT, recv_applied(&mut resp_rx)).await??;
+        assert_eq!((1, 10_001, log_id(1, 0, 10_000)), applied);
+        let events = event_snapshot(&events);
+        let reads = events.iter().filter(|event| event.starts_with("read ")).count();
+        assert_eq!(10, reads, "10 reads of up to 1,024 entries: {events:?}");
+        assert_eq!(&first_reads[..], &events[..6]);
+        assert_eq!(&["apply [1,10000]", "done [1,10000]"][..], &events[10..]);
+    }
+    Ok(())
+}
+
+/// A read that leaves out a committed entry fails the worker with a read error at that index, after
+/// `apply()` took the entries before it.
+#[test]
+fn missing_entry_fails_with_a_read_error_at_its_index() -> anyhow::Result<()> {
+    UTConfig::<()>::run(missing_entry_fails_with_a_read_error_at_its_index_async())
+}
+
+async fn missing_entry_fails_with_a_read_error_at_its_index_async() -> anyhow::Result<()> {
+    let sm = RecordingStateMachine::default();
+    let events = sm.events.clone();
+    let taken = sm.taken.clone();
+    sm.gates.omit(1100);
+    let (cmd_tx, cmd_rx) = UTConfig::<()>::mpsc(16);
+    let (resp_tx, mut resp_rx) = UTConfig::<()>::mpsc(16);
+    let _handle = spawn_worker(sm, cmd_tx.clone(), cmd_rx, resp_tx);
+
+    tracing::info!("--- apply entries 1 to 2000, whose second read leaves out entry 1100");
+    {
+        let (cmd, _client) = apply_cmd(1, 2000);
+        let sent = cmd_tx.send(cmd).await;
+        assert!(sent.is_ok(), "the worker is running");
+        let result = UTConfig::<()>::timeout(WAIT_TIMEOUT, recv_applied(&mut resp_rx)).await?;
+        let error = result.expect_err("the missing entry fails the apply");
+        let error = error.downcast::<StorageError<UTConfig>>()?;
+        let source = UTConfig::<()>::err_from_string(
+            "reading the committed log entries 1025..2001 returned 975 entries, without the entry at index 1100",
+        );
+        assert_eq!(StorageError::read_log_at_index(1100, source), error);
+        assert_eq!(1024, taken.load(Ordering::Relaxed), "apply() took the first chunk");
+        assert_eq!(vec!["read [1,1024]", "read [1025,2000]"], event_snapshot(&events));
+    }
+    Ok(())
+}
+
+/// Takes only the first `take` entries of each `apply()` stream, then returns `Ok`.
+struct EarlyReturnStateMachine {
+    take: usize,
+}
+
+impl RaftStateMachine<UTConfig> for EarlyReturnStateMachine {
+    type SnapshotData = ();
+    type SnapshotBuilder = ();
+
+    async fn applied_state(&mut self) -> Result<(Option<LogIdOf<UTConfig>>, StoredMembershipOf<UTConfig>), io::Error> {
+        Ok((None, StoredMembershipOf::<UTConfig>::default()))
+    }
+
+    async fn apply<Strm>(&mut self, mut entries: Strm) -> Result<(), io::Error>
+    where Strm: Stream<Item = Result<EntryResponder<UTConfig>, io::Error>> + Unpin + OptionalSend {
+        for _ in 0..self.take {
+            entries.try_next().await?;
+        }
+        Ok(())
+    }
+
+    async fn get_snapshot_builder(&mut self) -> Self::SnapshotBuilder {}
+
+    async fn install_snapshot(&mut self, _meta: &SnapshotMetaOf<UTConfig>, _snapshot: ()) -> Result<(), io::Error> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+
+    async fn get_current_snapshot(&mut self) -> Result<Option<SnapshotOf<UTConfig, ()>>, io::Error> {
+        Ok(None)
+    }
+}
+
+/// An `apply()` that returns `Ok` before it took every entry of its batch fails the worker, which
+/// does not report the entries it did not take as applied.
+#[test]
+fn apply_returning_ok_early_fails_the_worker() -> anyhow::Result<()> {
+    UTConfig::<()>::run(apply_returning_ok_early_fails_the_worker_async())
+}
+
+async fn apply_returning_ok_early_fails_the_worker_async() -> anyhow::Result<()> {
+    let (cmd_tx, cmd_rx) = UTConfig::<()>::mpsc(16);
+    let (resp_tx, mut resp_rx) = UTConfig::<()>::mpsc(16);
+    let log_reader = BlankLogReader {
+        events: Events::default(),
+        gates: Gates::default(),
+    };
+    let cmd_rx = CommandReceiver::new(cmd_rx, false);
+    let sm = EarlyReturnStateMachine { take: 5 };
+    let _handle = Worker::spawn(
+        0,
+        sm,
+        log_reader,
+        resp_tx,
+        (cmd_tx.clone(), cmd_rx),
+        tracing::Span::none(),
+    );
+
+    tracing::info!("--- apply entries 1 to 10 with an apply() that takes only 5");
+    {
+        let (responder, _client) = OneshotResponder::new_pair();
+        let responders = vec![(10, CoreResponder::UserDefined(responder))];
+        let sent = cmd_tx.send(Command::apply(log_id(1, 0, 1), log_id(1, 0, 10), responders)).await;
+        assert!(sent.is_ok(), "the worker is running");
+        let result = UTConfig::<()>::timeout(WAIT_TIMEOUT, recv_applied(&mut resp_rx)).await?;
+        let error = result.expect_err("an early Ok fails the worker");
+        let error = error.downcast::<StorageError<UTConfig>>()?;
+        let source =
+            UTConfig::<()>::err_from_string("apply() returned Ok before it took the entries from index 6 to 10");
+        assert_eq!(StorageError::apply(log_id(1, 0, 10), source), error);
+    }
+    Ok(())
 }
