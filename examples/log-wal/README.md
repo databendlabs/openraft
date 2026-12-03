@@ -44,9 +44,12 @@ promises to a quorum, so neither may be lost. `save_vote` waits for the fsync be
 `append` returns at once and lets openraft learn about the completion through its callback.
 
 `save_committed` and `truncate_after` do not fsync. Each one writes a record that a crash may drop,
-and each loss costs only repeated work after the restart: the state machine re-applies a few
-committed entries, or openraft truncates the conflicting suffix again. The records reach disk with
-the next `append`.
+and neither loss breaks correctness. A lost `save_committed` record leaves the older committed
+marker on disk. `StorageHelper` re-applies logs at startup only through the marker that
+`read_committed()` returns, so startup re-applies fewer entries, and the rest are applied after
+this node learns the cluster's commit. A lost `truncate_after` record leaves the conflicting suffix
+in place, and openraft truncates it again after the restart. The records reach disk with the next
+`append`.
 
 `purge` fsyncs, for the disk space rather than for the record. Losing a purge record is as harmless
 as losing the two above, but `raft-log` unlinks a purged chunk file only after the covering purge
