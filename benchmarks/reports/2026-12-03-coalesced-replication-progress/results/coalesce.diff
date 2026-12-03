@@ -1,0 +1,298 @@
+diff --git openraft/src/core/heartbeat/worker.rs openraft/src/core/heartbeat/worker.rs
+index 6b1e58ca..049ae7bd 100644
+--- openraft/src/core/heartbeat/worker.rs
++++ openraft/src/core/heartbeat/worker.rs
+@@ -184,20 +184,21 @@ where
+                 // Drop the conflict hint: a heartbeat has no inflight id, so RaftCore cannot tell
+                 // whether the hint answers its current request, and ignores it.
+                 let noti = Notification::ReplicationProgress {
+                     stream_id: self.stream_id,
+                     progress: Progress {
+                         target: self.target.clone(),
+                         result: Ok(ReplicationResult(Err(conflict_log_id))),
+                         hint: None,
+                     },
+                     inflight_id: None,
++                    sending_time: None,
+                 };
+ 
+                 self.send_notification(noti, "Seeing conflict").await?;
+                 self.send_heartbeat_progress(heartbeat).await?;
+             }
+         }
+         Ok(())
+     }
+ 
+     async fn send_heartbeat_progress(&self, heartbeat: &HeartbeatEvent<C>) -> Result<(), RaftCoreClosed> {
+diff --git openraft/src/core/notification.rs openraft/src/core/notification.rs
+index 07ab5caf..63b1deb9 100644
+--- openraft/src/core/notification.rs
++++ openraft/src/core/notification.rs
+@@ -93,20 +93,24 @@ where C: RaftTypeConfig
+         ///   the stream's `id` even when it holds no entries, such as one that only advances the
+         ///   commit index.
+         ///
+         /// - `None`: The progress answers an RPC that no inflight operation tracks: a heartbeat, or
+         ///   an update of the commit index sent on its own. It acknowledges no inflight operation
+         ///   and matches no conflict to one. A success does not update the matching log either: the
+         ///   target may have lost the log since it answered. But when log reversion is allowed, a
+         ///   conflict below the known matching log still resets the matching log and drops the
+         ///   operation in flight.
+         inflight_id: Option<InflightId>,
++
++        /// When the answered request was sent, if it proves the target still follows this leader:
++        /// RaftCore advances the leader clock with it, as for [`Self::HeartbeatProgress`].
++        sending_time: Option<SendStamp<InstantOf<C>>>,
+     },
+ 
+     /// The replication task of `target` no longer reads the log for the plan the leader dropped.
+     ///
+     /// It answers [`Command::ClearReplicate`] with the same `inflight_id`, and it is sent only
+     /// once no read for the dropped plan is running or can start.
+     ///
+     /// [`Command::ClearReplicate`]: crate::engine::Command::ClearReplicate
+     ReplicateCleared {
+         stream_id: StreamId,
+@@ -213,20 +217,21 @@ where C: RaftTypeConfig
+                     target, new_vote, vote
+                 )
+             }
+             Self::StorageError { error } => write!(f, "StorageError: {}", error),
+             Self::LocalIO { io_id, appended } => write!(f, "IOFlushed: {}, appended: {}", io_id, appended),
+             Self::LogPurged { upto } => write!(f, "LogPurged: {}", upto),
+             Self::ReplicationProgress {
+                 stream_id,
+                 progress,
+                 inflight_id,
++                ..
+             } => {
+                 write!(
+                     f,
+                     "{}, stream_id: {}, inflight_id: {}",
+                     progress,
+                     stream_id,
+                     inflight_id.display()
+                 )
+             }
+             Self::HeartbeatProgress {
+diff --git openraft/src/core/raft_core.rs openraft/src/core/raft_core.rs
+index adac7189..5e6885ed 100644
+--- openraft/src/core/raft_core.rs
++++ openraft/src/core/raft_core.rs
+@@ -2322,24 +2322,28 @@ where
+             }
+ 
+             Notification::LocalIO { io_id, appended } => self.handle_local_io(io_id, appended),
+             Notification::LogPurged { upto } => {
+                 self.engine.state.purge_progress_mut().flush(upto);
+             }
+             Notification::ReplicationProgress {
+                 stream_id,
+                 progress,
+                 inflight_id,
++                sending_time,
+             } => {
+                 tracing::debug!("recv Notification::ReplicationProgress: progress: {}", progress);
+ 
+                 if let Some(mut rh) = self.engine.try_replication_handler() {
++                    if let Some(sending_time) = sending_time {
++                        rh.try_update_leader_clock(stream_id, progress.target.clone(), sending_time);
++                    }
+                     rh.update_progress(stream_id, progress, inflight_id);
+                 }
+             }
+ 
+             Notification::ReplicateCleared {
+                 stream_id,
+                 target,
+                 inflight_id,
+             } => {
+                 if let Some(mut rh) = self.engine.try_replication_handler() {
+diff --git openraft/src/replication/mod.rs openraft/src/replication/mod.rs
+index 26ee99ec..fc102243 100644
+--- openraft/src/replication/mod.rs
++++ openraft/src/replication/mod.rs
+@@ -587,46 +587,38 @@ where
+                 }
+             };
+ 
+             match append_res {
+                 Ok(matching) => {
+                     let last_acked_sending_time = {
+                         let mut inflight_queue = inflight_queue.lock().unwrap();
+                         inflight_queue.drain_acked(&matching)
+                     };
+ 
+-                    if let Some(last) = last_acked_sending_time {
+-                        self.notify_heartbeat_progress(last).await;
+-                    }
+-
+                     acked = acked.max(Some(matching.clone()));
+ 
+                     let greatest_acked = match &acked {
+                         Some(greatest_acked) => greatest_acked.clone(),
+                         None => unreachable!("acked was just updated"),
+                     };
+                     let result = ReplicationResult(Ok(greatest_acked));
+-                    self.notify_progress(result, None).await;
++                    self.notify_progress(result, None, last_acked_sending_time).await;
+                 }
+                 Err(append_err) => {
+                     match append_err {
+                         AppendError::Conflict { log_id, hint } => {
+                             let sending_time = {
+                                 let mut inflight_queue = inflight_queue.lock().unwrap();
+                                 inflight_queue.drain_conflicted(&log_id)
+                             };
+-                            if let Some(sending_time) = sending_time {
+-                                self.notify_heartbeat_progress(sending_time).await;
+-                            }
+-
+                             let result = ReplicationResult(Err(log_id));
+-                            self.notify_progress(result, hint).await;
++                            self.notify_progress(result, hint, sending_time).await;
+                         }
+                         AppendError::HigherVote(higher) => {
+                             self.replication_context
+                                 .tx_notify
+                                 .send(Notification::HigherVote {
+                                     target: self.replication_context.target.clone(),
+                                     higher,
+                                     leader_vote: self.replication_context.leader_vote.clone(),
+                                 })
+                                 .await
+@@ -647,62 +639,72 @@ where
+             "ReplicationCore recv RPCError: {}, when:({}); sending error to RaftCore",
+             err,
+             when
+         );
+ 
+         // no inflight id means there is no payload is sent, and no one is waiting the response, no
+         // need to report.
+         if self.inflight_id.is_none() {
+             return;
+         }
+-        self.replication_context.notify_progress(Err(err.to_string()), self.inflight_id, None).await;
++        self.replication_context.notify_progress(Err(err.to_string()), self.inflight_id, None, None).await;
+     }
+ 
+     /// A successful replication implies a successful heartbeat.
+     /// This method notifies [`RaftCore`] with a heartbeat progress.
+     ///
+     /// [`RaftCore`]: crate::core::RaftCore
+     async fn notify_heartbeat_progress(&mut self, sending_time: InstantOf<C>) {
+         tracing::debug!("ReplicationCore notify_heartbeat_progress: {}", sending_time.display());
+         self.replication_context.notify_heartbeat_progress(sending_time).await;
+     }
+ 
+     /// Notify RaftCore with the success replication result (log matching or conflict).
+     ///
+     /// `hint` is the conflict hint the target returned with a conflict.
+-    async fn notify_progress(&mut self, replication_result: ReplicationResult<C>, hint: Option<ConflictHint<C>>) {
++    /// `sending_time` is when the answered request was sent; it advances the leader clock in the
++    /// same notification.
++    async fn notify_progress(
++        &mut self,
++        replication_result: ReplicationResult<C>,
++        hint: Option<ConflictHint<C>>,
++        sending_time: Option<InstantOf<C>>,
++    ) {
+         tracing::debug!(
+             "{}: target={}, curr_matching={}, result={}, inflight_id={}",
+             func_name!(),
+             self.replication_context.target,
+             self.remote_matched.display(),
+             replication_result,
+             self.inflight_id.display()
+         );
+ 
+         match &replication_result.0 {
+             Ok(matching) => {
+                 self.remote_matched = matching.clone();
+ 
+-                // No need to notify
++                // No need to notify the progress, only the heartbeat
+                 if matching.is_none() && self.inflight_id.is_none() {
++                    if let Some(sending_time) = sending_time {
++                        self.notify_heartbeat_progress(sending_time).await;
++                    }
+                     return;
+                 }
+             }
+             Err(_conflict) => {
+                 // Conflict is not allowed to be less than the current matching.
+             }
+         }
+ 
+         // always send Conflict error back, even when the inflight id is None
+         // for heartbeat to detect log reversion
+-        self.replication_context.notify_progress(Ok(replication_result), self.inflight_id, hint).await;
++        self.replication_context.notify_progress(Ok(replication_result), self.inflight_id, hint, sending_time).await;
+     }
+ 
+     /// Receive and process events from RaftCore and set `next_action` and `inflight_id`.
+     ///
+     /// - For log entries: sets `inflight_id = Some(id)` and `next_action = Some(payload)`
+     /// - For a clear: sets `inflight_id = Some(id)`, leaves `next_action = None`, and confirms the
+     ///   clear to RaftCore, see [`Self::adopt()`]
+     /// - For committed update: sets `inflight_id = None` and `next_action =
+     ///   Some(empty_range_payload)`
+     ///
+diff --git openraft/src/replication/replication_context.rs openraft/src/replication/replication_context.rs
+index 7446da56..df50e016 100644
+--- openraft/src/replication/replication_context.rs
++++ openraft/src/replication/replication_context.rs
+@@ -207,30 +207,32 @@ where C: RaftTypeConfig
+     ///
+     /// `inflight_id` is `None` when nothing was sent that [`RaftCore`] is waiting on, such as a
+     /// bare committed-index update.
+     ///
+     /// [`RaftCore`]: crate::core::RaftCore
+     pub(crate) async fn notify_progress(
+         &mut self,
+         result: Result<ReplicationResult<C>, String>,
+         inflight_id: Option<InflightId>,
+         hint: Option<ConflictHint<C>>,
++        sending_time: Option<InstantOf<C>>,
+     ) {
+         self.tx_notify
+             .send(Notification::ReplicationProgress {
+                 stream_id: self.stream_id,
+                 progress: Progress {
+                     target: self.target.clone(),
+                     result,
+                     hint,
+                 },
+                 inflight_id,
++                sending_time: sending_time.map(|t| SendStamp::new(t, 0)),
+             })
+             .await
+             .ok();
+     }
+ }
+ 
+ impl<C> fmt::Display for ReplicationContext<C>
+ where C: RaftTypeConfig
+ {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+diff --git openraft/src/replication/snapshot_transmitter.rs openraft/src/replication/snapshot_transmitter.rs
+index e52fa887..bbc6b766 100644
+--- openraft/src/replication/snapshot_transmitter.rs
++++ openraft/src/replication/snapshot_transmitter.rs
+@@ -269,15 +269,16 @@ where
+                 sender_vote,
+             }));
+         }
+ 
+         self.replication_context.notify_heartbeat_progress(start_time).await;
+         self.replication_context
+             .notify_progress(
+                 Ok(ReplicationResult(Ok(meta.last_log_id))),
+                 Some(self.inflight_id),
+                 None,
++                None,
+             )
+             .await;
+         Ok(true)
+     }
+ }
