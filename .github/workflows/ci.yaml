@@ -195,6 +195,65 @@ jobs:
           RUST_LOG: debug
           RUST_BACKTRACE: full
 
+  # Test each example, a separate workspace, on stable, so that a change to the
+  # core that breaks an example fails before it merges. The `examples` job of
+  # ci-full.yaml tests them on nightly with rustfmt and Clippy, and runs the
+  # demo scripts.
+  examples-test:
+    # Ubuntu 24.04 and the system librocksdb, as in the `examples` job of
+    # ci-full.yaml, which explains both.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ROCKSDB_LIB_DIR: /usr/lib/x86_64-linux-gnu
+      ROCKSDB_INCLUDE_DIR: /usr/include
+    strategy:
+      fail-fast: false
+      matrix:
+        # Keep this list equal to the `examples` list of ci-full.yaml.
+        example:
+          - 'app-http'
+          - 'dir-transfer'
+          - 'log-fjall'
+          - 'log-mem'
+          - 'log-rocks'
+          - 'log-wal'
+          - 'sm-fjall'
+          - 'sm-rocks'
+          - 'types-kv'
+          - 'network-v2-http'
+          - 'raft-kv-log-wal-sm-mem'
+          - 'raft-kv-memstore'
+          - 'raft-kv-memstore-dedup'
+          - 'raft-kv-memstore-grpc'
+          - 'raft-kv-memstore-network-v1'
+          - 'raft-kv-memstore-opendal-snapshot-data'
+          - 'raft-kv-memstore-single-threaded'
+          - 'raft-kv-memstore-weighted-membership'
+          - 'raft-kv-rocksdb'
+          - 'raft-kv-rkyv'
+          - 'multi-raft-kv'
+
+    steps:
+      - name: Setup | Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup | Toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: stable
+          cache-workspaces: examples/${{ matrix.example }}
+
+      - name: Install system RocksDB
+        if: matrix.example == 'log-rocks' || matrix.example == 'raft-kv-rocksdb' || matrix.example == 'sm-rocks'
+        run: sudo apt-get update && sudo apt-get install -y librocksdb-dev
+
+      - name: Test examples/${{ matrix.example }}
+        working-directory: examples/${{ matrix.example }}
+        run: cargo test
+        env:
+          RUST_LOG: debug
+
   # Feature "serde" will be enabled if one of the member crates enables
   # "serde", such as `memstore`, when building a cargo workspace.
   #

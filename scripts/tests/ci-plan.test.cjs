@@ -131,7 +131,7 @@ const fullJobs = jobBlocks(workflow);
 test('required checks and deferred coverage stay in their respective workflows', () => {
   assert.deepEqual([...fastJobs.keys()].sort(), [
     'test-openraft-core-crates', 'test-crate-tests', 'stores', 'rt-tokio', 'multiraft',
-    'openraft-feature-test', 'tests-feature-test', 'rt-sim', 'tests-rt-sim',
+    'examples-test', 'openraft-feature-test', 'tests-feature-test', 'rt-sim', 'tests-rt-sim',
     'detsim', 'detsim-threshold', 'lint',
   ].sort());
   assert.deepEqual([...fullJobs.keys()].sort(), [
@@ -143,6 +143,19 @@ test('required checks and deferred coverage stay in their respective workflows',
 
 test('full CI reuses the fast workflow from the same commit', () => {
   assert.match(fullJobs.get('fast'), /^    uses: \.\/\.github\/workflows\/ci.yaml$/m);
+});
+
+function exampleList(body) {
+  const list = body.match(/^        example:\n((?: {10}- '[\w-]+'\n)+)/m)[1];
+  return [...list.matchAll(/'([\w-]+)'/g)].map(match => match[1]);
+}
+
+test('PRs test on stable every example that full CI tests on nightly', () => {
+  const examples = exampleList(fastJobs.get('examples-test'));
+  assert.deepEqual(examples, exampleList(fullJobs.get('examples')));
+  for (const example of examples) {
+    assert.ok(fs.existsSync(path.join(__dirname, '../../examples', example, 'Cargo.toml')), example);
+  }
 });
 
 for (const [name, body] of fastJobs) {

@@ -4,14 +4,15 @@ Two workflows separate required checks from delayed coverage:
 
 - **`ci.yaml`:** runs on pull requests, merge groups, and pushes to `main`. It contains
   core/macros/membership tests, integration and feature tests, store tests,
-  Tokio tests, Multi-Raft tests, simulated-runtime tests, both deterministic
-  simulation suites, and lint/documentation/security checks. All jobs run
-  unconditionally. `workflow_call` also lets the full workflow reuse these
-  definitions.
+  Tokio tests, Multi-Raft tests, the tests of every example on stable,
+  simulated-runtime tests, both deterministic simulation suites, and
+  lint/documentation/security checks. All jobs run unconditionally.
+  `workflow_call` also lets the full workflow reuse these definitions.
 - **`ci-full.yaml`:** runs daily at 01:40 UTC. It calls `ci.yaml` from the same
-  commit and adds all examples on stable and nightly (including demo scripts),
-  release and benchmark builds, Monoio/Compio runtimes, WASM, metrics integration,
-  and the Jepsen app check. Only this workflow has the history-check plan.
+  commit and adds the examples on nightly with rustfmt and Clippy, their demo
+  scripts on stable, release and benchmark builds, Monoio/Compio runtimes, WASM,
+  metrics integration, and the Jepsen app check. Only this workflow has the
+  history-check plan.
 - **Manual (`workflow_dispatch` on `ci-full.yaml`):** always run the full suite
   on the selected branch, even if that commit has already passed. Use the
   Actions UI or `gh workflow run ci-full.yaml --ref <branch>`.
@@ -29,8 +30,8 @@ Thus full runs cannot deadlock on their own nested checks or have those checks
 replaced by a pending main-push run. Detection is normally within one schedule
 interval plus CI runtime; GitHub schedules may be delayed.
 
-Routine CI runs 24 test/check jobs, with no planning job. Full runs run 78 jobs,
-those 24 included, plus one small planning job. Other workflows are unchanged:
+Routine CI runs 45 test/check jobs, with no planning job. Full runs run 81 jobs,
+those 45 included, plus one small planning job. Other workflows are unchanged:
 `jepsen.yml` still runs its full scenarios on pushes to `main`, and checks
 Jepsen-specific PR changes before merging.
 

@@ -290,8 +290,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # The fast workflow's `examples-test` job tests these on stable. Keep
+        # both lists equal.
         toolchain:
-          - 'stable'
           - 'nightly'
         example:
           - 'app-http'
@@ -315,6 +316,15 @@ jobs:
           - 'raft-kv-rocksdb'
           - 'raft-kv-rkyv'
           - 'multi-raft-kv'
+        # The demo scripts that start a cluster run on stable. The other
+        # examples' test-cluster.sh only prints a message.
+        include:
+          - toolchain: 'stable'
+            example: 'raft-kv-memstore'
+          - toolchain: 'stable'
+            example: 'raft-kv-memstore-grpc'
+          - toolchain: 'stable'
+            example: 'raft-kv-rocksdb'
 
     steps:
       - uses: actions/checkout@v4
@@ -339,6 +349,7 @@ jobs:
       # Run the following steps in the exmple dir in order to reuse the `./target` dir.
 
       - name: Test examples/${{ matrix.example }}
+        if: matrix.toolchain == 'nightly'
         shell: bash
         run: |
           cd examples/${{ matrix.example }}
@@ -348,17 +359,13 @@ jobs:
 
       - name: Test demo script of examples/${{ matrix.example }}
         # The script is not meant for testing. Just to ensure it works but do not
-        # rely on it. Skip if test-cluster.sh doesn't exist.
+        # rely on it.
         if: ${{ matrix.toolchain == 'stable' }}
 
         shell: bash
         run: |
           cd examples/${{ matrix.example }}
-          if [ -f test-cluster.sh ]; then
-            ./test-cluster.sh
-          else
-            echo "No test-cluster.sh found, skipping"
-          fi
+          ./test-cluster.sh
 
       - name: Format
         # clippy/format produces different result with stable and nightly. Only with nightly.
