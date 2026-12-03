@@ -219,7 +219,7 @@ impl Pipeline {
             "histogram_outcomes":"successful_calls_only; failures_and_unfinished_spans_remain_in_counters",
             "multiple_read_definition":"distinct_source_read_chunks_consumed_by_one_apply; no_channel_delivery_or_tail_extension_is_inferred",
             "assignment_validation":"actual_consumed_FIFO_prefix_at_apply_exit; unread_suffix_is_retained",
-            "read_endpoint":"entries_stream_has_materialized_its_result; worker_stream_collection_is_excluded",
+            "read_endpoint":"try_get_log_entries_has_returned_its_chunk; worker_chunk_channel_is_excluded",
             "apply_endpoint":"benchmark_apply_method_exits; successful_publication_precedes_exit",
             "apply_trace_entries_scope":"stream_items_consumed_by_call; publication_is_validated_separately",
             "gap_scope":"source_materialization_to_store_apply_includes_collection_channels_and_batching; unpolled_physical_IO_completion_is_unobserved",

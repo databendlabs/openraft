@@ -8,8 +8,7 @@
 //!
 //! - `first` takes the first entry and drops the stream: the wait before a consumer can start.
 //! - `consume` drops each entry as it arrives, as a streaming consumer does.
-//! - `collect` collects the stream into a `Vec`, as the state-machine worker does before it calls
-//!   `apply()`.
+//! - `collect` collects the stream into a `Vec`.
 //!
 //! Before timing the reads, it prints the Rust heap allocations of one read, and how far the heap
 //! grows during it, including the collected `Vec`. A reallocation counts as one allocation.
@@ -218,7 +217,7 @@ where R: RaftLogReader<TypeConfig> {
     read.now_or_never().expect("an in-memory read completes without waiting")
 }
 
-/// Reads `len` entries into a `Vec`, as the state-machine worker does.
+/// Reads `len` entries into a `Vec`.
 fn collect<R>(reader: &mut R, len: u64) -> Vec<Result<Entry, io::Error>>
 where R: RaftLogReader<TypeConfig> {
     let read = async { reader.entries_stream(range(len)).await.collect().await };
