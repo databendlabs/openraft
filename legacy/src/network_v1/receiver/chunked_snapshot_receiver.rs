@@ -13,7 +13,6 @@ use openraft::errors::ErrorSource;
 use openraft::errors::Fatal;
 use openraft::errors::RaftError;
 use openraft::type_config::alias::SnapshotDataOf;
-use openraft::type_config::alias::SnapshotOf;
 use openraft_macros::since;
 
 use crate::network_v1::InstallSnapshotError;
@@ -39,6 +38,10 @@ use crate::network_v1::receiver::StreamingState;
 /// is the sender's completion signal. Applications needing stronger transfer validation must
 /// provide it in their snapshot format or transport while preserving v1 compatibility.
 /// The state machine validates contents and metadata before durably publishing the snapshot.
+///
+/// A transfer is installed with the metadata of its first chunk. Only a chunk that repeats this
+/// metadata, transfer id included, continues the transfer; any other chunk starts a new transfer,
+/// and must be at offset 0.
 ///
 /// The streaming state is stored via `Raft::extension()` as `StreamingState<C>`.
 ///
@@ -80,8 +83,10 @@ where C: RaftTypeConfig
     ///   `Raft::install_full_snapshot()` returned, whose vote tells the sender whether a higher
     ///   vote rejected the snapshot
     /// - `Ok(response)` with the current vote for any other chunk
-    /// - `Err(RaftError::APIError(InstallSnapshotError::SnapshotMismatch(...)))` if chunks arrive
-    ///   out of order
+    /// - `Err(RaftError::APIError(InstallSnapshotError::SnapshotMismatch(...)))` if a chunk does
+    ///   not continue the bytes received so far: a new transfer, or a chunk that changes the
+    ///   snapshot metadata of its transfer, that does not start at offset 0, a chunk that starts
+    ///   past the received bytes, or a final chunk that ends before them
     /// - `Err(RaftError::Fatal(...))` on fatal errors
     fn install_snapshot(
         &self,
@@ -103,7 +108,6 @@ where
     ) -> Result<InstallSnapshotResponse<C>, RaftError<C, InstallSnapshotError>> {
         let vote = req.vote.clone();
         let snapshot_id = req.meta.snapshot_id.clone();
-        let snapshot_meta = req.meta.clone();
         let done = req.done;
 
         tracing::info!(
@@ -117,11 +121,13 @@ where
         let state: StreamingState<C, Self::SnapshotData> = self.extension();
         let mut streaming = state.streaming.lock().await;
 
-        // Check if this is a new snapshot or continuation
-        let curr_id = streaming.as_ref().map(|s| s.snapshot_id());
+        // A chunk continues the ongoing transfer only if it repeats the metadata of the transfer's
+        // first chunk, its id included: the finished snapshot is installed with that metadata, so
+        // every byte must belong to it.
+        let continues = streaming.as_ref().is_some_and(|s| s.meta() == &req.meta);
 
-        if curr_id != Some(&snapshot_id) {
-            // New snapshot - must start at offset 0
+        if !continues {
+            // A new transfer must start at offset 0
             if req.offset != 0 {
                 let mismatch = InstallSnapshotError::SnapshotMismatch(SnapshotMismatch {
                     expect: SnapshotSegmentId {
@@ -148,7 +154,7 @@ where
                     )))
                 })?;
 
-            *streaming = Some(Streaming::new(snapshot_id.clone(), snapshot_data));
+            *streaming = Some(Streaming::new(req.meta.clone(), snapshot_data));
         }
 
         // Write the chunk
@@ -159,14 +165,9 @@ where
         // If done, finalize the snapshot
         if done {
             let streaming = streaming.take().unwrap();
-            let data = streaming.finish(snapshot_meta.signature()).await?;
+            let snapshot = streaming.finish(&req).await?;
 
-            tracing::info!(snapshot_meta = debug(&snapshot_meta), "Finished streaming snapshot");
-
-            let snapshot = SnapshotOf::<C, Self::SnapshotData> {
-                meta: snapshot_meta.into_meta(),
-                snapshot: data,
-            };
+            tracing::info!(snapshot_meta = debug(&snapshot.meta), "Finished streaming snapshot");
 
             let resp = self.install_full_snapshot(vote, snapshot).await.map_err(RaftError::Fatal)?;
 
