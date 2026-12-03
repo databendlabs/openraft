@@ -163,6 +163,7 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
         {
             let d: pb::StateMachineData = prost::Message::decode(new_snapshot.data.as_ref())
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            check_snapshot_meta(&d, meta)?;
 
             let mut state_machine = self.state_machine.lock().await;
             *state_machine = d;
@@ -191,4 +192,34 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
     async fn get_snapshot_builder(&mut self) -> Self::SnapshotBuilder {
         self.clone()
     }
+}
+
+/// Return an `InvalidData` error unless the decoded snapshot state has the applied log ID and the
+/// stored membership that the snapshot metadata states.
+///
+/// Both are derived from the state as `build_snapshot()` derives them. Installing a snapshot whose
+/// data and metadata disagree would make `applied_state()` and `get_current_snapshot()` describe
+/// different states.
+fn check_snapshot_meta(state: &pb::StateMachineData, meta: &SnapshotMeta) -> Result<(), io::Error> {
+    let last_applied: Option<LogId> = state.last_applied.map(From::from);
+    if last_applied != meta.last_log_id {
+        let message = format!(
+            "snapshot data is applied through {:?}, but its metadata states {:?}",
+            last_applied, meta.last_log_id
+        );
+        return Err(io::Error::new(io::ErrorKind::InvalidData, message));
+    }
+
+    let last_membership = StoredMembership::new(
+        state.last_membership_log_id.map(From::from),
+        state.last_membership.clone().unwrap_or_default().into(),
+    );
+    if last_membership != meta.last_membership {
+        let message = format!(
+            "snapshot data stores membership {}, but its metadata states {}",
+            last_membership, meta.last_membership
+        );
+        return Err(io::Error::new(io::ErrorKind::InvalidData, message));
+    }
+    Ok(())
 }

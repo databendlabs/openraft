@@ -131,6 +131,31 @@ pub struct MemStoreStateMachine {
     pub client_status: HashMap<String, String>,
 }
 
+impl MemStoreStateMachine {
+    /// Return an `InvalidData` error unless this state has the applied log ID and the stored
+    /// membership that the snapshot metadata states.
+    ///
+    /// Installing a snapshot whose data and metadata disagree would make `applied_state()` and
+    /// `get_current_snapshot()` describe different log prefixes.
+    fn check_snapshot_meta(&self, meta: &SnapshotMetaOf<TypeConfig>) -> Result<(), io::Error> {
+        if self.last_applied_log != meta.last_log_id {
+            let message = format!(
+                "snapshot data is applied through {:?}, but its metadata states {:?}",
+                self.last_applied_log, meta.last_log_id
+            );
+            return Err(io::Error::new(io::ErrorKind::InvalidData, message));
+        }
+        if self.last_membership != meta.last_membership {
+            let message = format!(
+                "snapshot data stores membership {}, but its metadata states {}",
+                self.last_membership, meta.last_membership
+            );
+            return Err(io::Error::new(io::ErrorKind::InvalidData, message));
+        }
+        Ok(())
+    }
+}
+
 #[openraft::macros::since]
 #[derive(Debug, Clone)]
 #[derive(PartialEq, Eq)]
@@ -688,30 +713,23 @@ impl RaftStateMachine<TypeConfig> for Arc<MemStateMachine> {
             { snapshot_size = snapshot.get_ref().len() },
             "decoding snapshot for installation"
         );
+        tracing::debug!("SNAP META:{:?}", meta);
 
-        let new_snapshot = MemStoreSnapshot {
-            meta: meta.clone(),
-            data: snapshot.into_inner(),
-        };
+        let data = snapshot.into_inner();
+        let new_sm: MemStoreStateMachine =
+            serde_json::from_slice(&data).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        new_sm.check_snapshot_meta(meta)?;
 
-        {
-            let t = &new_snapshot.data;
-            let y = std::str::from_utf8(t).unwrap();
-            tracing::debug!("SNAP META:{:?}", meta);
-            tracing::debug!("JSON SNAP DATA:{}", y);
-        }
-
-        // Update the state machine.
-        {
-            let new_sm: MemStoreStateMachine = serde_json::from_slice(&new_snapshot.data)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-            let mut sm = self.sm.write().await;
-            *sm = new_sm;
-        }
-
-        // Update current snapshot.
+        // Replace the state and the current snapshot under both guards, so that no reader sees one
+        // replaced without the other. No other path holds `current_snapshot` while it waits for
+        // `sm`, so taking `sm` first cannot deadlock.
+        let mut sm = self.sm.write().await;
         let mut current_snapshot = self.current_snapshot.write().await;
-        *current_snapshot = Some(new_snapshot);
+        *sm = new_sm;
+        *current_snapshot = Some(MemStoreSnapshot {
+            meta: meta.clone(),
+            data,
+        });
         Ok(())
     }
 

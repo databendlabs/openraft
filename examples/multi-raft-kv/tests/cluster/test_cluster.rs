@@ -7,20 +7,37 @@
 
 use std::backtrace::Backtrace;
 use std::collections::BTreeMap;
+use std::future::pending;
+use std::io::Cursor;
 use std::panic::PanicHookInfo;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use futures::StreamExt;
+use futures::channel::mpsc;
+use futures::channel::oneshot;
 use multi_raft_kv::GroupId;
 use multi_raft_kv::Raft;
 use multi_raft_kv::TypeConfig;
 use multi_raft_kv::append_batcher::AppendBatcher;
 use multi_raft_kv::create_node;
+use multi_raft_kv::encode;
 use multi_raft_kv::groups;
+use multi_raft_kv::network::NodeNetwork;
+use multi_raft_kv::router::NodeMessage;
 use multi_raft_kv::router::Router;
+use multi_raft_kv::typ::RaftError;
+use multi_raft_kv::typ::Snapshot;
+use multi_raft_kv::typ::SnapshotMeta;
+use multi_raft_kv::typ::SnapshotResponse;
+use multi_raft_kv::typ::StreamingError;
+use multi_raft_kv::typ::Vote;
 use openraft::BasicNode;
 use openraft::async_runtime::WatchReceiver;
+use openraft::error::ReplicationClosed;
+use openraft::network::RPCOption;
 use openraft::type_config::TypeConfigExt;
+use openraft_multi::GroupRouter;
 use tracing_subscriber::EnvFilter;
 
 pub fn log_panic(panic: &PanicHookInfo) {
@@ -272,4 +289,89 @@ async fn run_leader_distribution_test(
     assert_eq!(users_leader, Some(1), "users leader should be Node 1");
     assert_eq!(orders_leader, Some(2), "orders leader should be Node 2");
     assert_eq!(products_leader, Some(3), "products leader should be Node 3");
+}
+
+// ============================================================================
+// Test: Snapshot transfer cancellation
+// ============================================================================
+
+/// A snapshot transfer returns the target's reply once the target answers. It returns `Closed`
+/// when replication closes while the target holds the request without answering, or before the
+/// target receives the request, although the target stays registered.
+#[test]
+fn test_full_snapshot_cancel() {
+    TypeConfig::run(async {
+        let router = Router::new();
+        // With no buffer, a send to node 2 waits until node 2 receives the message.
+        let (tx, mut rx) = mpsc::channel::<NodeMessage>(0);
+        router.register_node(2, tx);
+
+        let network = NodeNetwork::new(router.clone(), AppendBatcher::spawn(router.clone()));
+        let group_id = groups::USERS.to_string();
+        let vote = Vote::new(1, 1);
+        let snapshot = || Snapshot {
+            meta: SnapshotMeta::default(),
+            snapshot: Cursor::new(vec![7; 16]),
+        };
+        let option = || RPCOption::new(Duration::from_secs(1));
+        let closed = || ReplicationClosed::new("closed by the test");
+
+        tracing::info!("--- node 2 answers the snapshot, so node 1 returns node 2's response");
+        {
+            let target_vote = Vote::new(2, 2);
+            let target = async {
+                let msg = rx.next().await.unwrap();
+                assert_eq!(Some(group_id.clone()), msg.group_id);
+                assert_eq!("/raft/snapshot", msg.path);
+                let resp: Result<SnapshotResponse, RaftError> = Ok(SnapshotResponse::new(target_vote));
+                msg.response_tx.send(Ok(encode(resp))).unwrap();
+            };
+
+            let transfer = network.full_snapshot(2, group_id.clone(), vote, snapshot(), pending(), option());
+            let (result, ()) = futures::join!(transfer, target);
+
+            assert_eq!(SnapshotResponse::new(target_vote), result.unwrap());
+        }
+
+        tracing::info!("--- replication closes while node 2 holds the request, so node 1 returns Closed");
+        {
+            let (close_tx, close_rx) = oneshot::channel::<()>();
+            let cancel = async move {
+                close_rx.await.ok();
+                closed()
+            };
+            // Keep the request, and with it the reply sender, so that the reply stays pending.
+            let target = async {
+                let msg = rx.next().await.unwrap();
+                close_tx.send(()).unwrap();
+                msg
+            };
+
+            let transfer = network.full_snapshot(2, group_id.clone(), vote, snapshot(), cancel, option());
+            let transfer = TypeConfig::timeout(Duration::from_secs(10), transfer);
+            let (result, msg) = futures::join!(transfer, target);
+
+            let result = result.expect("full_snapshot() must return once replication closes");
+            assert_eq!(StreamingError::Closed(closed()), result.unwrap_err());
+            assert!(msg.response_tx.is_canceled(), "node 1 no longer waits for the reply");
+        }
+
+        tracing::info!("--- replication closes before node 2 receives the request, so node 1 returns Closed");
+        {
+            let cancel = async move {
+                TypeConfig::sleep(Duration::from_millis(100)).await;
+                closed()
+            };
+
+            let transfer = network.full_snapshot(2, group_id.clone(), vote, snapshot(), cancel, option());
+            let result = TypeConfig::timeout(Duration::from_secs(10), transfer).await;
+
+            let result = result.expect("full_snapshot() must return once replication closes");
+            assert_eq!(StreamingError::Closed(closed()), result.unwrap_err());
+            assert!(router.has_node(2), "node 2 stays registered");
+
+            let msg = rx.try_recv().expect("the request waits in node 2's inbox");
+            assert!(msg.response_tx.is_canceled(), "node 1 no longer waits for the reply");
+        }
+    });
 }

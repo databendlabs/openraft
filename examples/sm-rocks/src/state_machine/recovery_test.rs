@@ -4,7 +4,12 @@ use std::fs;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
+use std::pin::pin;
+use std::time::Duration;
+use std::time::Instant;
 
+use futures::future::Either;
+use futures::future::select;
 use futures::stream;
 use log_rocks::RocksLogStore;
 use openraft::RaftSnapshotBuilder;
@@ -26,8 +31,12 @@ use crate::TypeConfig;
 use crate::snapshot::GENERATION_DIR_PREFIX;
 use crate::state_machine::active_db::CURRENT_FILE;
 use crate::state_machine::fault::Failure;
+use crate::state_machine::fault::Pause;
 
 mod crash_test;
+
+const FENCED_ERROR: &str = "a dropped snapshot installation may have changed CURRENT; reopen the state machine";
+const REOPEN_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn temporary_root() -> PathBuf {
     let root = TempDir::new().unwrap().keep();
@@ -238,6 +247,103 @@ fn publication_errors_keep_every_possible_current_generation() {
             recover(&root, published).await;
             fs::remove_dir_all(root).unwrap();
         }
+    });
+}
+
+#[test]
+fn publication_sync_lets_futures_on_the_installing_thread_progress() {
+    TypeConfig::run(async {
+        let root = temporary_root();
+        let (mut target, snapshot) = prepare(&root).await;
+        let previous = target.active.db_path().to_path_buf();
+        let mut pause = Pause::new(&target.base_dir, "before_current_sync");
+        tracing::info!("Hold the CURRENT sync until a future joined with the installation releases it");
+        {
+            let install = target.install_snapshot(&snapshot.meta, snapshot.snapshot);
+            let release = async {
+                pause.reached().await;
+                pause.release();
+            };
+            let (installed, ()) = futures::join!(install, release);
+            installed.unwrap();
+        }
+        assert_state(&target, true);
+        let selected = fs::read_to_string(target.base_dir.join(CURRENT_FILE)).unwrap();
+        let selected = target.base_dir.join(selected.trim());
+        assert_ne!(previous, selected);
+        assert_eq!(selected, target.active.db_path());
+        drop(pause);
+        drop(target);
+        let reopened = RocksStateMachine::<TypeConfig>::open(root.join("target")).unwrap();
+        assert_state(&reopened, true);
+        drop(reopened);
+        fs::remove_dir_all(root).unwrap();
+    });
+}
+
+#[test]
+fn dropped_installation_fences_the_state_machine_until_reopen() {
+    TypeConfig::run(async {
+        let root = temporary_root();
+        let (mut target, snapshot) = prepare(&root).await;
+        let previous = target.active.db_path().to_path_buf();
+        let mut pause = Pause::new(&target.base_dir, "before_current_sync");
+        tracing::info!("Drop the installation while its job waits to sync the replaced CURRENT");
+        {
+            let install = pin!(target.install_snapshot(&snapshot.meta, snapshot.snapshot.clone()));
+            let reached = pin!(pause.reached());
+            let Either::Right(((), _install)) = select(install, reached).await else {
+                panic!("installation finished before its job reached the pause");
+            };
+        }
+        tracing::info!("Refuse every operation and keep both generations while CURRENT may name the candidate");
+        let selected = {
+            assert_eq!(FENCED_ERROR, target.get("key").unwrap_err().to_string());
+            assert_eq!(FENCED_ERROR, target.data().unwrap_err().to_string());
+            assert_eq!(FENCED_ERROR, target.applied_state().await.unwrap_err().to_string());
+            assert_eq!(
+                FENCED_ERROR,
+                apply_entries(&mut target, true).await.unwrap_err().to_string()
+            );
+            assert_eq!(
+                FENCED_ERROR,
+                target.get_current_snapshot().await.unwrap_err().to_string()
+            );
+            let mut builder = target.get_snapshot_builder().await;
+            assert_eq!(FENCED_ERROR, builder.build_snapshot().await.unwrap_err().to_string());
+            let error = target.install_snapshot(&snapshot.meta, snapshot.snapshot.clone()).await.unwrap_err();
+            assert_eq!(FENCED_ERROR, error.to_string());
+
+            let selected = fs::read_to_string(target.base_dir.join(CURRENT_FILE)).unwrap();
+            let selected = target.base_dir.join(selected.trim());
+            assert_ne!(previous, selected);
+            let paths = generations(&target.base_dir);
+            assert!(paths.contains(&previous));
+            assert!(paths.contains(&selected));
+            selected
+        };
+        tracing::info!(selected = %selected.display(), "Release the job, then reopen once it closes the candidate");
+        {
+            pause.release();
+            drop(snapshot);
+            drop(target);
+            let started = Instant::now();
+            let reopened = loop {
+                match RocksStateMachine::<TypeConfig>::open(root.join("target")) {
+                    Ok(reopened) => break reopened,
+                    Err(error) => {
+                        assert!(started.elapsed() < REOPEN_TIMEOUT, "reopen failed: {error}");
+                        TypeConfig::sleep(Duration::from_millis(10)).await;
+                    }
+                }
+            };
+            assert_state(&reopened, true);
+            drop(reopened);
+            let remaining = generations(&root.join("target"));
+            let expected_paths = BTreeSet::from([selected]);
+            assert_eq!(expected_paths, remaining);
+        }
+        fs::remove_dir_all(root).unwrap();
     });
 }
 

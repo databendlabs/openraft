@@ -298,22 +298,28 @@ where C: RaftTypeConfig<
     }
 
     async fn get_current_snapshot(&mut self) -> Result<Option<SnapshotOf<C, Self::SnapshotData>>, io::Error> {
-        // Read both keys from one view: they are always written by the same batch.
-        let view = self.db.snapshot();
+        let sm = self.clone();
 
-        let Some(meta) = read::<SnapshotMetaOf<C>, _>(&view, &self.snapshot, SNAPSHOT_META)? else {
-            return Ok(None);
-        };
+        // Reading and copying the whole snapshot is blocking IO: keep it off the async runtime.
+        C::spawn_blocking(move || {
+            // Read both keys from one view: they are always written by the same batch.
+            let view = sm.db.snapshot();
 
-        let data = view
-            .get(&self.snapshot, SNAPSHOT_DATA)
-            .map_err(io::Error::other)?
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "snapshot data is missing"))?;
+            let Some(meta) = read::<SnapshotMetaOf<C>, _>(&view, &sm.snapshot, SNAPSHOT_META)? else {
+                return Ok(None);
+            };
 
-        Ok(Some(SnapshotOf::<C, Self::SnapshotData> {
-            meta,
-            snapshot: Cursor::new(data.to_vec()),
-        }))
+            let data = view
+                .get(&sm.snapshot, SNAPSHOT_DATA)
+                .map_err(io::Error::other)?
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "snapshot data is missing"))?;
+
+            Ok(Some(SnapshotOf::<C, Self::SnapshotData> {
+                meta,
+                snapshot: Cursor::new(data.to_vec()),
+            }))
+        })
+        .await?
     }
 }
 

@@ -47,8 +47,11 @@ pub fn decode<T: serde::de::DeserializeOwned>(s: &str) -> T {
     serde_json::from_str(s).unwrap()
 }
 
-pub fn decode_buffer<T: serde::de::DeserializeOwned>(b: Buffer) -> T {
-    serde_json::from_reader(b.reader()).unwrap()
+/// Decode a JSON value from an OpenDAL buffer, returning the error for input that is not valid JSON
+/// of `T`.
+pub fn decode_buffer<T>(b: Buffer) -> Result<T, serde_json::Error>
+where T: serde::de::DeserializeOwned {
+    serde_json::from_reader(b.reader())
 }
 
 pub async fn new_raft(node_id: NodeId, router: Router, op: Operator) -> (Raft, App) {

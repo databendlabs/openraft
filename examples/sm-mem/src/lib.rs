@@ -90,6 +90,36 @@ impl StateMachineData {
         response
     }
 
+    /// Decode the snapshot data that `build_snapshot()` encodes, or the data of a snapshot built
+    /// before client sessions were added.
+    ///
+    /// Up to 0.10.1, the snapshot data was only [`Self::data`], encoded as the bare key map. A node
+    /// of such a version can still send it during an upgrade, and it decodes with no sessions.
+    ///
+    /// No data decodes as both: its `data` entry would have to be both a map of stored values and
+    /// one stored value. Current data decodes on the first attempt; only the bare key map, or
+    /// invalid data, is parsed a second time.
+    fn decode_snapshot(data: &[u8]) -> Result<Self, io::Error> {
+        let current_err = match serde_json::from_slice::<Self>(data) {
+            Ok(state_machine) => return Ok(state_machine),
+            Err(e) => e,
+        };
+
+        match serde_json::from_slice::<BTreeMap<String, types_kv::VersionedValue>>(data) {
+            Ok(data) => Ok(Self {
+                data,
+                sessions: BTreeMap::new(),
+            }),
+            Err(legacy_err) => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "snapshot data matches neither the current encoding ({current_err}) \
+                     nor the bare key map of 0.10.1 and earlier ({legacy_err})"
+                ),
+            )),
+        }
+    }
+
     fn apply_request(&mut self, request: &types_kv::Request, version: u64) -> types_kv::Response {
         match request {
             types_kv::Request::Set { key, value } => {
@@ -258,8 +288,7 @@ where
             data: snapshot.into_inner(),
         };
 
-        let state_machine: StateMachineData =
-            serde_json::from_slice(&new_snapshot.data).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let state_machine = StateMachineData::decode_snapshot(&new_snapshot.data)?;
 
         let mut inner = self.0.lock().await;
         inner.last_applied_log = meta.last_log_id.clone();
@@ -312,6 +341,7 @@ mod tests {
     use types_kv::Request;
     use types_kv::RequestId;
     use types_kv::Response;
+    use types_kv::VersionedValue;
 
     use super::*;
 
@@ -384,6 +414,65 @@ mod tests {
                 response: Response::new("a", 5),
             };
             assert_eq!(Some(&session), inner.state_machine.sessions.get(&7));
+        });
+    }
+
+    #[test]
+    fn a_snapshot_built_before_client_sessions_installs_with_no_sessions() {
+        block_on(async {
+            let built_by_0_10_1 = br#"{"bar":{"value":"y","version":4},"foo":{"value":"x","version":3}}"#;
+            let mut sm = StateMachineStore::<DedupConfig>::default();
+            let meta = SnapshotMetaOf::<DedupConfig>::default();
+            sm.install_snapshot(&meta, Cursor::new(built_by_0_10_1.to_vec())).await.unwrap();
+
+            let inner = sm.0.lock().await;
+            let want = BTreeMap::from([
+                ("bar".to_string(), VersionedValue {
+                    value: "y".to_string(),
+                    version: 4,
+                }),
+                ("foo".to_string(), VersionedValue {
+                    value: "x".to_string(),
+                    version: 3,
+                }),
+            ]);
+            assert_eq!(want, inner.state_machine.data);
+            assert!(inner.state_machine.sessions.is_empty());
+        });
+    }
+
+    #[test]
+    fn a_snapshot_with_sessions_answers_a_resent_write_with_its_first_response() {
+        block_on(async {
+            let built_by_0_10_2 = concat!(
+                r#"{"data":{"key":{"value":"a","version":5}},"#,
+                r#""sessions":{"7":{"serial":1,"response":{"value":{"value":"a","version":5}}}}}"#,
+            );
+            let mut sm = StateMachineStore::<DedupConfig>::default();
+            let meta = SnapshotMetaOf::<DedupConfig>::default();
+            sm.install_snapshot(&meta, Cursor::new(built_by_0_10_2.as_bytes().to_vec())).await.unwrap();
+
+            let mut inner = sm.0.lock().await;
+            assert_eq!(Response::new("a", 5), inner.state_machine.apply(&write(7, 1, "a"), 6));
+            assert_eq!(
+                Response::new("a", 5).value,
+                inner.state_machine.data.get("key").cloned()
+            );
+        });
+    }
+
+    #[test]
+    fn a_snapshot_with_invalid_sessions_is_rejected() {
+        block_on(async {
+            let invalid = br#"{"data":{"key":{"value":"a","version":5}},"sessions":{"7":{"serial":"one"}}}"#;
+            let mut sm = StateMachineStore::<DedupConfig>::default();
+            let meta = SnapshotMetaOf::<DedupConfig>::default();
+            let err = sm.install_snapshot(&meta, Cursor::new(invalid.to_vec())).await.unwrap_err();
+
+            assert_eq!(io::ErrorKind::InvalidData, err.kind());
+            let inner = sm.0.lock().await;
+            assert!(inner.state_machine.data.is_empty());
+            assert!(inner.current_snapshot.is_none());
         });
     }
 }

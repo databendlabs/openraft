@@ -91,6 +91,31 @@ struct StateMachine {
     last_membership: StoredMembershipOf<TypeConfig>,
 }
 
+impl StateMachine {
+    /// Return an `InvalidData` error unless this state has the applied log ID and the stored
+    /// membership that the snapshot metadata states.
+    ///
+    /// Installing a snapshot whose data and metadata disagree would make `applied_state()` and
+    /// `get_current_snapshot()` describe different states.
+    fn check_snapshot_meta(&self, meta: &SnapshotMetaOf<TypeConfig>) -> Result<(), io::Error> {
+        if self.last_applied_log != meta.last_log_id {
+            let message = format!(
+                "snapshot data is applied through {:?}, but its metadata states {:?}",
+                self.last_applied_log, meta.last_log_id
+            );
+            return Err(io::Error::new(io::ErrorKind::InvalidData, message));
+        }
+        if self.last_membership != meta.last_membership {
+            let message = format!(
+                "snapshot data stores membership {}, but its metadata states {}",
+                self.last_membership, meta.last_membership
+            );
+            return Err(io::Error::new(io::ErrorKind::InvalidData, message));
+        }
+        Ok(())
+    }
+}
+
 pub struct MemStateMachine {
     sm: RwLock<StateMachine>,
     current_snapshot: RwLock<Option<(SnapshotMetaOf<TypeConfig>, Vec<u8>)>>,
@@ -283,6 +308,7 @@ impl RaftStateMachine<TypeConfig> for Arc<MemStateMachine> {
     ) -> Result<(), io::Error> {
         let new_sm: StateMachine =
             serde_json::from_slice(snapshot.get_ref()).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        new_sm.check_snapshot_meta(meta)?;
         *self.sm.write().await = new_sm;
         *self.current_snapshot.write().await = Some((meta.clone(), snapshot.into_inner()));
         Ok(())

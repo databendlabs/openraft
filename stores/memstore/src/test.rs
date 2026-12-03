@@ -1,9 +1,12 @@
+use std::collections::BTreeSet;
 use std::io;
 use std::io::Cursor;
 use std::sync::Arc;
 
 use openraft::StorageError;
 use openraft::alias::SnapshotMetaOf;
+use openraft::alias::StoredMembershipOf;
+use openraft::impls::Membership;
 use openraft::storage::RaftSnapshotBuilder;
 use openraft::storage::RaftStateMachine;
 use openraft::testing::blank_ent;
@@ -131,6 +134,67 @@ fn test_build_snapshot_before_install() {
         }
 
         tracing::info!("--- install snapshot 20: it replaces the snapshot built through 15");
+        {
+            sm.install_snapshot(&meta_20, Cursor::new(data_20.clone())).await.unwrap();
+
+            let current = sm.get_current_snapshot().await.unwrap().unwrap();
+            assert_eq!(meta_20, current.meta);
+            assert_eq!(data_20, current.snapshot.into_inner());
+
+            let state = sm.get_state_machine().await;
+            let installed: serde_json::Value = serde_json::from_slice(&data_20).unwrap();
+            assert_eq!(installed, serde_json::to_value(&state).unwrap());
+        }
+    });
+}
+
+/// An installation whose bytes do not decode, or whose data and metadata disagree on the applied
+/// log ID or on the stored membership, fails and keeps the live state and the current snapshot.
+#[test]
+fn test_install_snapshot_rejects_invalid_data_and_mismatched_meta() {
+    TypeConfig::run(async {
+        let (_log_store, mut sm) = crate::new_mem_store();
+        let (meta_10, data_10) = snapshot_at(10, "at-10");
+        let (meta_20, data_20) = snapshot_at(20, "at-20");
+
+        tracing::info!("--- install snapshot 10, which the rejected installations must keep");
+        {
+            sm.install_snapshot(&meta_10, Cursor::new(data_10.clone())).await.unwrap();
+        }
+
+        let other_leader = SnapshotMetaOf::<TypeConfig> {
+            last_log_id: Some(log_id::<TypeConfig>(2, 0, 20)),
+            ..meta_20.clone()
+        };
+        let other_voters = SnapshotMetaOf::<TypeConfig> {
+            last_membership: StoredMembershipOf::<TypeConfig>::new(
+                *meta_20.last_membership.log_id(),
+                Membership::new_with_defaults(vec![BTreeSet::from([1])], []),
+            ),
+            ..meta_20.clone()
+        };
+        let rejected = [
+            ("bytes that are not UTF-8", meta_20.clone(), vec![0xff, 0xfe, 0xfd]),
+            ("the last log ID of another leader", other_leader, data_20.clone()),
+            ("a membership of other voters", other_voters, data_20.clone()),
+        ];
+        for (reason, meta, data) in rejected {
+            tracing::info!("--- install snapshot 20 with {reason}: it fails and keeps snapshot 10");
+            {
+                let err = sm.install_snapshot(&meta, Cursor::new(data)).await.unwrap_err();
+                assert_eq!(io::ErrorKind::InvalidData, err.kind(), "{err}");
+
+                let current = sm.get_current_snapshot().await.unwrap().unwrap();
+                assert_eq!(meta_10, current.meta);
+                assert_eq!(data_10, current.snapshot.into_inner());
+
+                let state = sm.get_state_machine().await;
+                let installed: serde_json::Value = serde_json::from_slice(&data_10).unwrap();
+                assert_eq!(installed, serde_json::to_value(&state).unwrap());
+            }
+        }
+
+        tracing::info!("--- install snapshot 20 with matching metadata: it replaces snapshot 10");
         {
             sm.install_snapshot(&meta_20, Cursor::new(data_20.clone())).await.unwrap();
 

@@ -2,6 +2,7 @@ use std::future::Future;
 
 use openraft::OptionalSend;
 use openraft::alias::SnapshotOf;
+use openraft::async_runtime::Select2;
 use openraft::error::RPCError;
 use openraft::error::ReplicationClosed;
 use openraft::error::StreamingError;
@@ -15,6 +16,7 @@ use openraft::raft::TransferLeaderRequest;
 use openraft::raft::TransferLeaderResponse;
 use openraft::raft::VoteRequest;
 use openraft::raft::VoteResponse;
+use openraft::type_config::TypeConfigExt;
 use openraft_multi::GroupNetworkAdapter;
 use openraft_multi::GroupNetworkFactory;
 use openraft_multi::GroupRouter;
@@ -82,21 +84,25 @@ impl GroupRouter<TypeConfig, GroupId> for NodeNetwork {
         self.router.send(target, &group_id, "/raft/pre-vote", rpc).await.map_err(RPCError::Unreachable)
     }
 
+    /// Returns `Closed` as soon as `cancel` resolves, and stops waiting for room in the target's
+    /// inbox or for its reply. The target may still install a snapshot that it already received.
     async fn full_snapshot(
         &self,
         target: NodeId,
         group_id: GroupId,
         vote: typ::Vote,
         snapshot: SnapshotOf<TypeConfig, typ::SnapshotData>,
-        _cancel: impl Future<Output = ReplicationClosed> + OptionalSend + 'static,
+        cancel: impl Future<Output = ReplicationClosed> + OptionalSend + 'static,
         _option: RPCOption,
     ) -> Result<SnapshotResponse<TypeConfig>, StreamingError<TypeConfig>> {
         // Extract inner Vec<u8> from Cursor for serialization
         let data: Vec<u8> = snapshot.snapshot.into_inner();
-        self.router
-            .send(target, &group_id, "/raft/snapshot", (vote, snapshot.meta, data))
-            .await
-            .map_err(StreamingError::Unreachable)
+        let send = self.router.send(target, &group_id, "/raft/snapshot", (vote, snapshot.meta, data));
+
+        match TypeConfig::select2(cancel, send).await {
+            Select2::First(closed) => Err(StreamingError::Closed(closed)),
+            Select2::Second(resp) => resp.map_err(StreamingError::Unreachable),
+        }
     }
 
     async fn transfer_leader(

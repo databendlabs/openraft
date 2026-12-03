@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 
 use futures::channel::oneshot;
+use maplit::btreeset;
 use openraft::AsyncRuntime;
 use openraft::RaftSnapshotBuilder;
 use openraft::RaftTypeConfig;
@@ -14,6 +15,7 @@ use super::StateMachineStore;
 use crate::TypeConfig;
 use crate::protobuf as pb;
 use crate::typ::LogId;
+use crate::typ::Membership;
 use crate::typ::SnapshotMeta;
 use crate::typ::StoredMembership;
 
@@ -156,6 +158,65 @@ fn test_build_snapshot_before_install() {
 
             let installed: pb::StateMachineData = prost::Message::decode(data_20.as_slice()).unwrap();
             assert_eq!(installed, *sm.state_machine.lock().await);
+        }
+    });
+}
+
+/// An installation whose data and metadata disagree on the applied log ID or on the stored
+/// membership fails with `InvalidData`, and keeps the installed state and the selected snapshot.
+#[test]
+fn test_install_snapshot_with_mismatched_meta_keeps_installed_snapshot() {
+    TypeConfig::run(async {
+        let mut sm = Arc::new(StateMachineStore::default());
+        let (meta_10, data_10) = snapshot_at(10, "at-10");
+        let (meta_20, data_20) = snapshot_at(20, "at-20");
+        let installed_10: pb::StateMachineData = prost::Message::decode(data_10.as_slice()).unwrap();
+
+        tracing::info!("--- install snapshot 10, which the failed installations must keep");
+        {
+            sm.install_snapshot(&meta_10, data_10.clone()).await.unwrap();
+        }
+
+        let mismatched = [
+            ("applied through 21", SnapshotMeta {
+                last_log_id: Some(LogId::new(1, 21)),
+                ..meta_20.clone()
+            }),
+            ("of another membership config", SnapshotMeta {
+                last_membership: StoredMembership::new(
+                    None,
+                    Membership::new_with_defaults(vec![btreeset! {1, 2, 3}], []),
+                ),
+                ..meta_20.clone()
+            }),
+        ];
+
+        for (desc, meta) in mismatched {
+            tracing::info!("--- install data applied through 20 with metadata {}: it fails", desc);
+            {
+                let err = sm.install_snapshot(&meta, data_20.clone()).await.unwrap_err();
+                assert_eq!(io::ErrorKind::InvalidData, err.kind(), "{desc}: {err}");
+
+                let applied = sm.applied_state().await.unwrap();
+                assert_eq!((meta_10.last_log_id, meta_10.last_membership.clone()), applied);
+                assert_eq!(installed_10, *sm.state_machine.lock().await);
+
+                let current = sm.get_current_snapshot().await.unwrap().unwrap();
+                assert_eq!(meta_10, current.meta);
+                assert_eq!(data_10, current.snapshot);
+            }
+        }
+
+        tracing::info!("--- install snapshot 20 with matching metadata: it replaces snapshot 10");
+        {
+            sm.install_snapshot(&meta_20, data_20.clone()).await.unwrap();
+
+            let applied = sm.applied_state().await.unwrap();
+            assert_eq!((meta_20.last_log_id, meta_20.last_membership.clone()), applied);
+
+            let current = sm.get_current_snapshot().await.unwrap().unwrap();
+            assert_eq!(meta_20, current.meta);
+            assert_eq!(data_20, current.snapshot);
         }
     });
 }

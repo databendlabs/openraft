@@ -94,7 +94,10 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<StateMachineStore> {
         };
 
         // Save the snapshot to the storage.
-        self.storage.write(&snapshot_filename, encode(&data)).await.unwrap();
+        self.storage
+            .write(&snapshot_filename, encode(&data))
+            .await
+            .map_err(|e| storage_error("write", &snapshot_filename, e))?;
 
         let meta = SnapshotMeta {
             last_log_id: last_applied_log,
@@ -194,8 +197,16 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
 
         // Update the state machine.
         {
-            let bs = self.storage.read(&new_snapshot.data).await.unwrap();
-            let updated_state_machine: StateMachineData = decode_buffer(bs);
+            let path = &new_snapshot.data;
+            let bs = self.storage.read(path).await.map_err(|e| storage_error("read", path, e))?;
+            let updated_state_machine: StateMachineData = decode_buffer(bs).map_err(|e| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("decode snapshot object {}: {}", path, e),
+                )
+            })?;
+            check_snapshot_meta(path, &updated_state_machine, meta)?;
+
             let mut state_machine = self.state_machine.lock().await;
             *state_machine = updated_state_machine;
         }
@@ -222,5 +233,161 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
 
     async fn get_snapshot_builder(&mut self) -> Self::SnapshotBuilder {
         self.clone()
+    }
+}
+
+/// Return an `io::Error` for a failed OpenDAL `operation` on the snapshot object at `path`.
+///
+/// It keeps the `io::ErrorKind` that OpenDAL maps its error to, such as `NotFound` for a missing
+/// object, and names the operation and the object in the message.
+fn storage_error(operation: &str, path: &str, err: opendal::Error) -> io::Error {
+    let err = io::Error::from(err);
+    io::Error::new(err.kind(), format!("{} snapshot object {}: {}", operation, path, err))
+}
+
+/// Return an `InvalidData` error unless the state decoded from the snapshot object at `path` has
+/// the applied log ID and the stored membership that the snapshot metadata states.
+///
+/// `build_snapshot()` derives both from the state it uploads. Installing an object whose state and
+/// metadata disagree would make `applied_state()` and `get_current_snapshot()` describe different
+/// states.
+fn check_snapshot_meta(path: &str, state: &StateMachineData, meta: &SnapshotMeta) -> Result<(), io::Error> {
+    if state.last_applied != meta.last_log_id {
+        let message = format!(
+            "snapshot object {} is applied through {:?}, but its metadata states {:?}",
+            path, state.last_applied, meta.last_log_id
+        );
+        return Err(io::Error::new(io::ErrorKind::InvalidData, message));
+    }
+
+    if state.last_membership != meta.last_membership {
+        let message = format!(
+            "snapshot object {} stores membership {}, but its metadata states {}",
+            path, state.last_membership, meta.last_membership
+        );
+        return Err(io::Error::new(io::ErrorKind::InvalidData, message));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::io;
+    use std::sync::Arc;
+
+    use maplit::btreeset;
+    use opendal::Operator;
+    use openraft::storage::RaftStateMachine;
+    use openraft::testing::log_id;
+    use openraft::type_config::TypeConfigExt;
+
+    use super::StateMachineData;
+    use super::StateMachineStore;
+    use crate::TypeConfig;
+    use crate::encode;
+    use crate::typ::Membership;
+    use crate::typ::SnapshotMeta;
+    use crate::typ::StoredMembership;
+
+    /// Upload to `path` the JSON image of a state that has applied the logs through `index`, and
+    /// return the snapshot metadata that describes it.
+    async fn upload_image(op: &Operator, path: &str, index: u64, value: &str) -> SnapshotMeta {
+        let last_log_id = log_id::<TypeConfig>(1, 1, index);
+        let state = StateMachineData {
+            last_applied: Some(last_log_id),
+            last_membership: StoredMembership::default(),
+            data: [("key".to_string(), types_kv::VersionedValue {
+                value: value.to_string(),
+                version: index,
+            })]
+            .into(),
+        };
+        op.write(path, encode(&state)).await.unwrap();
+
+        SnapshotMeta {
+            last_log_id: Some(last_log_id),
+            last_membership: StoredMembership::default(),
+        }
+    }
+
+    /// An installation whose object is missing, is not a state image, or disagrees with the
+    /// metadata on the applied log ID or the stored membership, fails with the cause, and keeps the
+    /// installed state and the selected snapshot.
+    #[test]
+    fn install_snapshot_with_bad_object_keeps_installed_snapshot() {
+        TypeConfig::run(async {
+            let op = Operator::via_iter(opendal::Scheme::Memory, HashMap::<String, String>::default()).unwrap();
+            let mut sm = Arc::new(StateMachineStore::new(op.clone()));
+            let meta_10 = upload_image(&op, "at-10", 10, "v10").await;
+            let meta_20 = upload_image(&op, "at-20", 20, "v20").await;
+            op.write("not-json", "not a state image").await.unwrap();
+
+            tracing::info!("--- install snapshot 10, which the failed installations must keep");
+            let installed_10 = {
+                sm.install_snapshot(&meta_10, "at-10".to_string()).await.unwrap();
+                sm.state_machine.lock().await.data.clone()
+            };
+
+            let failures = [
+                ("a missing object", "missing", meta_20.clone(), io::ErrorKind::NotFound),
+                (
+                    "an object that is not JSON",
+                    "not-json",
+                    meta_20.clone(),
+                    io::ErrorKind::InvalidData,
+                ),
+                (
+                    "an image applied through 20 with metadata applied through 21",
+                    "at-20",
+                    SnapshotMeta {
+                        last_log_id: Some(log_id::<TypeConfig>(1, 1, 21)),
+                        ..meta_20.clone()
+                    },
+                    io::ErrorKind::InvalidData,
+                ),
+                (
+                    "an image with metadata of another membership config",
+                    "at-20",
+                    SnapshotMeta {
+                        last_membership: StoredMembership::new(
+                            None,
+                            Membership::new_with_defaults(vec![btreeset! {1, 2, 3}], []),
+                        ),
+                        ..meta_20.clone()
+                    },
+                    io::ErrorKind::InvalidData,
+                ),
+            ];
+
+            for (desc, path, meta, kind) in failures {
+                tracing::info!("--- install {} at {}: it fails with {:?}", desc, path, kind);
+                {
+                    let err = sm.install_snapshot(&meta, path.to_string()).await.unwrap_err();
+                    assert_eq!(kind, err.kind(), "{desc}: {err}");
+                    assert!(err.to_string().contains(path), "{desc}: {err}");
+
+                    let applied = sm.applied_state().await.unwrap();
+                    assert_eq!((meta_10.last_log_id, meta_10.last_membership.clone()), applied);
+                    assert_eq!(installed_10, sm.state_machine.lock().await.data);
+
+                    let current = sm.get_current_snapshot().await.unwrap().unwrap();
+                    assert_eq!(meta_10, current.meta);
+                    assert_eq!("at-10", current.snapshot);
+                }
+            }
+
+            tracing::info!("--- install snapshot 20 with matching metadata: it replaces snapshot 10");
+            {
+                sm.install_snapshot(&meta_20, "at-20".to_string()).await.unwrap();
+
+                let applied = sm.applied_state().await.unwrap();
+                assert_eq!((meta_20.last_log_id, meta_20.last_membership.clone()), applied);
+
+                let current = sm.get_current_snapshot().await.unwrap().unwrap();
+                assert_eq!(meta_20, current.meta);
+                assert_eq!("at-20", current.snapshot);
+            }
+        });
     }
 }
