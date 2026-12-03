@@ -32,6 +32,9 @@ pub enum GridRule {
 /// of each row, from any column. Each row meets every `OnePerRow` quorum of its grid, so the
 /// `FullRow` rule and the `OnePerRow` rule of one grid always intersect.
 ///
+/// Deserialization builds the rule from the decoded grid and rule with [`new()`](Self::new), so it
+/// fails with the [`InvalidGrid`] message for a grid that `new()` rejects.
+///
 /// # Examples
 ///
 /// ```
@@ -59,12 +62,13 @@ pub enum GridRule {
 /// let intersects = full_row.intersects_with(&full_row);
 /// assert_eq!(Some(false), intersects);
 /// ```
+#[since(version = "0.10.3", change = "deserialization rejects a grid that `new()` rejects")]
 #[since(version = "0.10.0")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(
     feature = "serde",
     derive(serde::Deserialize, serde::Serialize),
-    serde(bound(deserialize = "ID: NodeId"))
+    serde(bound(deserialize = "ID: NodeId"), try_from = "GridQuorumSetFields<ID>")
 )]
 pub struct GridQuorumSet<ID> {
     /// The rows of the grid, each one the voters of its cells.
@@ -186,6 +190,31 @@ where ID: NodeId
             }
         }
         Some(true)
+    }
+}
+
+/// The fields of an encoded [`GridQuorumSet`], which decoding checks before it builds one.
+///
+/// It has the name and the fields, in order, that a `GridQuorumSet` is encoded with, so it decodes
+/// every encoded `GridQuorumSet`. It ignores unknown fields.
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize)]
+#[serde(bound(deserialize = "ID: NodeId"), rename = "GridQuorumSet")]
+struct GridQuorumSetFields<ID> {
+    grid: Vec<Vec<ID>>,
+    rule: GridRule,
+}
+
+/// Builds the decoded rule with [`GridQuorumSet::new()`], which rejects a grid that is not a
+/// rectangle of distinct voters with at least one row and one column.
+#[cfg(feature = "serde")]
+impl<ID> TryFrom<GridQuorumSetFields<ID>> for GridQuorumSet<ID>
+where ID: NodeId
+{
+    type Error = InvalidGrid<ID>;
+
+    fn try_from(fields: GridQuorumSetFields<ID>) -> Result<Self, Self::Error> {
+        Self::new(fields.grid, fields.rule)
     }
 }
 

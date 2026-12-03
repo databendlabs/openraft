@@ -142,6 +142,9 @@ where NID: NodeId
 /// a [`HierarchicalMembership`](crate::HierarchicalMembership) config do. It answers `None` for
 /// every other pair.
 ///
+/// Deserialization builds the rule from the decoded root group with [`new()`](Self::new), so it
+/// fails with the [`InvalidGroups`] error that `new()` returns for the same tree.
+///
 /// # Examples
 ///
 /// ```
@@ -178,9 +181,14 @@ where NID: NodeId
 /// let intersects = rule.intersects_with(&rule);
 /// assert_eq!(None, intersects);
 /// ```
+#[since(version = "0.10.3", change = "deserialization rejects a tree that new() rejects")]
 #[since(version = "0.10.0")]
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Deserialize, serde::Serialize),
+    serde(bound = "", try_from = "HierarchicalQuorumSetFields<NID>")
+)]
 pub struct HierarchicalQuorumSet<NID>
 where NID: NodeId
 {
@@ -223,6 +231,32 @@ where NID: NodeId
     pub(crate) fn dual(&self) -> Self {
         let root = self.root.dual();
         Self { root }
+    }
+}
+
+/// The fields of an encoded [`HierarchicalQuorumSet`], which decoding checks before it builds one.
+///
+/// It has the name and the field that a `HierarchicalQuorumSet` is encoded with, so it decodes
+/// every encoded `HierarchicalQuorumSet`. It ignores unknown fields.
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize)]
+#[serde(bound = "", rename = "HierarchicalQuorumSet")]
+struct HierarchicalQuorumSetFields<NID>
+where NID: NodeId
+{
+    root: Group<NID>,
+}
+
+/// Builds the decoded rule with [`HierarchicalQuorumSet::new()`], which rejects an empty group, a
+/// quorum size outside `1..=member_count`, and a voter that two groups hold.
+#[cfg(feature = "serde")]
+impl<NID> TryFrom<HierarchicalQuorumSetFields<NID>> for HierarchicalQuorumSet<NID>
+where NID: NodeId
+{
+    type Error = InvalidGroups<NID>;
+
+    fn try_from(fields: HierarchicalQuorumSetFields<NID>) -> Result<Self, Self::Error> {
+        Self::new(fields.root)
     }
 }
 

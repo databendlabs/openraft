@@ -243,3 +243,44 @@ fn test_serde() {
     let decoded = bincode::deserialize::<WeightedQuorumSet<u64>>(&binary).unwrap();
     assert_eq!(rule, decoded);
 }
+
+#[cfg(feature = "serde")]
+#[test]
+fn test_serde_decodes_what_new_builds() {
+    let weights = btreemap! {1 => 2, 2 => 1, 3 => 1};
+    let cases: [(u64, BTreeMap<u64, u64>); 5] = [
+        (3, weights.clone()),
+        // A threshold above the total weight 4 gives a rule that accepts no set.
+        (5, weights),
+        (1, btreemap! {}),
+        (1, btreemap! {1 => 1, 2 => 0}),
+        (0, btreemap! {1 => 1}),
+    ];
+
+    for (threshold, weights) in cases {
+        let want = WeightedQuorumSet::new(threshold, weights.clone());
+
+        let named = serde_json::json!({"weights": weights, "threshold": threshold}).to_string();
+        let positional = serde_json::to_string(&(&weights, threshold)).unwrap();
+        let mut decoded = vec![];
+        for json in [named, positional] {
+            let got = serde_json::from_str::<WeightedQuorumSet<u64>>(&json).map_err(|e| e.to_string());
+            decoded.push((json, got));
+        }
+        // bincode encodes a struct as the tuple of its fields.
+        let binary = bincode::serialize(&(&weights, threshold)).unwrap();
+        let got = bincode::deserialize::<WeightedQuorumSet<u64>>(&binary).map_err(|e| e.to_string());
+        decoded.push(("bincode".to_string(), got));
+
+        for (encoding, got) in decoded {
+            match &want {
+                Ok(rule) => assert_eq!(Ok(rule), got.as_ref(), "{encoding}"),
+                Err(invalid) => {
+                    let err = got.unwrap_err();
+                    let message = invalid.to_string();
+                    assert!(err.contains(&message), "{encoding}: {err}");
+                }
+            }
+        }
+    }
+}

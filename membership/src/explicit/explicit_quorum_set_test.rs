@@ -147,3 +147,49 @@ fn test_serde() {
     let decoded = bincode::deserialize::<ExplicitQuorumSet<u64>>(&binary).unwrap();
     assert_eq!(rule, decoded);
 }
+
+#[cfg(feature = "serde")]
+#[test]
+fn test_serde_decodes_the_minimal_quorums() {
+    // {1,2,5} holds {1,2}, and the second {2,3,4} repeats the first.
+    let list = vec![
+        btreeset! {2, 3, 4},
+        btreeset! {1, 2, 5},
+        btreeset! {2, 3, 4},
+        btreeset! {1, 2},
+    ];
+    let want = explicit(list.clone());
+    assert_eq!(&[btreeset! {1, 2}, btreeset! {2, 3, 4}], want.quorums());
+
+    let named = r#"{"quorums":[[2,3,4],[1,2,5],[2,3,4],[1,2]]}"#;
+    let positional = r#"[[[2,3,4],[1,2,5],[2,3,4],[1,2]]]"#;
+    for json in [named, positional] {
+        let decoded = serde_json::from_str::<ExplicitQuorumSet<u64>>(json).unwrap();
+        assert_eq!(want, decoded, "{json}");
+        let ids: Vec<u64> = decoded.ids().collect();
+        assert_eq!(vec![1, 2, 3, 4], ids, "{json}");
+    }
+
+    // A struct of one field encodes as that field.
+    let binary = bincode::serialize(&list).unwrap();
+    let decoded = bincode::deserialize::<ExplicitQuorumSet<u64>>(&binary).unwrap();
+    assert_eq!(want, decoded);
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn test_serde_decodes_an_empty_list() {
+    let decoded = serde_json::from_str::<ExplicitQuorumSet<u64>>(r#"{"quorums":[]}"#).unwrap();
+    assert_eq!(explicit(vec![]), decoded);
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn test_serde_rejects_empty_quorum() {
+    let err = serde_json::from_str::<ExplicitQuorumSet<u64>>(r#"{"quorums":[[1],[]]}"#).unwrap_err();
+    assert!(err.to_string().contains("a listed quorum is empty"), "{err}");
+
+    let binary = bincode::serialize(&vec![btreeset! {1}, BTreeSet::<u64>::new()]).unwrap();
+    let err = bincode::deserialize::<ExplicitQuorumSet<u64>>(&binary).unwrap_err();
+    assert!(err.to_string().contains("a listed quorum is empty"), "{err}");
+}

@@ -22,6 +22,9 @@ use crate::quorum::QuorumSet;
 /// of it. With weights `{1:2, 2:2}`, thresholds 3 and 1 sum to only the total weight 4, yet the
 /// only quorum of threshold 3, `{1,2}`, meets every quorum of threshold 1.
 ///
+/// Deserialization builds the rule from the decoded fields with [`new()`](Self::new): it fails on
+/// a weight of 0 or a threshold of 0, and accepts a threshold above the total weight.
+///
 /// # Examples
 ///
 /// ```
@@ -44,12 +47,16 @@ use crate::quorum::QuorumSet;
 /// let intersects = read.intersects_with(&write);
 /// assert_eq!(Some(true), intersects);
 /// ```
+#[since(
+    version = "0.10.3",
+    change = "deserialization rejects a weight of 0 and a threshold of 0"
+)]
 #[since(version = "0.10.0")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(
     feature = "serde",
     derive(serde::Deserialize, serde::Serialize),
-    serde(bound(deserialize = "ID: NodeId"))
+    serde(bound(deserialize = "ID: NodeId"), try_from = "WeightedQuorumSetFields<ID>")
 )]
 pub struct WeightedQuorumSet<ID> {
     weights: BTreeMap<ID, u64>,
@@ -147,5 +154,30 @@ where ID: NodeId
         let thresholds = u128::from(self.threshold()) + u128::from(other.threshold());
 
         if thresholds > total_weight { Some(true) } else { None }
+    }
+}
+
+/// The fields of an encoded [`WeightedQuorumSet`], which decoding checks before it builds one.
+///
+/// It has the name and the fields, in order, that a `WeightedQuorumSet` is encoded with, so it
+/// decodes every encoded `WeightedQuorumSet`. It ignores unknown fields.
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize)]
+#[serde(bound(deserialize = "ID: NodeId"), rename = "WeightedQuorumSet")]
+struct WeightedQuorumSetFields<ID> {
+    weights: BTreeMap<ID, u64>,
+    threshold: u64,
+}
+
+/// Builds the decoded rule with [`WeightedQuorumSet::new()`], which rejects a weight of 0 and a
+/// threshold of 0.
+#[cfg(feature = "serde")]
+impl<ID> TryFrom<WeightedQuorumSetFields<ID>> for WeightedQuorumSet<ID>
+where ID: NodeId
+{
+    type Error = InvalidWeights<ID>;
+
+    fn try_from(fields: WeightedQuorumSetFields<ID>) -> Result<Self, Self::Error> {
+        Self::new(fields.threshold, fields.weights)
     }
 }

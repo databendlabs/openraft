@@ -255,3 +255,49 @@ fn test_serde() {
     let decoded = bincode::deserialize::<GridQuorumSet<u64>>(&binary).unwrap();
     assert_eq!(rule, decoded);
 }
+
+#[cfg(feature = "serde")]
+#[test]
+fn test_serde_decodes_named_and_positional_fields() {
+    let want = grid(vec![vec![4, 1], vec![2, 3]], GridRule::FullRow);
+
+    let named = r#"{"grid":[[4,1],[2,3]],"rule":"FullRow"}"#;
+    let positional = r#"[[[4,1],[2,3]],"FullRow"]"#;
+    for json in [named, positional] {
+        let decoded = serde_json::from_str::<GridQuorumSet<u64>>(json).unwrap();
+        assert_eq!(want, decoded, "{json}");
+    }
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn test_serde_rejects_invalid_grids() {
+    let cases: [(Vec<Vec<u64>>, InvalidGrid<u64>); 4] = [
+        (vec![], InvalidGrid::NoRow),
+        (vec![vec![]], InvalidGrid::NoColumn),
+        (vec![vec![1, 2], vec![3]], InvalidGrid::RaggedRow {
+            row: 1,
+            len: 1,
+            column_count: 2,
+        }),
+        (vec![vec![1, 2], vec![2, 1]], InvalidGrid::DuplicateVoter { voter: 2 }),
+    ];
+
+    for (cells, invalid) in cases {
+        let want = invalid.to_string();
+        for rule in [GridRule::FullRow, GridRule::OnePerRow] {
+            let fields = (cells.clone(), rule);
+            let named = serde_json::json!({"grid": cells, "rule": rule}).to_string();
+            let positional = serde_json::to_string(&fields).unwrap();
+            for json in [named, positional] {
+                let err = serde_json::from_str::<GridQuorumSet<u64>>(&json).unwrap_err();
+                assert!(err.to_string().contains(&want), "{json}: {err}");
+            }
+
+            // bincode encodes a struct as the tuple of its fields.
+            let binary = bincode::serialize(&fields).unwrap();
+            let err = bincode::deserialize::<GridQuorumSet<u64>>(&binary).unwrap_err();
+            assert!(err.to_string().contains(&want), "cells={cells:?}, rule={rule:?}: {err}");
+        }
+    }
+}
