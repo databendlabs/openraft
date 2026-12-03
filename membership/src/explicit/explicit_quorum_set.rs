@@ -21,6 +21,9 @@ use crate::quorum::QuorumSet;
 /// minimal quorums: a majority of `n` voters has `C(n, n/2 + 1)` of them, 126 for 9 voters and
 /// 6435 for 15.
 ///
+/// Deserialization builds the rule from the decoded list with [`new()`](Self::new): it fails when
+/// a listed quorum is empty, and otherwise keeps only the sorted minimal quorums.
+///
 /// # Examples
 ///
 /// ```
@@ -43,12 +46,19 @@ use crate::quorum::QuorumSet;
 /// let intersects = rule.intersects_with(&rule);
 /// assert_eq!(Some(false), intersects);
 /// ```
+#[since(
+    version = "0.10.3",
+    change = "deserialization keeps only the minimal quorums and rejects an empty quorum"
+)]
 #[since(version = "0.10.0")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(
     feature = "serde",
     derive(serde::Deserialize, serde::Serialize),
-    serde(bound(deserialize = "ID: Ord + Clone + serde::Deserialize<'de>"))
+    serde(
+        bound(deserialize = "ID: Ord + Clone + serde::Deserialize<'de>"),
+        try_from = "ExplicitQuorumSetFields<ID>"
+    )
 )]
 pub struct ExplicitQuorumSet<ID> {
     /// The minimal quorums, sorted.
@@ -149,5 +159,32 @@ where ID: Ord + Clone
     fn intersects_with(&self, other: &ExplicitQuorumSet<ID>) -> Option<bool> {
         let disjoint = self.disjoint_quorums(other);
         Some(disjoint.is_none())
+    }
+}
+
+/// The fields of an encoded [`ExplicitQuorumSet`], which decoding checks before it builds one.
+///
+/// It has the name and the field that an `ExplicitQuorumSet` is encoded with, so it decodes every
+/// encoded `ExplicitQuorumSet`. It ignores unknown fields.
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize)]
+#[serde(
+    bound(deserialize = "ID: Ord + serde::Deserialize<'de>"),
+    rename = "ExplicitQuorumSet"
+)]
+struct ExplicitQuorumSetFields<ID> {
+    quorums: Vec<BTreeSet<ID>>,
+}
+
+/// Builds the decoded rule with [`ExplicitQuorumSet::new()`], which rejects an empty quorum and
+/// keeps only the sorted minimal quorums.
+#[cfg(feature = "serde")]
+impl<ID> TryFrom<ExplicitQuorumSetFields<ID>> for ExplicitQuorumSet<ID>
+where ID: Ord + Clone
+{
+    type Error = &'static str;
+
+    fn try_from(fields: ExplicitQuorumSetFields<ID>) -> Result<Self, Self::Error> {
+        Self::new(fields.quorums).ok_or("a listed quorum is empty")
     }
 }

@@ -335,8 +335,38 @@ fn test_serde() {
     assert_eq!(want, json);
     let decoded = serde_json::from_str::<HierarchicalQuorumSet<u64>>(&json).unwrap();
     assert_eq!(rule, decoded);
+    let positional = format!("[{}]", serde_json::to_string(rule.root()).unwrap());
+    let decoded = serde_json::from_str::<HierarchicalQuorumSet<u64>>(&positional).unwrap();
+    assert_eq!(rule, decoded);
 
     let binary = bincode::serialize(&rule).unwrap();
     let decoded = bincode::deserialize::<HierarchicalQuorumSet<u64>>(&binary).unwrap();
     assert_eq!(rule, decoded);
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn test_serde_rejects_groups_that_new_rejects() {
+    let empty_nested = Group::of_groups(1, [("a", Group::of_voters(1, [1])), ("b", Group::of_voters(1, []))]);
+    let shared_by_siblings = Group::of_groups(1, [
+        ("a", Group::of_voters(1, [1, 2])),
+        ("b", Group::of_voters(1, [2, 3])),
+    ]);
+    let zero_size = three_levels(1, 1, 1, 0, 1);
+    let large_size = three_levels(1, 3, 1, 1, 1);
+
+    for root in [empty_nested, shared_by_siblings, zero_size, large_size] {
+        let invalid = HierarchicalQuorumSet::new(root.clone()).unwrap_err();
+        let want = invalid.to_string();
+
+        let json = format!(r#"{{"root":{}}}"#, serde_json::to_string(&root).unwrap());
+        let err = serde_json::from_str::<HierarchicalQuorumSet<u64>>(&json).unwrap_err();
+        assert!(err.is_data(), "{err}");
+        assert!(err.to_string().contains(&want), "{json}: {err}");
+
+        // A struct of one field encodes as that field.
+        let binary = bincode::serialize(&root).unwrap();
+        let err = bincode::deserialize::<HierarchicalQuorumSet<u64>>(&binary).unwrap_err();
+        assert!(err.to_string().contains(&want), "{root:?}: {err}");
+    }
 }
