@@ -1312,10 +1312,7 @@ where
         Self::feed_10_logs_vote_self(&mut store).await?;
 
         store.purge(log_id::<C>(0, 0, 0)).await?;
-
-        // `purge()` does not have to do the purge at once.
-        // The implementation may choose to do it in the background.
-        C::sleep(Duration::from_millis(1_000)).await;
+        wait_purged::<C, _>(&mut store, 0).await?;
 
         let ent = store.try_get_log_entry(3).await?;
         assert_eq!(Some(log_id_0::<C>(1, 3)), ent.map(|x| x.log_id()));
@@ -1416,10 +1413,7 @@ where
         tracing::info!("--- delete advance last present logs");
         {
             store.purge(log_id_0::<C>(2, 3)).await?;
-
-            // `purge()` does not have to do the purge at once.
-            // The implementation may choose to do it in the background.
-            C::sleep(Duration::from_millis(1_000)).await;
+            wait_purged::<C, _>(&mut store, 3).await?;
 
             let st = store.get_log_state().await?;
             assert_eq!(Some(log_id_0::<C>(2, 3)), st.last_purged_log_id);
@@ -1433,10 +1427,7 @@ where
         Self::feed_10_logs_vote_self(&mut store).await?;
 
         store.purge(log_id_0::<C>(1, 3)).await?;
-
-        // `purge()` does not have to do the purge at once.
-        // The implementation may choose to do it in the background.
-        C::sleep(Duration::from_millis(1_000)).await;
+        wait_purged::<C, _>(&mut store, 3).await?;
 
         let res = store.get_log_id(0).await;
         assert!(res.is_err());
@@ -1483,10 +1474,7 @@ where
         tracing::info!("--- no logs, return default");
         {
             store.purge(log_id_0::<C>(1, 2)).await?;
-
-            // `purge()` does not have to do the purge at once.
-            // The implementation may choose to do it in the background.
-            C::sleep(Duration::from_millis(1_000)).await;
+            wait_purged::<C, _>(&mut store, 2).await?;
 
             let last_log_id = store.get_log_state().await?.last_log_id;
             assert_eq!(Some(log_id_0::<C>(1, 2)), last_log_id);
@@ -1533,10 +1521,7 @@ where
         Self::feed_10_logs_vote_self(&mut store).await?;
 
         store.purge(log_id_0::<C>(0, 0)).await?;
-
-        // `purge()` does not have to do the purge at once.
-        // The implementation may choose to do it in the background.
-        C::sleep(Duration::from_millis(1_000)).await;
+        wait_purged::<C, _>(&mut store, 0).await?;
 
         let logs = store.try_get_log_entries(0..100).await?;
         assert_eq!(logs.len(), 10);
@@ -1558,10 +1543,7 @@ where
         Self::feed_10_logs_vote_self(&mut store).await?;
 
         store.purge(log_id_0::<C>(1, 5)).await?;
-
-        // `purge()` does not have to do the purge at once.
-        // The implementation may choose to do it in the background.
-        C::sleep(Duration::from_millis(1_000)).await;
+        wait_purged::<C, _>(&mut store, 5).await?;
 
         let logs = store.try_get_log_entries(0..100).await?;
         assert_eq!(logs.len(), 5);
@@ -1583,10 +1565,7 @@ where
         Self::feed_10_logs_vote_self(&mut store).await?;
 
         store.purge(log_id_0::<C>(1, 20)).await?;
-
-        // `purge()` does not have to do the purge at once.
-        // The implementation may choose to do it in the background.
-        C::sleep(Duration::from_millis(1_000)).await;
+        wait_purged::<C, _>(&mut store, 20).await?;
 
         let logs = store.try_get_log_entries(0..100).await?;
         assert_eq!(logs.len(), 0);
@@ -1704,10 +1683,7 @@ where
         Self::feed_10_logs_vote_self(&mut store).await?;
 
         store.purge(log_id_0::<C>(0, 0)).await?;
-
-        // `purge()` does not have to do the purge at once.
-        // The implementation may choose to do it in the background.
-        C::sleep(Duration::from_millis(1_000)).await;
+        wait_purged::<C, _>(&mut store, 0).await?;
 
         append(&mut store, [blank_ent_0::<C>(2, 11)]).await?;
 
@@ -1931,6 +1907,31 @@ where
 {
     let (_g, store, sm) = builder.build().await?;
     test_fn(store, sm).await.map_err(|e| StorageError::read(C::err_from_error(&e)))
+}
+
+/// Waits until `store` holds no entry at or before `index`, the boundary of a `purge()` call.
+///
+/// `purge()` may delete the entries in the background, after it returns, so a test that reads the
+/// remaining entries first waits for the deletion to finish. It checks every millisecond, and
+/// fails if entries are still left after 10 seconds.
+async fn wait_purged<C, LS>(store: &mut LS, index: u64) -> Result<(), io::Error>
+where
+    C: RaftTypeConfig,
+    LS: RaftLogStorage<C>,
+{
+    let timeout = Duration::from_secs(10);
+    let deadline = C::now() + timeout;
+    loop {
+        let left = store.try_get_log_entries(..=index).await?.len();
+        if left == 0 {
+            return Ok(());
+        }
+        if C::now() >= deadline {
+            let message = format!("{left} entries at or before index {index} are left {timeout:?} after purge()");
+            return Err(io::Error::other(message));
+        }
+        C::sleep(Duration::from_millis(1)).await;
+    }
 }
 
 /// A wrapper for calling nonblocking `RaftStateMachine::apply()`

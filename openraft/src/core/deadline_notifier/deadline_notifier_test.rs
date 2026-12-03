@@ -9,12 +9,13 @@ use super::*;
 use crate::async_runtime::MpscReceiver;
 use crate::async_runtime::mpsc::TryRecvError;
 use crate::engine::testing::UTConfig;
+use crate::engine::testing::run_paused;
 
 type C = UTConfig;
 
 #[test]
 fn deadline_notifier_uses_latest_deadline_and_rearms() {
-    C::run(async {
+    run_paused(async {
         let (tx, mut rx) = C::mpsc(4);
 
         tracing::info!("let the worker wait on a far deadline");
@@ -68,7 +69,7 @@ fn deadline_notifier_uses_latest_deadline_and_rearms() {
 
 #[test]
 fn deadline_notifier_wakes_the_worker_only_when_it_could_sleep_past_the_deadline() {
-    C::run(async {
+    run_paused(async {
         let (tx, _rx) = C::mpsc(4);
         let notifier = DeadlineNotifier::<C>::spawn(tx, |i| Notification::Tick { i });
         let mut watcher = notifier.deadline_tx.subscribe();
@@ -125,7 +126,7 @@ fn deadline_notifier_wakes_the_worker_only_when_it_could_sleep_past_the_deadline
 
 #[test]
 fn deadline_notifier_reads_a_later_deadline_when_its_timer_fires() {
-    C::run(async {
+    run_paused(async {
         let (tx, mut rx) = C::mpsc(4);
         let notifier = DeadlineNotifier::<C>::spawn(tx, |i| Notification::Tick { i });
 
@@ -157,7 +158,7 @@ fn deadline_notifier_reads_a_later_deadline_when_its_timer_fires() {
 
 #[test]
 fn deadline_notifier_reports_nothing_once_the_deadline_is_cleared() {
-    C::run(async {
+    run_paused(async {
         let (tx, mut rx) = C::mpsc(4);
         let notifier = DeadlineNotifier::<C>::spawn(tx, |i| Notification::Tick { i });
 
@@ -183,7 +184,7 @@ fn deadline_notifier_reports_nothing_once_the_deadline_is_cleared() {
 
 #[test]
 fn deadline_notifier_cancels_a_blocked_send() {
-    C::run(async {
+    run_paused(async {
         const TIMEOUT: Duration = Duration::from_secs(1);
 
         tracing::info!("fill the notification channel before the deadline expires");
@@ -217,7 +218,7 @@ fn deadline_notifier_cancels_a_blocked_send() {
 
 #[test]
 fn deadline_notifier_cancels_a_pending_wait() {
-    C::run(async {
+    run_paused(async {
         const TIMEOUT: Duration = Duration::from_secs(1);
 
         for deadline in [None, Some(C::now() + Duration::from_secs(60))] {

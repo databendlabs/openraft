@@ -12,6 +12,7 @@ use crate::async_runtime::WatchSender;
 use crate::core::ServerState;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
+use crate::engine::testing::run_paused;
 use crate::log_id::LogIdOptionExt;
 use crate::metrics::Metric;
 use crate::metrics::SerdeInstant;
@@ -29,7 +30,7 @@ use crate::vote::raft_vote::RaftVoteExt;
 /// Test wait for different state changes
 #[test]
 fn test_wait() {
-    UTConfig::<()>::run(async {
+    run_paused(async {
         {
             // wait for leader
             let (init, w, tx) = init_wait_test::<UTConfig>();
@@ -184,7 +185,7 @@ fn test_wait() {
 /// Without a timeout, the wait ends only on the condition or shutdown.
 #[test]
 fn test_wait_without_timeout() {
-    UTConfig::<()>::run(async {
+    run_paused(async {
         let (init, mut w, tx) = init_wait_test::<UTConfig>();
         w.timeout = None;
 
@@ -219,7 +220,7 @@ fn test_wait_without_timeout() {
 
 #[test]
 fn test_wait_log_index() {
-    UTConfig::<()>::run(async {
+    run_paused(async {
         // wait for applied log
         let (init, w, tx) = init_wait_test::<UTConfig>();
 
@@ -250,7 +251,7 @@ fn test_wait_log_index() {
 
 #[test]
 fn test_wait_vote() {
-    UTConfig::<()>::run(async {
+    run_paused(async {
         let (init, w, tx) = init_wait_test::<UTConfig>();
 
         let h = UTConfig::<()>::spawn(async move {
@@ -302,7 +303,7 @@ fn test_wait_vote_ignores_custom_vote_fields() {
 /// was sent for it.
 #[test]
 fn test_wait_leader_with_quorum_acked() {
-    UTConfig::<()>::run(async {
+    run_paused(async {
         let (init, mut w, tx) = init_wait_test::<UTConfig>();
         w.timeout = None;
         let first_acked = UTConfig::<()>::now();
@@ -347,7 +348,7 @@ fn test_wait_leader_with_quorum_acked() {
 
 #[test]
 fn test_wait_purged() {
-    UTConfig::<()>::run(async {
+    run_paused(async {
         let (init, w, tx) = init_wait_test::<UTConfig>();
 
         let h = UTConfig::<()>::spawn(async move {
@@ -368,7 +369,7 @@ fn test_wait_purged() {
 
 #[test]
 fn test_wait_committed_index() {
-    UTConfig::<()>::run(async {
+    run_paused(async {
         let (init, w, tx) = init_wait_test::<UTConfig>();
 
         let h = UTConfig::<()>::spawn(async move {

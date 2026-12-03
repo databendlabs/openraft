@@ -1,4 +1,8 @@
 use std::cmp::Ordering;
+#[cfg(test)]
+use std::future::Future;
+#[cfg(test)]
+use std::time::Duration;
 
 use openraft_rt_tokio::TokioRuntime;
 
@@ -100,4 +104,26 @@ pub(crate) type UtClid = UTLeaderId;
 /// Builds a log id, for testing purposes.
 pub(crate) fn log_id(term: u64, node_id: NodeIdOf<UTConfig>, index: u64) -> LogIdOf<UTConfig> {
     LogIdOf::<UTConfig>::new(LeaderIdOf::<UTConfig>::new_committed(term, node_id), index)
+}
+
+/// Runs `body` on a current-thread Tokio runtime whose clock starts paused, and returns its output.
+///
+/// The clock moves when `body` calls `tokio::time::advance()`, or by itself to the next timer once
+/// every task waits. So a sleep or timeout takes no wall-clock time, and a test does not depend on
+/// how fast the host schedules its tasks. `body` runs in a `LocalSet`, which `spawn()` needs with
+/// the `single-threaded` feature. It panics if `body` does not finish within a minute of the paused
+/// clock, which the runtime reaches at once if `body` hangs.
+#[cfg(test)]
+pub(crate) fn run_paused<F, T>(body: F) -> T
+where F: Future<Output = T> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .expect("build a current-thread runtime with a paused clock");
+    let local = tokio::task::LocalSet::new();
+    let finished = local.block_on(&runtime, async {
+        tokio::time::timeout(Duration::from_secs(60), body).await
+    });
+    finished.expect("the test body did not finish within a minute of the paused clock")
 }

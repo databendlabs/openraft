@@ -32,6 +32,7 @@ use crate::core::SharedReplicateBatch;
 use crate::core::notification::Notification;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
+use crate::engine::testing::run_paused;
 use crate::entry::RaftEntry;
 use crate::errors::RPCError;
 use crate::errors::ReplicationClosed;
@@ -475,7 +476,7 @@ async fn expect_stopped(notifications: &mut MpscReceiverOf<C, Notification<C>>) 
 /// ended, and it sends nothing the read returned.
 #[test]
 fn clear_is_confirmed_once_a_running_read_returns() {
-    C::run(async {
+    run_paused(async {
         let (mut h, _channels) = spawn_replication(false, true, Session::Answer);
         let plan = InflightId::new(1);
         let clear = InflightId::new(2);
@@ -510,7 +511,7 @@ fn clear_is_confirmed_once_a_running_read_returns() {
 /// A read started before its session failed still holds back confirmation of a clear.
 #[test]
 fn clear_is_confirmed_once_a_read_that_outlived_its_session_returns() {
-    C::run(async {
+    run_paused(async {
         let (mut h, _channels) = spawn_replication(false, true, Session::FailAfterRead);
         let plan = InflightId::new(1);
         let clear = InflightId::new(2);

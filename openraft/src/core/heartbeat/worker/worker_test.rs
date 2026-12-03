@@ -32,6 +32,7 @@ use crate::core::notification::Notification;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::UTLeaderId;
 use crate::engine::testing::log_id;
+use crate::engine::testing::run_paused;
 use crate::error::RPCError;
 use crate::errors::NetworkError;
 use crate::errors::Unreachable;
@@ -159,7 +160,7 @@ impl Fixture {
 
 #[test]
 fn test_heartbeat_polls_response_stream_to_end() {
-    C::run(async {
+    run_paused(async {
         let (tx_notification, mut rx_notification) = C::mpsc(1);
         let fixture = Fixture::new(BlockAt::Notification, tx_notification);
         let heartbeat = HeartbeatEvent {
@@ -185,7 +186,7 @@ fn test_heartbeat_polls_response_stream_to_end() {
 /// sender.
 #[test]
 fn cancellation_interrupts_the_waits_between_heartbeats() {
-    C::run(async {
+    run_paused(async {
         for block_at in [BlockAt::Idle, BlockAt::Notification] {
             tracing::info!(?block_at, "stop a heartbeat worker while its current wait is blocked");
             let (tx_notification, mut rx_notification) = C::mpsc(1);
@@ -227,7 +228,7 @@ fn cancellation_interrupts_the_waits_between_heartbeats() {
 /// response, does not interrupt the heartbeat: the worker keeps it, and its network.
 #[test]
 fn cancellation_keeps_a_heartbeat_in_flight() {
-    C::run(async {
+    run_paused(async {
         for block_at in [BlockAt::Setup, BlockAt::Response] {
             tracing::info!(?block_at, "stop a heartbeat worker while its heartbeat is in flight");
             let (tx_notification, _rx_notification) = C::mpsc(1);
@@ -257,7 +258,7 @@ fn cancellation_keeps_a_heartbeat_in_flight() {
 
 #[test]
 fn closing_the_event_channel_stops_the_worker() {
-    C::run(async {
+    run_paused(async {
         let (tx_notification, _rx_notification) = C::mpsc(1);
         let fixture = Fixture::new(BlockAt::Idle, tx_notification);
         let (_cancel, future) = fixture.worker.run();
@@ -433,7 +434,7 @@ fn assert_progress(notification: &Notification<C>, heartbeat: &HeartbeatEvent<C>
 /// heartbeat deadline.
 #[test]
 fn test_higher_vote_survives_a_stream_that_does_not_end() {
-    C::run(async {
+    run_paused(async {
         let script = Script::respond(vec![Err(AppendError::HigherVote(higher_vote()))], Tail::Pending);
         let (_heartbeat, notifications) = run_heartbeat(vec![script]).await;
 
@@ -446,7 +447,7 @@ fn test_higher_vote_survives_a_stream_that_does_not_end() {
 /// successes before it report no heartbeat progress.
 #[test]
 fn test_higher_vote_after_successes_is_reported_alone() {
-    C::run(async {
+    run_paused(async {
         for successes in [1, 2] {
             tracing::info!(successes, "--- a higher vote after {successes} successful replies");
             {
@@ -466,7 +467,7 @@ fn test_higher_vote_after_successes_is_reported_alone() {
 /// successful replies report one heartbeat progress, with the stamp of the heartbeat.
 #[test]
 fn test_success_and_conflict_are_reported_once() {
-    C::run(async {
+    run_paused(async {
         tracing::info!("--- three successes on a stream that does not end report one progress");
         {
             let script = Script::respond(vec![Ok(None), Ok(None), Ok(None)], Tail::Pending);
@@ -511,7 +512,7 @@ fn test_success_and_conflict_are_reported_once() {
 /// goes on.
 #[test]
 fn test_heartbeat_without_a_response_reports_nothing() {
-    C::run(async {
+    run_paused(async {
         let cases = [
             ("empty stream", Script::respond(vec![], Tail::End)),
             ("unreachable at setup", Script {
@@ -550,7 +551,7 @@ fn test_heartbeat_without_a_response_reports_nothing() {
 /// after the heartbeat deadline passed.
 #[test]
 fn test_higher_vote_waits_for_a_full_notification_channel() {
-    C::run(async {
+    run_paused(async {
         let (tx_notification, mut rx_notification) = C::mpsc(1);
         tx_notification.send(Notification::Tick { i: 1 }).await.unwrap();
         let (event_tx, rx) = C::watch_channel(None);
@@ -598,7 +599,7 @@ fn test_higher_vote_waits_for_a_full_notification_channel() {
 /// A reply that an error follows is reported: the target replied.
 #[test]
 fn test_reply_before_an_error_is_reported() {
-    C::run(async {
+    run_paused(async {
         let script = Script {
             setup_error: None,
             responses: vec![Ok(Ok(None)), Err(unreachable())],
@@ -669,7 +670,7 @@ fn test_only_the_first_failure_in_a_row_warns() {
     // `run()` polls the future on this thread, and the future polls the worker inline, so the
     // worker logs to the recorder.
     tracing::subscriber::with_default(recorder, || {
-        C::run(async {
+        run_paused(async {
             let scripts = VecDeque::from([
                 Script {
                     setup_error: Some(unreachable()),
@@ -834,7 +835,7 @@ fn test_a_heartbeat_without_a_reply_in_time_stays_in_flight() {
     let _second = tracing::Dispatch::new(NoSubscriber::default());
 
     tracing::subscriber::with_default(recorder, || {
-        C::run(async {
+        run_paused(async {
             let (open_first, first_gate) = C::oneshot();
             let (open_third, third_gate) = C::oneshot();
             let sent = Arc::new(Mutex::new(Vec::new()));
@@ -941,7 +942,7 @@ fn test_a_heartbeat_without_a_reply_in_time_stays_in_flight() {
 /// then ends without reporting the reply.
 #[test]
 fn test_a_stopped_worker_lets_its_heartbeat_end() {
-    C::run(async {
+    run_paused(async {
         let (open, gate) = C::oneshot();
         let sent = Arc::new(Mutex::new(Vec::new()));
         let cut_short = Arc::new(AtomicBool::new(false));

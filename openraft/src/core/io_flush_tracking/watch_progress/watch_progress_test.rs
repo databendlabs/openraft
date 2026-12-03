@@ -3,6 +3,7 @@ use futures_util::FutureExt;
 use super::*;
 use crate::async_runtime::WatchSender;
 use crate::engine::testing::UTConfig;
+use crate::engine::testing::run_paused;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::async_runtime::hook_runtime::HookRuntime;
 
@@ -12,7 +13,7 @@ type TestConfig = UTConfig<(), HookRuntime>;
 
 #[test]
 fn test_wait_until_ge() {
-    TestConfig::run(async {
+    run_paused(async {
         let (tx, rx) = TestConfig::watch_channel(0u64);
         let mut progress = WatchProgress::<TestConfig, u64>::new(rx);
 
@@ -86,7 +87,7 @@ fn test_wait_until_immediate() {
 
 #[test]
 fn test_changed_waits_for_notification() {
-    TestConfig::run(async {
+    run_paused(async {
         let (tx, rx) = TestConfig::watch_channel(0u64);
         let mut progress = WatchProgress::<TestConfig, u64>::new(rx);
 
