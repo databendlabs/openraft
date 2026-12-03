@@ -95,6 +95,7 @@ fn new_http_server(app: Arc<App>) -> app_http::Server<App> {
         .post_raft("/change-membership", membership_api::change_membership)
         .post_raft("/add-learner", App::add_learner)
         .get("/metrics", App::metrics)
+        .get("/readiness", App::readiness)
         .get_raft("/get_linearizer", App::get_linearizer)
         .post_raft("/write", App::write)
         .post("/read", http_api::read)
