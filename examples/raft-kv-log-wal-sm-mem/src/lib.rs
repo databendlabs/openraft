@@ -54,13 +54,13 @@ async fn new_app(node_id: NodeId, data_dir: String, api_addr: String, raft_addr:
     let config = example_config();
     let (raft, state_machine_store) = new_raft_node(node_id, data_dir, config).await?;
 
-    Ok(Arc::new(App {
-        id: node_id,
+    Ok(Arc::new(App::new(
+        node_id,
         api_addr,
         raft_addr,
         raft,
-        data: state_machine_store,
-    }))
+        state_machine_store,
+    )))
 }
 
 /// The timing and storage settings this example runs with.

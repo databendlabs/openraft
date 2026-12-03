@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use openraft::NodeInfo;
@@ -25,6 +26,7 @@ use openraft::raft::linearizable_read::Linearizer;
 use openraft::storage::RaftStateMachine;
 use openraft::vote::RaftLeaderId;
 use openraft::vote::RaftVote;
+use reqwest::Client as HttpClient;
 use serde::Deserialize;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -45,6 +47,8 @@ pub const FOLLOWER_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The application state that the HTTP handlers share.
 ///
+/// Create it with [`App::new`].
+///
 /// The handlers that call Raft return a [`RaftError`]. Its `Fatal` variant means that Raft stopped
 /// on this node, so no typed reply exists. Register such a handler with [`Server::post_raft`] or
 /// [`Server::get_raft`]: they answer a fatal error with a server error and send any other result
@@ -54,6 +58,10 @@ pub const FOLLOWER_READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// [`Server::post_raft`]: crate::Server::post_raft
 /// [`Server::get_raft`]: crate::Server::get_raft
 /// [`Server::post`]: crate::Server::post
+#[since(
+    version = "0.10.3",
+    change = "build with `App::new`, which creates the HTTP client that follower reads share"
+)]
 pub struct App<C, SM, D>
 where
     C: RaftTypeConfig<Node = NodeInfo>,
@@ -64,6 +72,12 @@ where
     pub raft_addr: String,
     pub raft: Raft<C, SM>,
     pub data: D,
+
+    /// The HTTP client that [`Self::ensure_follower_read_ready`] asks the leader with.
+    ///
+    /// Its connection pool lives as long as this `App`, so consecutive follower reads to one
+    /// leader reuse a connection.
+    http: HttpClient,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,6 +104,22 @@ where
     C: RaftTypeConfig<Node = NodeInfo>,
     SM: RaftStateMachine<C>,
 {
+    /// Create the application state of node `id`, whose client and admin API listens on
+    /// `api_addr` and whose Raft RPC server listens on `raft_addr`.
+    ///
+    /// It creates the HTTP client that every follower read of this node shares.
+    #[since(version = "0.10.3")]
+    pub fn new(id: C::NodeId, api_addr: String, raft_addr: String, raft: Raft<C, SM>, data: D) -> Self {
+        Self {
+            id,
+            api_addr,
+            raft_addr,
+            raft,
+            data,
+            http: HttpClient::builder().no_proxy().build().unwrap(),
+        }
+    }
+
     #[since(version = "0.10.3", change = "return a fatal error instead of panicking")]
     pub async fn write(
         self: Arc<Self>,
@@ -203,6 +233,10 @@ where
     /// node then waits until its own state machine applies the authorized log ID. Asking the
     /// leader and waiting here share `timeout`.
     ///
+    /// The request goes through the HTTP client of this `App`, so consecutive reads to one leader
+    /// reuse a connection. The leader that each read asks first comes from this node's metrics at
+    /// that time, and a redirect affects only the read that received it.
+    ///
     /// Once this returns `Ok`, a read from the local state machine observes every write that
     /// completed before this call began.
     #[since(
@@ -227,7 +261,11 @@ where
             (leader_id, leader_node.data.clone())
         };
 
-        let client = Client::new(leader_id, leader_addr);
+        // The leader hint is this read's own; only the connection pool is shared.
+        let client = Client::<C> {
+            leader: Arc::new(Mutex::new((leader_id, leader_addr))),
+            inner: self.http.clone(),
+        };
         let linearizer_data = match client.get_linearizer_until(deadline).await {
             Ok(Ok(linearizer_data)) => linearizer_data,
             Ok(Err(refused)) => return Err(FollowerReadError::Refused(refused)),

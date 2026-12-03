@@ -45,13 +45,7 @@ async fn node(
     let (raft, data) = new_raft_node(id, config).await.unwrap();
     let api_addr = format!("127.0.0.1:{}", base + id as u16);
     let raft_addr = format!("127.0.0.1:{}", base + 100 + id as u16);
-    let app = Arc::new(App {
-        id,
-        api_addr: api_addr.clone(),
-        raft_addr: raft_addr.clone(),
-        raft,
-        data,
-    });
+    let app = Arc::new(App::new(id, api_addr.clone(), raft_addr.clone(), raft, data));
     let blocked = Arc::new(AtomicBool::new(false));
     let append_gate = blocked.clone();
     let vote_gate = blocked.clone();
@@ -387,6 +381,47 @@ fn follower_read_waits_for_the_follower_to_apply() {
             release.send(()).unwrap();
             let value = tokio::time::timeout(TIMEOUT, read).await.unwrap().unwrap().unwrap();
             assert_eq!(newer.data, value);
+        }
+        shutdown(nodes).await;
+    });
+}
+
+#[test]
+fn consecutive_follower_reads_reuse_a_connection_and_are_authorized_separately() {
+    TypeConfig::run(async {
+        let (mut nodes, old) = cluster(47000).await;
+        let (leader, follower) = (nodes[0].0.clone(), nodes[1].0.clone());
+
+        tracing::info!(
+            "Round 1: follower 2 connects to leader 1, which authorizes a read at {}",
+            old.log_id
+        );
+        {
+            let state = follower.ensure_follower_read_ready(TIMEOUT).await.unwrap();
+            assert_eq!(&old.log_id, state.read_log_id().log_id());
+        }
+
+        tracing::info!(
+            "Close the API listener of leader 1 at {}, keeping the connection of round 1, then write key=new",
+            leader.api_addr
+        );
+        let newer = {
+            let http = &mut nodes[0].2;
+            http.abort();
+            let stopped = http.await.unwrap_err();
+            assert!(stopped.is_cancelled());
+            let connected = tokio::net::TcpStream::connect(&leader.api_addr).await;
+            assert!(connected.is_err(), "leader 1 still accepts connections");
+            leader.raft.client_write(types_kv::Request::set("key", "new")).await.unwrap()
+        };
+
+        tracing::info!(
+            "Round 2 reaches leader 1 only over the connection of round 1, and is authorized at {}",
+            newer.log_id
+        );
+        {
+            let state = follower.ensure_follower_read_ready(TIMEOUT).await.unwrap();
+            assert_eq!(&newer.log_id, state.read_log_id().log_id());
         }
         shutdown(nodes).await;
     });

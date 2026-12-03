@@ -35,13 +35,13 @@ pub type Raft = openraft::Raft<TypeConfig, StateMachineStore>;
 pub async fn start_example_raft_node(node_id: NodeId, api_addr: String, raft_addr: String) -> std::io::Result<()> {
     let (raft, state_machine_store) = new_raft_node(node_id, example_config()).await;
 
-    let app = Arc::new(App {
-        id: node_id,
-        api_addr: api_addr.clone(),
-        raft_addr: raft_addr.clone(),
+    let app = Arc::new(App::new(
+        node_id,
+        api_addr.clone(),
+        raft_addr.clone(),
         raft,
-        data: state_machine_store,
-    });
+        state_machine_store,
+    ));
 
     let raft_server = network_v2_http::Server::new(app.raft.clone()).run(raft_addr);
     let app_server = new_http_server(app).run(api_addr);
