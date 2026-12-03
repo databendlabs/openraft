@@ -296,42 +296,173 @@ impl MetricsRecorder for Instruments {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use opentelemetry::metrics::MeterProvider;
+    use opentelemetry_sdk::error::OTelSdkResult;
+    use opentelemetry_sdk::metrics::PeriodicReader;
+    use opentelemetry_sdk::metrics::SdkMeterProvider;
+    use opentelemetry_sdk::metrics::Temporality;
+    use opentelemetry_sdk::metrics::data::AggregatedMetrics;
+    use opentelemetry_sdk::metrics::data::MetricData;
+    use opentelemetry_sdk::metrics::data::ResourceMetrics;
+    use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
+
     use super::*;
 
-    #[test]
-    fn test_instruments_all_methods() {
-        let instruments = Instruments::new();
+    /// One data point of a collected metric, by the kind of instrument that produced it.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Point {
+        /// The sample count and the sum of a histogram.
+        Histogram { count: u64, sum: u64 },
+        /// The last value of a gauge.
+        Gauge(u64),
+        /// The value of a monotonic sum, which a counter produces.
+        Counter(u64),
+        /// Data of any other kind or value type, in `Debug` form.
+        Other(String),
+    }
 
-        // Histograms
+    /// An exporter that keeps the data points of its latest export, by metric name.
+    #[derive(Debug, Clone, Default)]
+    struct Collector {
+        points: Arc<Mutex<BTreeMap<String, Vec<Point>>>>,
+    }
+
+    impl Collector {
+        /// Exports the measurements of `provider` and returns their data points.
+        fn collect(&self, provider: &SdkMeterProvider) -> BTreeMap<String, Vec<Point>> {
+            provider.force_flush().unwrap();
+            std::mem::take(&mut *self.points.lock().unwrap())
+        }
+    }
+
+    impl PushMetricExporter for Collector {
+        fn export(&self, metrics: &ResourceMetrics) -> impl Future<Output = OTelSdkResult> + Send {
+            let mut points = BTreeMap::new();
+            for metric in metrics.scope_metrics().flat_map(|scope| scope.metrics()) {
+                let collected = match metric.data() {
+                    AggregatedMetrics::U64(MetricData::Histogram(h)) => h
+                        .data_points()
+                        .map(|p| Point::Histogram {
+                            count: p.count(),
+                            sum: p.sum(),
+                        })
+                        .collect(),
+                    AggregatedMetrics::U64(MetricData::Gauge(g)) => {
+                        g.data_points().map(|p| Point::Gauge(p.value())).collect()
+                    }
+                    AggregatedMetrics::U64(MetricData::Sum(s)) if s.is_monotonic() => {
+                        s.data_points().map(|p| Point::Counter(p.value())).collect()
+                    }
+                    other => vec![Point::Other(format!("{other:?}"))],
+                };
+                points.insert(metric.name().to_string(), collected);
+            }
+            *self.points.lock().unwrap() = points;
+            std::future::ready(Ok(()))
+        }
+
+        fn force_flush(&self) -> OTelSdkResult {
+            Ok(())
+        }
+
+        fn shutdown_with_timeout(&self, _timeout: Duration) -> OTelSdkResult {
+            Ok(())
+        }
+
+        fn temporality(&self) -> Temporality {
+            Temporality::Cumulative
+        }
+    }
+
+    /// Each callback records to its own instrument. Every instrument gets a value that no other one
+    /// gets, so a crossed or missing update changes the collected points.
+    #[test]
+    fn test_callbacks_record_to_their_instruments() {
+        let collector = Collector::default();
+        let reader = PeriodicReader::builder(collector.clone()).build();
+        let provider = SdkMeterProvider::builder().with_reader(reader).build();
+        let instruments = Instruments::with_meter(provider.meter(METER_NAME));
+
         instruments.record_apply_batch(10);
+        instruments.record_apply_batch(6);
         instruments.record_append_batch(5);
         instruments.record_write_batch(3);
 
-        // Gauges
         instruments.set_current_term(42);
         instruments.set_last_log_index(100);
         instruments.set_committed_index(99);
-        instruments.set_applied_index(99);
+        instruments.set_applied_index(98);
         instruments.set_snapshot_index(50);
         instruments.set_purged_index(25);
-        instruments.set_server_state(3); // Leader
+        instruments.set_server_state(3);
 
-        // Counters
         instruments.increment_vote();
-        instruments.increment_heartbeat();
-        instruments.increment_append();
+        for _ in 0..2 {
+            instruments.increment_heartbeat();
+        }
+        for _ in 0..3 {
+            instruments.increment_append();
+        }
+
+        let want: BTreeMap<String, Vec<Point>> = [
+            ("openraft.log.apply.batch_size", Point::Histogram { count: 2, sum: 16 }),
+            ("openraft.storage.append.batch_size", Point::Histogram {
+                count: 1,
+                sum: 5,
+            }),
+            ("openraft.write.batch_size", Point::Histogram { count: 1, sum: 3 }),
+            ("openraft.term.current", Point::Gauge(42)),
+            ("openraft.log.index.last", Point::Gauge(100)),
+            ("openraft.log.index.committed", Point::Gauge(99)),
+            ("openraft.log.index.applied", Point::Gauge(98)),
+            ("openraft.snapshot.index", Point::Gauge(50)),
+            ("openraft.log.index.purged", Point::Gauge(25)),
+            ("openraft.server.state", Point::Gauge(3)),
+            ("openraft.operation.vote.total", Point::Counter(1)),
+            ("openraft.operation.heartbeat.total", Point::Counter(2)),
+            ("openraft.operation.append.total", Point::Counter(3)),
+        ]
+        .into_iter()
+        .map(|(name, point)| (name.to_string(), vec![point]))
+        .collect();
+        assert_eq!(want, collector.collect(&provider));
+    }
+
+    /// A clone records to the same instruments as the original.
+    #[test]
+    fn test_clone_records_to_the_same_instruments() {
+        let collector = Collector::default();
+        let reader = PeriodicReader::builder(collector.clone()).build();
+        let provider = SdkMeterProvider::builder().with_reader(reader).build();
+        let instruments = Instruments::with_meter(provider.meter(METER_NAME));
+        let cloned = instruments.clone();
+
+        instruments.record_apply_batch(10);
+        cloned.record_apply_batch(4);
+        instruments.set_current_term(5);
+        cloned.set_current_term(7);
+        instruments.increment_vote();
+        cloned.increment_vote();
+
+        let want: BTreeMap<String, Vec<Point>> = [
+            ("openraft.log.apply.batch_size", Point::Histogram { count: 2, sum: 14 }),
+            ("openraft.term.current", Point::Gauge(7)),
+            ("openraft.operation.vote.total", Point::Counter(2)),
+        ]
+        .into_iter()
+        .map(|(name, point)| (name.to_string(), vec![point]))
+        .collect();
+        assert_eq!(want, collector.collect(&provider));
     }
 
     #[test]
     fn test_instruments_default() {
         let instruments = Instruments::default();
         instruments.record_apply_batch(1);
-    }
-
-    #[test]
-    fn test_instruments_clone() {
-        let instruments = Instruments::new();
-        let cloned = instruments.clone();
-        cloned.record_apply_batch(1);
     }
 }
