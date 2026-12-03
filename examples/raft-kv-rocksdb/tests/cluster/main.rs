@@ -3,6 +3,7 @@
 mod node;
 mod snapshot_transfer;
 mod test_cluster;
+mod test_read_errors;
 mod test_snapshot;
 mod test_snapshot_recovery;
 mod test_snapshot_sender;

@@ -1,10 +1,14 @@
 use std::cmp::Ordering;
 use std::fmt;
+use std::io;
 
 use openraft::impls::leader_id_std::LeaderId;
 use openraft::vote::RaftLeaderId;
 use openraft::vote::RaftVote;
+use raft_log::codeq::Decode;
+use raft_log::codeq::Encode;
 
+use super::MsgPack;
 use super::MsgPackVote;
 
 openraft::declare_raft_types!(
@@ -103,5 +107,96 @@ fn test_vote_eq_agrees_with_partial_cmp() {
         assert_eq!(other.partial_cmp(&base), ordering.map(Ordering::reverse), "{change}");
         assert_eq!(base == other, want_eq, "{change}");
         assert_eq!(other == base, want_eq, "{change}");
+    }
+}
+
+/// A record with a known MessagePack encoding.
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Record {
+    id: u64,
+    name: String,
+}
+
+/// A value whose `Serialize` impl always fails.
+struct Unserializable;
+
+impl serde::Serialize for Unserializable {
+    fn serialize<S>(&self, _serializer: S) -> Result<S::Ok, S::Error>
+    where S: serde::Serializer {
+        Err(serde::ser::Error::custom("no serialized form"))
+    }
+}
+
+/// A writer that accepts `capacity` bytes, then fails every write with `kind`.
+struct FailingWriter {
+    capacity: usize,
+    kind: io::ErrorKind,
+}
+
+impl io::Write for FailingWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.capacity == 0 {
+            return Err(io::Error::new(self.kind, "injected write failure"));
+        }
+        let n = buf.len().min(self.capacity);
+        self.capacity -= n;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A value encodes as a MessagePack map keyed by field name, and both
+/// `encode` and `encoded_len` report its byte length.
+#[test]
+fn test_encode_bytes_and_len() -> Result<(), io::Error> {
+    let value = MsgPack(Record {
+        id: 300,
+        name: "ab".to_string(),
+    });
+
+    let mut buf = Vec::new();
+    let n = value.encode(&mut buf)?;
+
+    // fixmap of 2 entries; "id": u16 300; "name": "ab".
+    let want = b"\x82\xa2id\xcd\x01\x2c\xa4name\xa2ab";
+    assert_eq!(buf, want);
+    assert_eq!(n, want.len());
+    assert_eq!(value.encoded_len(), want.len() as u64);
+    assert_eq!(MsgPack::<Record>::decode(&buf[..])?, value);
+    Ok(())
+}
+
+/// A value that cannot be serialized is reported as invalid data.
+#[test]
+fn test_encode_unserializable_value_is_invalid_data() {
+    let err = MsgPack(Unserializable).encode(Vec::new()).unwrap_err();
+
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    let msg = err.to_string();
+    assert!(msg.contains("no serialized form"), "{msg}");
+    assert!(msg.contains("when:(encode "), "{msg}");
+    assert!(msg.ends_with("::Unserializable)"), "{msg}");
+}
+
+/// A failed write keeps the writer's error kind and message, whether the
+/// marker or the data after it fails.
+#[test]
+fn test_encode_keeps_writer_error_kind() {
+    // 300 encodes as the marker 0xcd followed by two data bytes.
+    let cases = [
+        ("marker", 0, io::ErrorKind::PermissionDenied),
+        ("data", 1, io::ErrorKind::BrokenPipe),
+    ];
+
+    for (failed_part, capacity, kind) in cases {
+        let err = MsgPack(300u64).encode(FailingWriter { capacity, kind }).unwrap_err();
+
+        assert_eq!(err.kind(), kind, "{failed_part}");
+        let msg = err.to_string();
+        assert!(msg.contains("injected write failure"), "{failed_part}: {msg}");
+        assert!(msg.contains("when:(encode u64)"), "{failed_part}: {msg}");
     }
 }

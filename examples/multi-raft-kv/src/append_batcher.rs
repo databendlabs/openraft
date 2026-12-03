@@ -187,12 +187,12 @@ mod tests {
         let recorded = received.clone();
         TypeConfig::spawn(async move {
             while let Some(msg) = rx.next().await {
-                let requests: Vec<(GroupId, AppendEntriesRequest)> = decode(&msg.payload);
+                let requests: Vec<(GroupId, AppendEntriesRequest)> = decode(&msg.payload).unwrap();
                 let groups: Vec<GroupId> = requests.into_iter().map(|(group_id, _)| group_id).collect();
                 let results: Vec<Result<_, RaftError>> = groups.iter().map(|g| Ok(answer(g))).collect();
 
                 recorded.lock().unwrap().push(groups);
-                let _ = msg.response_tx.send(encode(Ok::<_, RaftError>(results)));
+                let _ = msg.response_tx.send(Ok(encode(Ok::<_, RaftError>(results))));
             }
         });
         received

@@ -2,6 +2,7 @@ use std::io;
 use std::time::Duration;
 
 use maplit::btreemap;
+use openraft::Config;
 use openraft::NodeInfo;
 use openraft::ServerState;
 use openraft::type_config::TypeConfigExt;
@@ -83,4 +84,38 @@ async fn reopen(data_dir: &str) -> Result<(Raft, StateMachineStore), Box<dyn std
     }
 
     Err(format!("{data_dir} is still locked after {deadline} attempts").into())
+}
+
+/// `new_raft_node` refuses a retention limit that lets a snapshot purge the WAL.
+///
+/// `sm-mem` loses its snapshots on restart, so a purged WAL could no longer
+/// rebuild the state machine. Openraft's default config keeps a finite number
+/// of entries behind each snapshot. The check runs before the WAL opens, so
+/// the rejected call creates no WAL directory.
+#[test]
+fn rejects_finite_log_retention_before_opening_wal() {
+    TypeConfig::run(rejects_finite_log_retention_inner()).unwrap();
+}
+
+async fn rejects_finite_log_retention_inner() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let root = TempDir::new()?;
+    let data_dir = root.path().join("n1.wal");
+
+    let config = Config::default();
+    let keep = config.max_in_snapshot_log_to_keep;
+
+    tracing::info!("start node 1 with max_in_snapshot_log_to_keep={keep} and expect a rejection");
+    {
+        let res = new_raft_node(1, data_dir.display().to_string(), config).await;
+
+        let Err(err) = res else {
+            return Err("a finite max_in_snapshot_log_to_keep must be rejected".into());
+        };
+        assert_eq!(io::ErrorKind::InvalidInput, err.kind());
+        let want = format!("max_in_snapshot_log_to_keep is {keep}");
+        assert!(err.to_string().contains(&want), "{err}");
+        assert!(!data_dir.exists(), "the WAL directory must not be created");
+    }
+
+    Ok(())
 }

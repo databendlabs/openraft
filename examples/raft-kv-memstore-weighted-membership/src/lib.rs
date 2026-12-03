@@ -91,13 +91,13 @@ async fn new_raft_node(node_id: NodeId, config: Config) -> (Raft, StateMachineSt
 /// routes that `add_openraft_routes()` would add.
 fn new_http_server(app: Arc<App>) -> app_http::Server<App> {
     app_http::Server::new(app)
-        .post("/init", membership_api::init)
-        .post("/change-membership", membership_api::change_membership)
-        .post("/add-learner", App::add_learner)
+        .post_raft("/init", membership_api::init)
+        .post_raft("/change-membership", membership_api::change_membership)
+        .post_raft("/add-learner", App::add_learner)
         .get("/metrics", App::metrics)
-        .get("/get_linearizer", App::get_linearizer)
-        .post("/write", App::write)
+        .get_raft("/get_linearizer", App::get_linearizer)
+        .post_raft("/write", App::write)
         .post("/read", http_api::read)
-        .post("/linearizable_read", http_api::linearizable_read)
+        .post_raft("/linearizable_read", http_api::linearizable_read)
         .post("/follower_read", http_api::follower_read)
 }

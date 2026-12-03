@@ -7,6 +7,7 @@ use futures::stream;
 use openraft::async_runtime::WatchReceiver;
 use openraft::type_config::TypeConfigExt;
 use raft_kv_rocksdb::TypeConfig;
+use raft_kv_rocksdb::network::Server;
 use raft_kv_rocksdb::typ::AppendEntriesRequest;
 use raft_kv_rocksdb::typ::RaftError;
 use raft_kv_rocksdb::typ::SnapshotResponse;
@@ -18,6 +19,7 @@ use crate::node::Node;
 use crate::node::POLL_INTERVAL;
 use crate::node::TIMEOUT;
 use crate::snapshot_transfer::SnapshotTransfer;
+use crate::util;
 
 const CHUNK_SIZE: usize = 4096;
 const VALUE_SIZE: usize = 128 * 1024;
@@ -277,6 +279,65 @@ fn test_invalid_snapshot_payloads_preserve_state() -> anyhow::Result<()> {
 
         leader.cleanup().await?;
         learner.cleanup().await?;
+        Ok(())
+    })
+}
+
+/// A receiver that fails to store a checkpoint answers with a server error, and still answers a
+/// malformed request with a client error.
+#[test]
+fn test_receiver_storage_failure_is_a_server_error() -> anyhow::Result<()> {
+    const PORT_BASE: u16 = 21000;
+    TypeConfig::run(async {
+        let node = Node::new(1, PORT_BASE).await?;
+        node.initialize().await?;
+
+        tracing::info!("Capture the vote and meta of a real checkpoint");
+        let start = {
+            let snapshot = node.build_snapshot().await?;
+            let transfer = SnapshotTransfer::new(&node, &snapshot, CHUNK_SIZE).await?;
+            let messages = transfer.messages()?;
+            messages[0].clone()
+        };
+
+        let addr = util::raft_addr(PORT_BASE, 2);
+        let state_machine_dir = node.dir().join("regular-file");
+        tracing::info!(
+            addr,
+            dir = %state_machine_dir.display(),
+            "Serve snapshots into a state machine directory that is a regular file"
+        );
+        let server = {
+            fs::write(&state_machine_dir, b"")?;
+            let server = Server::new(node.raft().clone(), state_machine_dir);
+            let server = tokio::spawn(server.run(addr.clone()));
+            util::wait_listening(&addr).await?;
+            server
+        };
+
+        let client = reqwest::Client::builder().no_proxy().build()?;
+        let url = format!("http://{addr}/snapshot");
+
+        tracing::info!("Send only the vote and meta: creating the generation directory, before any frame, fails");
+        {
+            // A complete transfer is not sent: the server would answer without reading the rest of
+            // it, and a connection closed with unread data can be reset before the client reads
+            // the answer.
+            let response = client.post(&url).body(start).timeout(TIMEOUT).send().await?;
+            let status = response.status();
+            assert_eq!(reqwest::StatusCode::INTERNAL_SERVER_ERROR, status);
+        }
+
+        tracing::info!("Reject a malformed vote and meta: still a client error");
+        {
+            let body = vec![0, 0, 0, 1, 0xc1];
+            let response = client.post(&url).body(body).timeout(TIMEOUT).send().await?;
+            let status = response.status();
+            assert_eq!(reqwest::StatusCode::BAD_REQUEST, status);
+        }
+
+        server.abort();
+        node.cleanup().await?;
         Ok(())
     })
 }

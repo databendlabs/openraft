@@ -13,6 +13,9 @@ use crate::app::App;
 pub mod app;
 pub mod http_api;
 pub mod network;
+mod read_error;
+
+pub use read_error::ReadError;
 
 pub type NodeId = u64;
 pub type SnapshotData = sm_rocks::RocksSnapshotData;
@@ -121,8 +124,8 @@ impl RaftNode {
         let raft_server = network::Server::new(self.app.raft.clone(), self.state_machine_dir).run(raft_addr);
         let app_server = app_http::Server::new(self.app)
             .add_openraft_routes()
-            .post("/read", http_api::read)
-            .post("/linearizable_read", http_api::linearizable_read)
+            .post_fallible("/read", http_api::read)
+            .post_fallible("/linearizable_read", http_api::linearizable_read)
             .run(api_addr);
 
         tokio::try_join!(raft_server, app_server)?;

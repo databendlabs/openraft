@@ -1,7 +1,9 @@
+use std::future::ready;
 use std::pin::Pin;
 
 use futures::Stream;
 use futures::StreamExt;
+use futures::channel::oneshot;
 use tonic::Request;
 use tonic::Response;
 use tonic::Status;
@@ -100,6 +102,9 @@ impl RaftService for RaftServiceImpl {
     /// * `Ok(Response)` - Response indicating success/failure of the append operation
     /// * `Err(Status)` - Error status if the append operation fails
     ///
+    /// A request that lacks `vote` or `vote.leader_id`, or holds an entry with both `app_data` and
+    /// `membership`, fails with `InvalidArgument` before it reaches Raft.
+    ///
     /// # Protocol Details
     /// This implements the AppendEntries RPC from the Raft protocol.
     /// Used for both log replication and as heartbeat mechanism.
@@ -109,9 +114,12 @@ impl RaftService for RaftServiceImpl {
     ) -> Result<Response<pb::AppendEntriesResponse>, Status> {
         debug!("Processing append entries request");
 
+        let req = AppendEntriesRequest::try_from(request.into_inner())
+            .map_err(|e| Status::invalid_argument(e.to_string()))?;
+
         let result = self
             .raft_node
-            .append_entries(request.into_inner().into())
+            .append_entries(req)
             .await
             .map_err(|e| Status::internal(format!("Append entries operation failed: {}", e)))?;
 
@@ -128,6 +136,9 @@ impl RaftService for RaftServiceImpl {
     /// # Returns
     /// * `Ok(Response)` - Response indicating success/failure of snapshot installation
     /// * `Err(Status)` - Error status if the snapshot operation fails
+    ///
+    /// A stream whose first message is not a meta, or whose meta lacks the vote, the vote's leader
+    /// ID, or the membership, fails with `InvalidArgument` before the service reads the data.
     async fn snapshot(
         &self,
         request: Request<Streaming<pb::SnapshotRequest>>,
@@ -147,13 +158,20 @@ impl RaftService for RaftServiceImpl {
 
             debug!("Received snapshot metadata chunk: {:?}", meta);
 
-            vote = meta.vote.unwrap();
+            // Protobuf lets a message omit any field, but Raft needs these.
+            vote = meta.vote.ok_or_else(|| Status::invalid_argument("Missing `vote` in snapshot meta"))?;
+            if vote.leader_id.is_none() {
+                return Err(Status::invalid_argument("Missing `vote.leader_id` in snapshot meta"));
+            }
+            let last_membership = meta
+                .last_membership
+                .ok_or_else(|| Status::invalid_argument("Missing `last_membership` in snapshot meta"))?;
 
             snapshot_meta = SnapshotMeta {
                 last_log_id: meta.last_log_id.map(|log_id| log_id.into()),
                 last_membership: StoredMembership::new(
                     meta.last_membership_log_id.map(|x| x.into()),
-                    meta.last_membership.unwrap().into(),
+                    last_membership.into(),
                 ),
             };
         }
@@ -191,6 +209,12 @@ impl RaftService for RaftServiceImpl {
     ///
     /// This enables efficient pipelining of log replication where multiple
     /// AppendEntries requests can be in-flight simultaneously.
+    ///
+    /// The input ends at the first request that the service fails to receive, such as one larger
+    /// than [`MAX_MESSAGE_SIZE`], or that lacks `vote` or `vote.leader_id` or holds an entry with
+    /// both `app_data` and `membership`, which fails with `InvalidArgument` and never reaches Raft.
+    /// The response stream then ends with that error, after the responses to the requests before
+    /// it.
     async fn stream_append(
         &self,
         request: Request<Streaming<pb::AppendEntriesRequest>>,
@@ -199,8 +223,23 @@ impl RaftService for RaftServiceImpl {
 
         let input = request.into_inner();
 
-        // Convert pb stream to openraft AppendEntriesRequest stream
-        let input_stream = input.filter_map(|r| async move { r.ok().map(Into::into) });
+        // Convert pb stream to openraft AppendEntriesRequest stream, ending it at the first failed
+        // receive or invalid request, whose error goes to `input_error_rx`. `Streaming` is not
+        // safe to poll past an error: after a message over the size limit, it reads the rest of
+        // that message as new messages, then returns an EOF error on every poll.
+        let (input_error_tx, input_error_rx) = oneshot::channel::<Status>();
+        let input_stream = futures::stream::unfold((input, input_error_tx), |(mut input, input_error_tx)| async move {
+            let received = input.next().await?.and_then(|req| {
+                AppendEntriesRequest::try_from(req).map_err(|e| Status::invalid_argument(e.to_string()))
+            });
+            match received {
+                Ok(req) => Some((req, (input, input_error_tx))),
+                Err(status) => {
+                    input_error_tx.send(status).ok();
+                    None
+                }
+            }
+        });
 
         // Call Raft::stream_append
         let output = self.raft_node.stream_append(input_stream);
@@ -212,7 +251,10 @@ impl RaftService for RaftServiceImpl {
             Err(fatal) => Err(Status::internal(format!("Fatal Raft error: {}", fatal))),
         });
 
-        Ok(Response::new(Box::pin(output_stream)))
+        // The sender is dropped without sending when the input ends without an error.
+        let input_error = futures::stream::once(input_error_rx).filter_map(|received| ready(received.ok().map(Err)));
+
+        Ok(Response::new(Box::pin(output_stream.chain(input_error))))
     }
 }
 

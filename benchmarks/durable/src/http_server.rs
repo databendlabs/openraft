@@ -24,6 +24,8 @@ use hyper_util::rt::TokioIo;
 use openraft::NodeInfo;
 use openraft::RaftTypeConfig;
 use openraft::alias::MembershipEditOf;
+use openraft::errors::RaftError;
+use openraft::errors::decompose::DecomposeResult;
 use openraft::impls::ChangeMembers;
 use openraft::membership::RaftMembershipEditOps;
 use openraft::storage::RaftStateMachine;
@@ -59,7 +61,7 @@ where D: Send + Sync + 'static
         Fut: Future<Output = Resp> + Send + 'static,
         F: Fn(Arc<D>, Req) -> Fut + Send + Sync + 'static,
     {
-        let route = wrap(self.app.clone(), handler);
+        let route = wrap(self.app.clone(), handler, |resp: Resp| json_response(&resp));
         Arc::make_mut(&mut self.routes).insert((Method::POST, normalize_path(path)), route);
         self
     }
@@ -70,7 +72,41 @@ where D: Send + Sync + 'static
         Fut: Future<Output = Resp> + Send + 'static,
         F: Fn(Arc<D>) -> Fut + Send + Sync + 'static,
     {
-        let route = wrap(self.app.clone(), move |app, ()| handler(app));
+        let route = wrap(
+            self.app.clone(),
+            move |app, ()| handler(app),
+            |resp: Resp| json_response(&resp),
+        );
+        Arc::make_mut(&mut self.routes).insert((Method::GET, normalize_path(path)), route);
+        self
+    }
+
+    /// Add a POST route whose handler calls Raft, as `app_http::Server::post_raft` does: a fatal
+    /// error gets `500 Internal Server Error`, any other result the JSON of `Result<Resp, E>`.
+    pub(crate) fn post_raft<C, Req, Resp, E, Fut, F>(mut self, path: impl Into<String>, handler: F) -> Self
+    where
+        C: RaftTypeConfig,
+        Req: DeserializeOwned + Send + 'static,
+        Resp: Serialize + Send + 'static,
+        E: Serialize + Send + 'static,
+        Fut: Future<Output = Result<Resp, RaftError<C, E>>> + Send + 'static,
+        F: Fn(Arc<D>, Req) -> Fut + Send + Sync + 'static,
+    {
+        let route = wrap(self.app.clone(), handler, raft_response);
+        Arc::make_mut(&mut self.routes).insert((Method::POST, normalize_path(path)), route);
+        self
+    }
+
+    /// Add a GET route whose handler calls Raft; see [`Self::post_raft`].
+    pub(crate) fn get_raft<C, Resp, E, Fut, F>(mut self, path: impl Into<String>, handler: F) -> Self
+    where
+        C: RaftTypeConfig,
+        Resp: Serialize + Send + 'static,
+        E: Serialize + Send + 'static,
+        Fut: Future<Output = Result<Resp, RaftError<C, E>>> + Send + 'static,
+        F: Fn(Arc<D>) -> Fut + Send + Sync + 'static,
+    {
+        let route = wrap(self.app.clone(), move |app, ()| handler(app), raft_response);
         Arc::make_mut(&mut self.routes).insert((Method::GET, normalize_path(path)), route);
         self
     }
@@ -107,12 +143,12 @@ where
     App<C, SM, Data>: Send + Sync + 'static,
 {
     pub(crate) fn add_openraft_routes(self) -> Self {
-        self.post("/init", App::<C, SM, Data>::init)
-            .post("/add-learner", App::<C, SM, Data>::add_learner)
-            .post("/change-membership", App::<C, SM, Data>::change_membership)
+        self.post_raft("/init", App::<C, SM, Data>::init)
+            .post_raft("/add-learner", App::<C, SM, Data>::add_learner)
+            .post_raft("/change-membership", App::<C, SM, Data>::change_membership)
             .get("/metrics", App::<C, SM, Data>::metrics)
-            .get("/get_linearizer", App::<C, SM, Data>::get_linearizer)
-            .post("/write", App::<C, SM, Data>::write)
+            .get_raft("/get_linearizer", App::<C, SM, Data>::get_linearizer)
+            .post_raft("/write", App::<C, SM, Data>::write)
     }
 
     /// Add the benchmark probes; `apply_delay_us` is the state machine's delay per `apply()` call.
@@ -141,12 +177,12 @@ where
     }
 }
 
-fn wrap<D, Req, Resp, Fut, F>(app: Arc<D>, handler: F) -> Handler
+fn wrap<D, Req, Out, Fut, F>(app: Arc<D>, handler: F, reply: fn(Out) -> Response<Full<Bytes>>) -> Handler
 where
     D: Send + Sync + 'static,
     Req: DeserializeOwned + Send + 'static,
-    Resp: Serialize + Send + 'static,
-    Fut: Future<Output = Resp> + Send + 'static,
+    Out: Send + 'static,
+    Fut: Future<Output = Out> + Send + 'static,
     F: Fn(Arc<D>, Req) -> Fut + Send + Sync + 'static,
 {
     let handler = Arc::new(handler);
@@ -160,10 +196,24 @@ where
                 Err(e) => return bad_request(e),
             };
 
-            let resp = handler(app, req).await;
-            json_response(&resp)
+            let out = handler(app, req).await;
+            reply(out)
         })
     })
+}
+
+/// Answer a fatal error with a server error, and any other result with the JSON of
+/// `Result<Resp, E>`.
+fn raft_response<C, Resp, E>(result: Result<Resp, RaftError<C, E>>) -> Response<Full<Bytes>>
+where
+    C: RaftTypeConfig,
+    Resp: Serialize,
+    E: Serialize,
+{
+    match result.decompose() {
+        Ok(reply) => json_response(&reply),
+        Err(fatal) => internal_server_error(format!("Raft stopped: {fatal}")),
+    }
 }
 
 async fn handle(routes: Routes, req: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infallible> {

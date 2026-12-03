@@ -15,7 +15,7 @@ use openraft::errors::ClientWriteError;
 use openraft::errors::Infallible;
 use openraft::errors::InitializeError;
 use openraft::errors::LinearizableReadError;
-use openraft::errors::decompose::DecomposeResult;
+use openraft::errors::RaftError;
 use openraft::impls::ChangeMembers;
 use openraft::macros::since;
 use openraft::membership::RaftMembershipEditOps;
@@ -43,6 +43,17 @@ use crate::Readiness;
 #[since(version = "0.10.2")]
 pub const FOLLOWER_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The application state that the HTTP handlers share.
+///
+/// The handlers that call Raft return a [`RaftError`]. Its `Fatal` variant means that Raft stopped
+/// on this node, so no typed reply exists. Register such a handler with [`Server::post_raft`] or
+/// [`Server::get_raft`]: they answer a fatal error with a server error and send any other result
+/// as JSON. [`Server::post`] would encode the `RaftError` itself, a body the [`Client`] cannot
+/// decode.
+///
+/// [`Server::post_raft`]: crate::Server::post_raft
+/// [`Server::get_raft`]: crate::Server::get_raft
+/// [`Server::post`]: crate::Server::post
 pub struct App<C, SM, D>
 where
     C: RaftTypeConfig<Node = NodeInfo>,
@@ -79,34 +90,46 @@ where
     C: RaftTypeConfig<Node = NodeInfo>,
     SM: RaftStateMachine<C>,
 {
-    pub async fn write(self: Arc<Self>, req: C::D) -> Result<ClientWriteResponse<C>, ClientWriteError<C>> {
-        self.raft.client_write(req).await.decompose().unwrap()
+    #[since(version = "0.10.3", change = "return a fatal error instead of panicking")]
+    pub async fn write(
+        self: Arc<Self>,
+        req: C::D,
+    ) -> Result<ClientWriteResponse<C>, RaftError<C, ClientWriteError<C>>> {
+        self.raft.client_write(req).await
     }
 
+    #[since(version = "0.10.3", change = "return a fatal error instead of panicking")]
     pub async fn add_learner(
         self: Arc<Self>,
         req: AddLearnerRequest<C::NodeId>,
-    ) -> Result<ClientWriteResponse<C>, ClientWriteError<C>>
+    ) -> Result<ClientWriteResponse<C>, RaftError<C, ClientWriteError<C>>>
     where
         MembershipEditOf<C>: RaftMembershipEditOps<C::Membership>,
     {
         let node = NodeInfo::new(req.raft_addr, req.api_addr);
-        self.raft.add_learner(req.node_id, node, true).await.decompose().unwrap()
+        self.raft.add_learner(req.node_id, node, true).await
     }
 
+    #[since(version = "0.10.3", change = "return a fatal error instead of panicking")]
     pub async fn change_membership(
         self: Arc<Self>,
         node_ids: BTreeSet<C::NodeId>,
-    ) -> Result<ClientWriteResponse<C>, ClientWriteError<C>>
+    ) -> Result<ClientWriteResponse<C>, RaftError<C, ClientWriteError<C>>>
     where
         MembershipEditOf<C>: From<ChangeMembers<C::NodeId, C::Node>>,
     {
         let edit = ChangeMembers::<C::NodeId, C::Node>::ReplaceAllVoters(node_ids);
-        self.raft.change_membership(edit, false).await.decompose().unwrap()
+        self.raft.change_membership(edit, false).await
     }
 
-    pub async fn init(self: Arc<Self>, req: Vec<(C::NodeId, NodeInfo)>) -> Result<(), InitializeError<C>>
-    where C::Membership: From<BTreeMap<C::NodeId, NodeInfo>> {
+    #[since(version = "0.10.3", change = "return a fatal error instead of panicking")]
+    pub async fn init(
+        self: Arc<Self>,
+        req: Vec<(C::NodeId, NodeInfo)>,
+    ) -> Result<(), RaftError<C, InitializeError<C>>>
+    where
+        C::Membership: From<BTreeMap<C::NodeId, NodeInfo>>,
+    {
         let mut nodes = BTreeMap::new();
         if req.is_empty() {
             nodes.insert(
@@ -119,7 +142,7 @@ where
             }
         }
 
-        self.raft.initialize(nodes).await.decompose().unwrap()
+        self.raft.initialize(nodes).await
     }
 
     pub async fn metrics(self: Arc<Self>) -> Result<RaftMetrics<C>, Infallible> {
@@ -147,8 +170,9 @@ where
         })
     }
 
-    pub async fn get_linearizer(self: Arc<Self>) -> Result<LinearizerData<C>, LinearizableReadError<C>> {
-        let linearizer = self.raft.get_read_linearizer(ReadPolicy::ReadIndex).await.decompose().unwrap()?;
+    #[since(version = "0.10.3", change = "return a fatal error instead of panicking")]
+    pub async fn get_linearizer(self: Arc<Self>) -> Result<LinearizerData<C>, RaftError<C, LinearizableReadError<C>>> {
+        let linearizer = self.raft.get_read_linearizer(ReadPolicy::ReadIndex).await?;
 
         Ok(LinearizerData {
             node_id: linearizer.node_id().clone(),
@@ -158,8 +182,14 @@ where
         })
     }
 
-    pub async fn ensure_linearizable(&self) -> Result<(), LinearizableReadError<C>> {
-        self.raft.ensure_linearizable(ReadPolicy::ReadIndex).await.decompose().unwrap()?;
+    /// Confirm with a quorum that this node leads, then wait until its state machine applies every
+    /// entry committed before this call; see [`Raft::ensure_linearizable`].
+    ///
+    /// A node that does not lead returns [`LinearizableReadError::ForwardToLeader`]. A
+    /// [`RaftError::Fatal`] means that Raft stopped on this node.
+    #[since(version = "0.10.3", change = "return a fatal error instead of panicking")]
+    pub async fn ensure_linearizable(&self) -> Result<(), RaftError<C, LinearizableReadError<C>>> {
+        self.raft.ensure_linearizable(ReadPolicy::ReadIndex).await?;
         Ok(())
     }
 

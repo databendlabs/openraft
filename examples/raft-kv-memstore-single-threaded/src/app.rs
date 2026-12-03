@@ -46,10 +46,12 @@ impl App {
         }
     }
 
-    pub async fn run(mut self) -> Option<()> {
-        loop {
-            let (path, payload, response_tx) = self.rx.next().await?;
-
+    /// Serve the inbox until it closes.
+    ///
+    /// The inbox closes when every [`RequestTx`] is dropped, such as when the node's entry is
+    /// removed from the [`Router`]. That is the node's normal shutdown, so `run` then returns.
+    pub async fn run(mut self) {
+        while let Some((path, payload, response_tx)) = self.rx.next().await {
             let res = match path.as_str() {
                 // Application API
                 "/app/write" => api::write(&mut self, payload).await,
@@ -70,7 +72,11 @@ impl App {
                 _ => panic!("unknown path: {}", path),
             };
 
-            response_tx.send(res).unwrap();
+            // A caller that stopped waiting has dropped its receiver. That ends only its own
+            // request, so discard the response and keep serving the inbox.
+            if response_tx.send(res).is_err() {
+                tracing::debug!("node {}: discard the {} response: its caller is gone", self.id, path);
+            }
         }
     }
 }

@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use dir_transfer::DirFrame;
 use dir_transfer::DirWriter;
-use dir_transfer::recv_dir;
 use http_body_util::BodyExt;
 use http_body_util::Full;
 use hyper::Method;
@@ -66,22 +66,38 @@ impl Server {
 
     /// Receive a checkpoint into a new generation directory and install it.
     ///
-    /// A transport or protocol failure is an `io::Error`; a failure inside Raft is the
-    /// `RaftError` the sender expects in the response body.
-    async fn install_snapshot(&self, body: Incoming) -> io::Result<Result<SnapshotResponse, RaftError>> {
+    /// The status of a failed transfer names the side that failed: a body that is not a valid
+    /// transfer, or that ends early, is a bad request; a failure to store the checkpoint on this
+    /// node is a server error. A failure inside Raft is the `RaftError` the sender expects in the
+    /// body of an OK response.
+    // Either branch is returned directly as a response; boxing only the error adds an allocation.
+    #[allow(clippy::result_large_err)]
+    async fn install_snapshot(&self, body: Incoming) -> Result<Response<Full<Bytes>>, Response<Full<Bytes>>> {
         let mut source = BodySource::new(body);
-        let (vote, meta): (Vote, SnapshotMeta) = source.recv().await?;
+        let (vote, meta): (Vote, SnapshotMeta) = source.recv().await.map_err(bad_request)?;
 
-        let received = SnapshotData::new_empty(&self.state_machine_dir)?;
-        let writer = DirWriter::new(received.db_path().to_path_buf());
-        recv_dir(&mut source, writer).await?;
+        let received = SnapshotData::new_empty(&self.state_machine_dir).map_err(server_error)?;
+        let mut writer = DirWriter::new(received.db_path().to_path_buf());
+
+        // The loop of `dir_transfer::recv_dir`, inlined: `recv_dir` returns the errors of the body
+        // and of the writer alike, and the two need different statuses.
+        loop {
+            let frame: DirFrame = source.recv().await.map_err(bad_request)?;
+            let is_end = matches!(frame, DirFrame::End);
+            writer.write_frame(frame).await.map_err(write_error)?;
+            if is_end {
+                break;
+            }
+        }
+        writer.finish().await.map_err(write_error)?;
 
         let snapshot = Snapshot {
             meta,
             snapshot: received,
         };
-        let result = self.raft.install_full_snapshot(vote, snapshot).await.map_err(RaftError::Fatal);
-        Ok(result)
+        let result: Result<SnapshotResponse, RaftError> =
+            self.raft.install_full_snapshot(vote, snapshot).await.map_err(RaftError::Fatal);
+        Ok(json_response(&result))
     }
 }
 
@@ -95,8 +111,7 @@ async fn handle(server: Arc<Server>, req: Request<Incoming>) -> Result<Response<
 
     if path == "/snapshot" {
         let response = match server.install_snapshot(body).await {
-            Ok(result) => json_response(&result),
-            Err(e) => error_response(StatusCode::BAD_REQUEST, e),
+            Ok(resp) | Err(resp) => resp,
         };
         return Ok(response);
     }
@@ -154,6 +169,22 @@ fn json_response<T: Serialize>(value: &T) -> Response<Full<Bytes>> {
 
 fn bad_request(e: impl Display) -> Response<Full<Bytes>> {
     error_response(StatusCode::BAD_REQUEST, e)
+}
+
+fn server_error(e: impl Display) -> Response<Full<Bytes>> {
+    error_response(StatusCode::INTERNAL_SERVER_ERROR, e)
+}
+
+/// Answer an error of `DirWriter`.
+///
+/// `DirWriter` reports a frame that breaks the protocol as `InvalidData`. Any other error comes
+/// from this node's file system, which failed to store the checkpoint.
+fn write_error(e: io::Error) -> Response<Full<Bytes>> {
+    if e.kind() == io::ErrorKind::InvalidData {
+        bad_request(e)
+    } else {
+        server_error(e)
+    }
 }
 
 fn error_response(status: StatusCode, message: impl Display) -> Response<Full<Bytes>> {

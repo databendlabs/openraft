@@ -69,6 +69,10 @@ pub fn decode<T: serde::de::DeserializeOwned>(s: &str) -> T {
     serde_json::from_str(s).unwrap()
 }
 
+/// Start node `node_id`, register its inbox in `router`, and serve the inbox until it closes.
+///
+/// Returns `Ok` once the inbox closes, which is the node's normal shutdown, and an error when the
+/// node fails to start.
 pub async fn start_raft(node_id: NodeId, router: Router) -> std::io::Result<()> {
     // Create a configuration for the raft instance.
     let config = Config {
@@ -78,7 +82,7 @@ pub async fn start_raft(node_id: NodeId, router: Router) -> std::io::Result<()> 
         ..Default::default()
     };
 
-    let config = Arc::new(config.validate().unwrap());
+    let config = Arc::new(config.validate().map_err(std::io::Error::other)?);
 
     // Create a instance of where the Raft logs will be stored.
     let log_store = Rc::new(LogStore::default());
@@ -87,15 +91,17 @@ pub async fn start_raft(node_id: NodeId, router: Router) -> std::io::Result<()> 
     let state_machine_store = Rc::new(StateMachineStore::default());
 
     // Create a local raft instance.
+    // The error holds a `NodeId`, which is not `Send`, so it is converted to its message.
     let raft = openraft::Raft::new(node_id, config, router.clone(), log_store, state_machine_store.clone())
         .await
-        .unwrap();
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
 
     // Create an application that will store all the instances created above, this will
     // later be used on the actix-web services.
     let app = App::new(node_id, raft, router, state_machine_store);
 
-    app.run().await.unwrap();
+    // The application returns once its inbox closes, which is the node's normal shutdown.
+    app.run().await;
 
     tracing::info!("Raft node {} quit", node_id);
     Ok(())

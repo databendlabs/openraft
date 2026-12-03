@@ -70,7 +70,11 @@ impl App {
                 _ => panic!("unknown path: {}", path),
             };
 
-            response_tx.send(res).unwrap();
+            // The caller may have dropped its receiver, such as when it was cancelled while the
+            // handler ran. That ends only this request, so keep serving the inbox.
+            if response_tx.send(res).is_err() {
+                tracing::debug!("reply receiver dropped, discard the response to {}", path);
+            }
         }
     }
 }

@@ -42,7 +42,7 @@ async fn node(
         heartbeat_interval: 50,
         ..example_config()
     };
-    let (raft, data) = new_raft_node(id, config).await;
+    let (raft, data) = new_raft_node(id, config).await.unwrap();
     let api_addr = format!("127.0.0.1:{}", base + id as u16);
     let raft_addr = format!("127.0.0.1:{}", base + 100 + id as u16);
     let app = Arc::new(App {

@@ -62,7 +62,7 @@ impl RaftNetworkFactory<TypeConfig> for NetworkFactory {
 /// JSON RPCs are delegated to the `network-v2-http` client. `full_snapshot` streams the
 /// checkpoint directory of a [`SnapshotData`] as `dir-transfer` frames.
 pub struct Network {
-    inner: network_v2_http::Client,
+    inner: network_v2_http::Client<TypeConfig>,
     snapshot_url: String,
     client: HttpClient,
 }
