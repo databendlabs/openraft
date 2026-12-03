@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -7,14 +8,21 @@ use app_http::Client;
 use openraft::LogIdOptionExt;
 use openraft::LogIndexOptionExt;
 use openraft::NodeInfo;
+use openraft::async_runtime::WatchReceiver;
+use openraft::entry::RaftEntry;
 use openraft::errors::ClientWriteError;
 use openraft::errors::InitializeError;
 use openraft::membership::QuorumSet;
 use openraft::membership::RaftMembership;
 use openraft::raft::ClientWriteResponse;
+use openraft::storage::RaftLogReader;
 use openraft::type_config::TypeConfigExt;
 use openraft_membership::WeightedMembership;
+use raft_kv_memstore_weighted_membership::LogStore;
+use raft_kv_memstore_weighted_membership::Raft;
+use raft_kv_memstore_weighted_membership::StateMachineStore;
 use raft_kv_memstore_weighted_membership::TypeConfig;
+use raft_kv_memstore_weighted_membership::example_config;
 use raft_kv_memstore_weighted_membership::membership_api::ChangeMembershipRequest;
 use raft_kv_memstore_weighted_membership::membership_api::InitRequest;
 use types_kv::Request;
@@ -27,6 +35,9 @@ use crate::nodes::raft_addr;
 
 /// Give 4 voters the weights `{1:2, 2:1, 3:1, 4:1}` with write weight 3, then stop voters 3 and
 /// 4: voters 1 and 2 weigh 3 together, so they keep committing writes.
+///
+/// Node 5 runs in the test process as a learner, so that the test can read from its log the
+/// membership entries that the change appends.
 #[test]
 fn test_weighted_membership() -> anyhow::Result<()> {
     TypeConfig::run(async {
@@ -56,8 +67,25 @@ async fn test_weighted_membership_inner() -> anyhow::Result<()> {
         .await?;
     }
 
-    println!("=== add nodes 2, 3 and 4 as learners");
-    for id in [2, 3, 4] {
+    println!("=== start node 5 in this process, so that the test can read the log it receives as a learner");
+    let (learner, mut learner_log) = {
+        let config = Arc::new(example_config().validate()?);
+        let log_store = LogStore::default();
+        let network = network_v2_http::NetworkFactory::new();
+        let raft = Raft::new(5, config, network, log_store.clone(), StateMachineStore::default()).await?;
+
+        let server = tokio::spawn(network_v2_http::Server::new(raft.clone()).run(raft_addr(5)));
+        nodes::wait("node 5 serves Raft", async || {
+            anyhow::ensure!(!server.is_finished(), "node 5 stopped serving Raft");
+            Ok(tokio::net::TcpStream::connect(raft_addr(5)).await.is_ok())
+        })
+        .await?;
+
+        (raft, log_store)
+    };
+
+    println!("=== add nodes 2, 3, 4 and 5 as learners");
+    for id in [2, 3, 4, 5] {
         let req = AddLearnerRequest {
             node_id: id,
             api_addr: api_addr(id),
@@ -85,12 +113,33 @@ async fn test_weighted_membership_inner() -> anyhow::Result<()> {
         let resp = res?;
 
         let nodes: BTreeMap<u64, NodeInfo> =
-            (1..=4).map(|id| (id, NodeInfo::new(raft_addr(id), api_addr(id)))).collect();
-        let want = WeightedMembership::new(weights, 3, nodes)?;
+            (1..=5).map(|id| (id, NodeInfo::new(raft_addr(id), api_addr(id)))).collect();
+        let want = WeightedMembership::new(weights, 3, nodes.clone())?;
         assert_eq!(Some(&want), resp.membership.as_ref());
 
-        println!("=== the change moved through a joint config: log 5 is the joint config, log 6 the new one");
-        assert_eq!(6, resp.log_id.index());
+        println!("=== node 5 holds the joint of the old and new configs, then the new config alone");
+        {
+            let index = resp.log_id.index();
+            nodes::wait("node 5 receives the new config", async || {
+                Ok(learner.metrics().borrow_watched().last_log_index >= Some(index))
+            })
+            .await?;
+
+            let entries = learner_log.try_get_log_entries(..=index).await?;
+            let mut memberships: Vec<_> = entries
+                .iter()
+                .filter_map(|entry| entry.get_membership().map(|membership| (entry.log_id(), membership)))
+                .collect();
+
+            let (log_id, new) = memberships.pop().context("node 5 holds no membership entry")?;
+            assert_eq!(resp.log_id, log_id);
+            assert_eq!(want, new);
+
+            let (_, joint) = memberships.pop().context("node 5 holds no membership entry before the new config")?;
+            let old = WeightedMembership::new(BTreeMap::from([(1, 1)]), 1, nodes)?;
+            assert_eq!([old.configs(), want.configs()].concat(), joint.configs());
+        }
+
         want
     };
 
@@ -102,7 +151,7 @@ async fn test_weighted_membership_inner() -> anyhow::Result<()> {
         assert!(!read.is_quorum([3, 4].iter()) && !write.is_quorum([3, 4].iter()));
     }
 
-    println!("=== write foo=1, and read it on every node");
+    println!("=== write foo=1, and read it on nodes 1, 2, 3 and 4");
     {
         let resp = leader.write(&Request::set("foo", "1")).await??;
         let want = Response::new("1", resp.log_id.index());

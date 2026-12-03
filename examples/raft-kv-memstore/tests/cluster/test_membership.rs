@@ -6,6 +6,7 @@ use app_http::Client;
 use maplit::btreemap;
 use maplit::btreeset;
 use openraft::NodeInfo as Node;
+use openraft::ServerState;
 use openraft::type_config::TypeConfigExt;
 use raft_kv_memstore::TypeConfig;
 
@@ -21,15 +22,11 @@ fn test_membership() {
 }
 
 async fn test_membership_inner() -> anyhow::Result<()> {
-    util::spawn_nodes(PORT_BASE);
-    TypeConfig::sleep(Duration::from_millis(1_000)).await;
-
-    let leader = Client::<TypeConfig>::new(1, util::api_addr(PORT_BASE, 1));
+    util::spawn_nodes(PORT_BASE).await?;
 
     // --- Initialize node 1 as a single-voter cluster.
     println!("=== init single-node cluster {{1}}");
-    leader.init().await??;
-    TypeConfig::sleep(Duration::from_millis(200)).await;
+    let leader = util::init_leader(PORT_BASE).await?;
 
     let metrics = leader.metrics().await?;
     assert_eq!(
@@ -85,10 +82,30 @@ async fn test_membership_inner() -> anyhow::Result<()> {
 
     // --- Shrink the cluster back to a single voter `{3}`.
     println!("=== shrink membership to {{3}}");
-    leader.change_membership(&btreeset! {3}).await??;
-    TypeConfig::sleep(Duration::from_millis(8_000)).await;
+    let membership_log_id = leader.change_membership(&btreeset! {3}).await??.log_id;
 
-    let metrics = leader.metrics().await?;
+    // Node 1 is no longer a voter and may keep a stale view, so only node 3 shows whether the
+    // remaining voter took over as a single-node cluster.
+    println!("=== wait for node 3 to lead and commit membership {{3}} at {membership_log_id}");
+    let node3 = Client::<TypeConfig>::new(3, util::api_addr(PORT_BASE, 3));
+    let timeout = Duration::from_secs(10);
+    let deadline = TypeConfig::now() + timeout;
+    let metrics = loop {
+        let metrics = node3.metrics().await?;
+        if metrics.state == ServerState::Leader
+            && metrics.membership_config.log_id().as_ref() == Some(&membership_log_id)
+            && metrics.local_committed.as_ref() >= Some(&membership_log_id)
+        {
+            break metrics;
+        }
+        anyhow::ensure!(
+            TypeConfig::now() < deadline,
+            "node 3 did not lead with membership {membership_log_id} committed within {timeout:?}: {metrics}"
+        );
+        TypeConfig::sleep(Duration::from_millis(200)).await;
+    };
+
+    assert_eq!(Some(3), metrics.current_leader);
     assert_eq!(
         &vec![btreeset![3]],
         metrics.membership_config.membership().get_joint_config()

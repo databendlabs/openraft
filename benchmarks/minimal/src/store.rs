@@ -181,6 +181,10 @@ pub struct LogStore {
     apply_read_delay: Duration,
     /// Delay before each log read issued by replication.
     replication_read_delay: Duration,
+    /// The fixed delay that each `try_get_log_entries()` and `limited_get_log_entries()` call
+    /// requested, in call order, so that tests check the delay routing without timing reads.
+    #[cfg(test)]
+    requested_read_delays: std::sync::Mutex<Vec<Duration>>,
     profile: Option<Arc<Profile>>,
     node: u64,
     reads: std::sync::Mutex<store_profile::ReadStats>,
@@ -201,6 +205,8 @@ impl LogStore {
             flush_delay: Duration::ZERO,
             apply_read_delay: Duration::ZERO,
             replication_read_delay: Duration::ZERO,
+            #[cfg(test)]
+            requested_read_delays: std::sync::Mutex::new(Vec::new()),
             profile: None,
             node: 0,
             reads: std::sync::Mutex::new(store_profile::ReadStats::default()),
@@ -413,10 +419,13 @@ impl RaftLogReader<TypeConfig> for Arc<LogStore> {
     ) -> Result<Vec<EntryOf<TypeConfig>>, io::Error> {
         #[cfg(feature = "apply-pipeline")]
         let mut pipeline = crate::apply_pipeline::Span::read(self.pipeline_observer.get(), &range);
+        let delay = self.apply_read_delay;
+        #[cfg(test)]
+        self.requested_read_delays.lock().unwrap().push(delay);
         let result = if cfg!(feature = "realistic-profiles") && self.profile.is_some() {
-            self.profiled_read(range, self.apply_read_delay).await
+            self.profiled_read(range, delay).await
         } else {
-            match blocking_delay(self.apply_read_delay).await {
+            match blocking_delay(delay).await {
                 Ok(()) => Ok(self.read_entries(range).await),
                 Err(error) => Err(error),
             }
@@ -427,10 +436,13 @@ impl RaftLogReader<TypeConfig> for Arc<LogStore> {
     }
 
     async fn limited_get_log_entries(&mut self, start: u64, end: u64) -> Result<Vec<EntryOf<TypeConfig>>, io::Error> {
+        let delay = self.replication_read_delay;
+        #[cfg(test)]
+        self.requested_read_delays.lock().unwrap().push(delay);
         if cfg!(feature = "realistic-profiles") && self.profile.is_some() {
-            return self.profiled_read(start..end, self.replication_read_delay).await;
+            return self.profiled_read(start..end, delay).await;
         }
-        blocking_delay(self.replication_read_delay).await?;
+        blocking_delay(delay).await?;
         Ok(self.read_entries(start..end).await)
     }
 
@@ -821,6 +833,11 @@ mod tests {
         Ok(())
     }
 
+    /// `try_get_log_entries()` requests the apply read delay, and `limited_get_log_entries()`
+    /// requests none.
+    ///
+    /// The requested delays, not an upper bound on the wall time, show the routing, so the OS
+    /// may pause the undelayed read for any duration.
     #[tokio::test]
     async fn apply_read_delay_delays_only_try_get_log_entries() -> anyhow::Result<()> {
         let delay = Duration::from_millis(20);
@@ -835,20 +852,32 @@ mod tests {
         store.append(expected.clone(), callback).await?;
         rx.await??;
 
-        let started = tokio::time::Instant::now();
-        let entries = store.limited_get_log_entries(0, 1).await?;
-        let undelayed = started.elapsed();
-        assert_eq!(expected, entries);
-        assert!(undelayed < delay, "limited_get_log_entries() took {undelayed:?}");
+        tracing::info!("--- a replication read requests no delay");
+        {
+            let entries = store.limited_get_log_entries(0, 1).await?;
+            assert_eq!(expected, entries);
+            let requested = std::mem::take(&mut *store.requested_read_delays.lock().unwrap());
+            assert_eq!(vec![Duration::ZERO], requested);
+        }
 
-        let started = tokio::time::Instant::now();
-        let entries = store.try_get_log_entries(0..1).await?;
-        let delayed = started.elapsed();
-        assert_eq!(expected, entries);
-        assert!(delayed >= delay, "try_get_log_entries() took {delayed:?}");
+        tracing::info!(?delay, "--- an apply read requests and pays the apply read delay");
+        {
+            let started = tokio::time::Instant::now();
+            let entries = store.try_get_log_entries(0..1).await?;
+            let delayed = started.elapsed();
+            assert_eq!(expected, entries);
+            let requested = std::mem::take(&mut *store.requested_read_delays.lock().unwrap());
+            assert_eq!(vec![delay], requested);
+            assert!(delayed >= delay, "try_get_log_entries() took {delayed:?}");
+        }
         Ok(())
     }
 
+    /// `limited_get_log_entries()` requests the replication read delay, and
+    /// `try_get_log_entries()` requests none.
+    ///
+    /// The requested delays, not an upper bound on the wall time, show the routing, so the OS
+    /// may pause the undelayed read for any duration.
     #[tokio::test]
     async fn replication_read_delay_delays_only_limited_get_log_entries() -> anyhow::Result<()> {
         let delay = Duration::from_millis(20);
@@ -863,17 +892,27 @@ mod tests {
         store.append(expected.clone(), callback).await?;
         rx.await??;
 
-        let started = tokio::time::Instant::now();
-        let entries = store.try_get_log_entries(0..1).await?;
-        let undelayed = started.elapsed();
-        assert_eq!(expected, entries);
-        assert!(undelayed < delay, "try_get_log_entries() took {undelayed:?}");
+        tracing::info!("--- an apply read requests no delay");
+        {
+            let entries = store.try_get_log_entries(0..1).await?;
+            assert_eq!(expected, entries);
+            let requested = std::mem::take(&mut *store.requested_read_delays.lock().unwrap());
+            assert_eq!(vec![Duration::ZERO], requested);
+        }
 
-        let started = tokio::time::Instant::now();
-        let entries = store.limited_get_log_entries(0, 1).await?;
-        let delayed = started.elapsed();
-        assert_eq!(expected, entries);
-        assert!(delayed >= delay, "limited_get_log_entries() took {delayed:?}");
+        tracing::info!(
+            ?delay,
+            "--- a replication read requests and pays the replication read delay"
+        );
+        {
+            let started = tokio::time::Instant::now();
+            let entries = store.limited_get_log_entries(0, 1).await?;
+            let delayed = started.elapsed();
+            assert_eq!(expected, entries);
+            let requested = std::mem::take(&mut *store.requested_read_delays.lock().unwrap());
+            assert_eq!(vec![delay], requested);
+            assert!(delayed >= delay, "limited_get_log_entries() took {delayed:?}");
+        }
         Ok(())
     }
 

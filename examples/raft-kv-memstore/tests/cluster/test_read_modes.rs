@@ -26,11 +26,34 @@ async fn test_read_modes_inner() -> anyhow::Result<()> {
             value: "bar".to_string(),
         })
         .await??;
+    let write_log_id = write_response.log_id;
     let expected = write_response.data;
-    TypeConfig::sleep(Duration::from_millis(1_000)).await;
 
     let follower2 = Client::<TypeConfig>::new(2, util::api_addr(PORT_BASE, 2));
     let follower3 = Client::<TypeConfig>::new(3, util::api_addr(PORT_BASE, 3));
+
+    // The leader responds once a quorum commits the write, which need not include node 2, and
+    // a local read may return stale data until node 2 applies it.
+    println!("=== wait for node 2 to apply write {}", write_log_id);
+    {
+        let timeout = Duration::from_secs(10);
+        let deadline = TypeConfig::now() + timeout;
+        loop {
+            let last_applied = follower2.metrics().await?.last_applied;
+            if last_applied.as_ref() >= Some(&write_log_id) {
+                break;
+            }
+            if TypeConfig::now() >= deadline {
+                anyhow::bail!(
+                    "node 2 did not apply write {} within {:?}; last_applied: {:?}",
+                    write_log_id,
+                    timeout,
+                    last_applied
+                );
+            }
+            TypeConfig::sleep(Duration::from_millis(100)).await;
+        }
+    }
 
     // 1. Local read: any node answers from its own state machine (may be stale).
     println!("=== /read on a follower");

@@ -55,11 +55,12 @@ cargo test
 ```
 
 The [integration test](./tests/cluster/test_weighted_membership.rs) shows the
-calls that set up a cluster. [`nodes.rs`](./tests/cluster/nodes.rs) starts each
-of the four nodes as a process of the example's binary,
-`raft-key-value-weighted`. The test initializes node 1 alone with weight 1,
-adds nodes 2, 3 and 4 as learners, and gives the voters the weights
-`{1:2, 2:1, 3:1, 4:1}` with write weight 3. The weights change, so OpenRaft
-first appends a joint config, and then the new config. The test then writes a
-key, stops nodes 3 and 4, and writes again: voters 1 and 2 weigh 3, which
-reaches the write weight, so the second write commits.
+calls that set up a cluster. [`nodes.rs`](./tests/cluster/nodes.rs) starts nodes
+1 to 4 as processes of the example's binary, `raft-key-value-weighted`, and the
+test runs node 5 in its own process, so that it can read the log of node 5. The
+test initializes node 1 alone with weight 1, adds nodes 2, 3, 4 and 5 as
+learners, and gives nodes 1 to 4 the weights `{1:2, 2:1, 3:1, 4:1}` with write
+weight 3. The weights change, so OpenRaft first appends a joint config, and then
+the new config; the test finds both entries in the log of node 5. The test then
+writes a key, stops nodes 3 and 4, and writes again: voters 1 and 2 weigh 3,
+which reaches the write weight, so the second write commits.

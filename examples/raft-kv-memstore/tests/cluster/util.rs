@@ -1,9 +1,12 @@
 use std::backtrace::Backtrace;
+use std::io;
 use std::panic::PanicHookInfo;
 use std::sync::Once;
 use std::thread;
+use std::thread::JoinHandle;
 use std::time::Duration;
 
+use anyhow::Context;
 use app_http::AddLearnerRequest;
 use app_http::Client;
 use maplit::btreeset;
@@ -11,10 +14,19 @@ use openraft::Config;
 use openraft::async_runtime::AsyncRuntime;
 use openraft::type_config::TypeConfigExt;
 use openraft::type_config::alias::AsyncRuntimeOf;
+use openraft::type_config::alias::InstantOf;
 use raft_kv_memstore::TypeConfig;
 use raft_kv_memstore::example_config;
 use raft_kv_memstore::start_example_raft_node_with_config;
+use tokio::net::TcpStream;
 use tracing_subscriber::EnvFilter;
+
+/// How long the spawned nodes have to serve, and, counted separately, how long node 1 has to
+/// lead after `init`.
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How often a fixture checks again while it waits.
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 /// Install a panic hook and tracing subscriber, exactly once per test process.
 ///
@@ -68,21 +80,26 @@ pub fn raft_addr(base: u16, node_id: u64) -> String {
     format!("127.0.0.1:{}", base + 1000 + node_id as u16)
 }
 
-/// Start three example raft nodes, each on its own thread and runtime.
-pub fn spawn_nodes(base: u16) {
-    spawn_nodes_with_config(base, 3, example_config());
+/// Start three example raft nodes, each on its own thread and runtime, and wait until each serves;
+/// see [`spawn_nodes_with_config`].
+pub async fn spawn_nodes(base: u16) -> anyhow::Result<()> {
+    spawn_nodes_with_config(base, 3, example_config()).await
 }
 
-/// Start `count` example raft nodes running `config`, each on its own thread and runtime.
+/// Start `count` example raft nodes running `config`, each on its own thread and runtime, and
+/// wait until each node answers a metrics request on its API address and accepts a connection on
+/// its Raft address.
 ///
-/// A node that fails to start, or whose server stops, panics its thread with the error, which
-/// the panic hook logs.
-pub fn spawn_nodes_with_config(base: u16, count: u64, config: Config) {
+/// The nodes have [`TIMEOUT`] to serve, otherwise this fails with the last probe error of the
+/// first node that did not serve. A node that stops before it serves, such as one that cannot bind
+/// an address, fails this with its error at once. A node that stops later logs its error.
+pub async fn spawn_nodes_with_config(base: u16, count: u64, config: Config) -> anyhow::Result<()> {
     init_observability();
 
+    let mut threads = Vec::new();
     for id in 1..=count {
         let config = config.clone();
-        thread::spawn(move || {
+        let thread = thread::spawn(move || {
             let mut rt = AsyncRuntimeOf::<TypeConfig>::new(1);
             let res = rt.block_on(start_example_raft_node_with_config(
                 id,
@@ -90,27 +107,87 @@ pub fn spawn_nodes_with_config(base: u16, count: u64, config: Config) {
                 raft_addr(base, id),
                 config,
             ));
-            if let Err(e) = res {
-                panic!("node {id} stopped: {e}");
+            if let Err(e) = &res {
+                tracing::error!("node {id} stopped: {e}");
             }
+            res
         });
+        threads.push((id, thread));
+    }
+
+    let deadline = TypeConfig::now() + TIMEOUT;
+    for (id, thread) in threads {
+        wait_serving(base, id, thread, deadline).await?;
+    }
+    Ok(())
+}
+
+/// Wait until node `id`, which `thread` runs, answers a metrics request on its API address and
+/// accepts a connection on its Raft address, and fail at `deadline`.
+async fn wait_serving(
+    base: u16,
+    id: u64,
+    thread: JoinHandle<io::Result<()>>,
+    deadline: InstantOf<TypeConfig>,
+) -> anyhow::Result<()> {
+    let api_addr = api_addr(base, id);
+    let raft_addr = raft_addr(base, id);
+    let client = Client::<TypeConfig>::new(id, api_addr.clone());
+
+    loop {
+        if thread.is_finished() {
+            let reason = match thread.join() {
+                Ok(Ok(())) => "it returned without an error".to_string(),
+                Ok(Err(e)) => e.to_string(),
+                Err(_) => "it panicked; the panic hook logged the message".to_string(),
+            };
+            anyhow::bail!("node {id} stopped before it served: {reason}");
+        }
+
+        let probe = async {
+            client.metrics().await.with_context(|| format!("metrics request to API address {api_addr}"))?;
+            TcpStream::connect(&raft_addr)
+                .await
+                .with_context(|| format!("connect to Raft address {raft_addr}"))?;
+            anyhow::Ok(())
+        };
+        let last_error = match TypeConfig::timeout_at(deadline, probe).await {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(e)) => e,
+            Err(_) => anyhow::anyhow!("the last probe was still running"),
+        };
+
+        anyhow::ensure!(
+            TypeConfig::now() < deadline,
+            "node {id} did not serve within {TIMEOUT:?}: {last_error:#}"
+        );
+        TypeConfig::sleep(POLL_INTERVAL).await;
     }
 }
 
 /// Initialize node 1 as a single-node cluster and return a client once it leads.
+///
+/// Node 1 has [`TIMEOUT`] from the end of `init` to lead, otherwise this fails with the latest
+/// metrics node 1 reported.
 pub async fn init_leader(base: u16) -> anyhow::Result<Client<TypeConfig>> {
     let leader = Client::<TypeConfig>::new(1, api_addr(base, 1));
     leader.init().await??;
 
+    let deadline = TypeConfig::now() + TIMEOUT;
     loop {
-        let metrics = leader.metrics().await?;
+        let Ok(metrics) = TypeConfig::timeout_at(deadline, leader.metrics()).await else {
+            anyhow::bail!("node 1 did not lead within {TIMEOUT:?}: the last metrics request was still running");
+        };
+        let metrics = metrics.context("metrics request to node 1")?;
         if metrics.current_leader == Some(1) {
-            break;
+            return Ok(leader);
         }
-        TypeConfig::sleep(Duration::from_millis(200)).await;
+        anyhow::ensure!(
+            TypeConfig::now() < deadline,
+            "node 1 did not lead within {TIMEOUT:?}; latest metrics: {metrics}"
+        );
+        TypeConfig::sleep(POLL_INTERVAL).await;
     }
-
-    Ok(leader)
 }
 
 /// Start a 3-node cluster and return a client to the leader (node 1).
@@ -119,8 +196,7 @@ pub async fn init_leader(base: u16) -> anyhow::Result<Client<TypeConfig>> {
 /// cluster is `{1, 2, 3}` and fully functional. Use this from tests that need a
 /// running cluster but are not themselves testing how it is formed.
 pub async fn bootstrap(base: u16) -> anyhow::Result<Client<TypeConfig>> {
-    spawn_nodes(base);
-    TypeConfig::sleep(Duration::from_millis(1_000)).await;
+    spawn_nodes(base).await?;
 
     let leader = init_leader(base).await?;
 

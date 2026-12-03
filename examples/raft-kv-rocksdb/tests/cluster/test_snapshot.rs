@@ -8,6 +8,7 @@ use openraft::type_config::TypeConfigExt;
 use raft_kv_rocksdb::TypeConfig;
 use raft_kv_rocksdb::example_config;
 
+use crate::node::TIMEOUT;
 use crate::util;
 
 /// Distinct port range so this test never collides with the others run in parallel.
@@ -47,20 +48,31 @@ async fn test_snapshot_replication_inner() -> anyhow::Result<()> {
 
     println!("=== write 2 logs on the leader");
     leader.write(&types_kv::Request::set("foo1", "bar1")).await??;
-    let expected_foo2 = leader.write(&types_kv::Request::set("foo2", "bar2")).await??.data;
+    let foo2 = leader.write(&types_kv::Request::set("foo2", "bar2")).await??;
+    let foo2_log_id = foo2.log_id;
+    let expected_foo2 = foo2.data;
 
-    println!("=== leader snapshots and purges the logs it covers");
-    // Building the snapshot and purging the logs it covers are two steps, so wait for
-    // `purged` to catch up with `snapshot` instead of asserting they move together.
-    let leader_snapshot = loop {
-        let metrics = leader.metrics().await?;
-        if let Some(snapshot) = metrics.snapshot
-            && metrics.purged.map(|x| x.index()) == Some(snapshot.index())
-        {
-            break snapshot;
+    println!("=== leader snapshots and purges the logs through {foo2_log_id}, the last write");
+    // The leader snapshots after every log, so an earlier snapshot can be built and purged
+    // while foo2 is still a log. Waiting for that one would let node-2 receive foo2 by
+    // replication instead of in the snapshot.
+    {
+        let deadline = TypeConfig::now() + TIMEOUT;
+        loop {
+            let metrics = leader.metrics().await?;
+            if metrics.snapshot >= Some(foo2_log_id) && metrics.purged >= Some(foo2_log_id) {
+                break;
+            }
+            anyhow::ensure!(
+                TypeConfig::now() < deadline,
+                "leader did not snapshot and purge through {foo2_log_id} within {TIMEOUT:?}; \
+                 last observed snapshot: {:?}, purged: {:?}",
+                metrics.snapshot,
+                metrics.purged
+            );
+            TypeConfig::sleep(Duration::from_millis(200)).await;
         }
-        TypeConfig::sleep(Duration::from_millis(200)).await;
-    };
+    }
 
     println!("=== add-learner node-2, which can only catch up from the snapshot");
     leader
@@ -71,17 +83,27 @@ async fn test_snapshot_replication_inner() -> anyhow::Result<()> {
         })
         .await??;
 
-    println!("=== node-2 installs the received snapshot");
+    println!("=== node-2 installs a snapshot that covers {foo2_log_id}");
     // Adding the learner appends a membership log, which the leader immediately snapshots
-    // too, so node-2 may well install that later snapshot rather than the one observed
-    // above. Any snapshot reaching that index proves node-2 caught up without the logs.
+    // too, so node-2 may well install that later snapshot. The leader holds no log through
+    // foo2, so any snapshot covering foo2 proves node-2 received foo2 in a snapshot.
     let learner = Client::<TypeConfig>::new(2, util::api_addr(PORT_BASE, 2));
-    loop {
-        let metrics = learner.metrics().await?;
-        if metrics.snapshot.map(|x| x.index()) >= Some(leader_snapshot.index()) {
-            break;
+    {
+        let deadline = TypeConfig::now() + TIMEOUT;
+        loop {
+            let metrics = learner.metrics().await?;
+            if metrics.snapshot >= Some(foo2_log_id) {
+                break;
+            }
+            anyhow::ensure!(
+                TypeConfig::now() < deadline,
+                "node-2 did not install a snapshot covering {foo2_log_id} within {TIMEOUT:?}; \
+                 last observed snapshot: {:?}, applied: {:?}",
+                metrics.snapshot,
+                metrics.last_applied
+            );
+            TypeConfig::sleep(Duration::from_millis(200)).await;
         }
-        TypeConfig::sleep(Duration::from_millis(200)).await;
     }
 
     println!("=== node-2 serves the state carried by the snapshot");

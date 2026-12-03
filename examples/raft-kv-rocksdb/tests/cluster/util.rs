@@ -2,7 +2,6 @@ use std::backtrace::Backtrace;
 use std::panic::PanicHookInfo;
 use std::sync::Once;
 use std::thread;
-use std::time::Duration;
 
 use app_http::Client;
 use openraft::Config;
@@ -99,19 +98,30 @@ pub async fn spawn_nodes_with_config(base: u16, count: u64, config: Config) -> a
 }
 
 /// Initialize node 1 as a single-node cluster and return a client once it leads.
+///
+/// Node 1 must lead within `TIMEOUT`, otherwise this fails with the leader and term of
+/// the latest metrics node 1 reported. Each metrics request has the client's own
+/// deadline, so a node that stops answering fails too.
 pub async fn init_leader(base: u16) -> anyhow::Result<Client<TypeConfig>> {
     let leader = Client::<TypeConfig>::new(1, api_addr(base, 1));
     leader.init().await??;
 
+    let deadline = TypeConfig::now() + TIMEOUT;
     loop {
         let metrics = leader.metrics().await?;
         if metrics.current_leader == Some(1) {
-            break;
+            return Ok(leader);
         }
-        TypeConfig::sleep(Duration::from_millis(200)).await;
+        if TypeConfig::now() >= deadline {
+            anyhow::bail!(
+                "node 1 did not become leader within {:?}; latest metrics: leader {:?}, term {}",
+                TIMEOUT,
+                metrics.current_leader,
+                metrics.current_term
+            );
+        }
+        TypeConfig::sleep(POLL_INTERVAL).await;
     }
-
-    Ok(leader)
 }
 
 /// Wait for a TCP listener with a finite deadline, retrying only refused connections.

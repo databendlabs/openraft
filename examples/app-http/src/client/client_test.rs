@@ -134,21 +134,30 @@ async fn redirects_share_one_deadline_including_the_response_body() {
     let second = listener().await;
     let first_addr = first.local_addr().unwrap().to_string();
     let second_addr = second.local_addr().unwrap().to_string();
-    let calls = Arc::new(AtomicUsize::new(0));
+    let first_calls = Arc::new(AtomicUsize::new(0));
+    let second_calls = Arc::new(AtomicUsize::new(0));
+    // The redirect arrives 50 ms before the deadline. The second node answers within a fresh
+    // 150 ms budget, but 50 ms after the shared deadline.
     let first_task = serve(
         first,
         redirect(2, &second_addr),
-        Duration::from_millis(40),
-        calls.clone(),
+        Duration::from_millis(100),
+        first_calls.clone(),
     );
     let success: ReadResult = Ok("value".to_string());
     let body = serde_json::to_string(&success).unwrap();
-    let second_task = serve(second, body, Duration::from_millis(40), calls.clone());
+    let second_task = serve(second, body, Duration::from_millis(100), second_calls.clone());
     let client = Client::<C>::new(1, first_addr);
-    let deadline = Instant::now() + Duration::from_millis(60);
+    let deadline = Instant::now() + Duration::from_millis(150);
     let actual: Result<ReadResult, _> = client.send_with_forwarding_until("read", Some(&"key"), 3, deadline).await;
+    let calls = first_calls.load(Ordering::SeqCst);
+    assert_eq!(1, calls);
+    let calls = second_calls.load(Ordering::SeqCst);
+    assert_eq!(1, calls, "the redirected request must reach the second node");
     let error = actual.unwrap_err();
     assert!(matches!(error, RPCError::Network(_)));
+    let message = error.to_string();
+    assert!(message.contains("deadline has elapsed"), "{message}");
     first_task.abort();
     second_task.abort();
 }
@@ -177,18 +186,24 @@ async fn request_encoding_failure_returns_a_transport_error() {
 async fn deadline_covers_a_stalled_response_body() {
     let listener = listener().await;
     let addr = listener.local_addr().unwrap().to_string();
+    let (headers_sent_tx, mut headers_sent) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
         let mut request = [0; 1];
         stream.read_exact(&mut request).await.unwrap();
         stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n").await.unwrap();
+        headers_sent_tx.send(()).unwrap();
         std::future::pending::<()>().await;
     });
     let client = Client::<C>::new(1, addr);
     let deadline = Instant::now() + Duration::from_millis(100);
     let actual: Result<ReadResult, _> = client.send_until("read", None::<&()>, deadline).await;
+    let sent = headers_sent.try_recv();
+    assert!(sent.is_ok(), "the headers must be sent before the client returns");
     let error = actual.unwrap_err();
     assert!(matches!(error, RPCError::Network(_)));
+    let message = error.to_string();
+    assert!(message.contains("deadline has elapsed"), "{message}");
     server.abort();
 }
 
