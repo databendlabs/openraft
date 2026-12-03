@@ -21,12 +21,13 @@ openraft-multi = { path = "../../multiraft" }
 sm-mem         = { path = "../sm-mem" }
 types-kv       = { path = "../types-kv" }
 
-futures            = { version = "0.3" }
-serde              = { version = "1", features = ["derive"] }
-serde_json         = { version = "1" }
-tracing            = { version = "0.1" }
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+futures    = { version = "0.3" }
+serde      = { version = "1", features = ["derive"] }
+serde_json = { version = "1" }
+tracing    = { version = "0.1" }
 
+[dev-dependencies]
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [features]
 

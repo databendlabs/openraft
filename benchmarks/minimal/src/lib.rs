@@ -1,10 +1,16 @@
 #![deny(unused_crate_dependencies)]
 #![deny(unused_qualifications)]
 
-// Used by bin/bench.rs
+// Used by bin/bench.rs. The optional dependencies of the `tokio-console` and `flamegraph` features
+// are gated on their own features, which are on exactly when Cargo links the crates.
 use clap as _;
+#[cfg(feature = "console-subscriber")]
+use console_subscriber as _;
 use libc as _;
-use maplit as _;
+#[cfg(feature = "tracing-flame")]
+use tracing_flame as _;
+#[cfg(feature = "tracing-subscriber")]
+use tracing_subscriber as _;
 
 pub mod network;
 pub mod store;
