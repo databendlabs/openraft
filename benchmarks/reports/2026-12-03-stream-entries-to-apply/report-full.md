@@ -31,9 +31,10 @@ The revisions are `8e030d93d`, main before #2601 merged the worker's intake and 
 - **Apply-delay grid**, `--apply-delays`: 3 members, 256 or 1 clients, with a delay per log read
   of the apply path (`--apply-read-delay-us`, now paid once per chunk), per `apply()` call
   (`--apply-io-delay-us`) and per applied entry (`--apply-entry-delay-us`).
-- **Saturated writes**: 1,024 clients, unpaced, 3 members, 250 µs append and flush delays and
-  500 µs network delay, with tick, heartbeat, election and snapshots off, as in the report on
-  [the default `entries_stream()` in chunks](../2026-12-02-chunked-entries-stream/report-full.md).
+- **Saturated writes**: 1,048,576 writes from 1,024 clients, unpaced, 3 members, 250 µs append
+  and flush delays and 500 µs network delay, with `api_batch_capacity` 4,096 and tick,
+  heartbeat, election and snapshots off. These are the Makefile's `BENCH_ARGS` with
+  `--write-rate 0` and `--operations 1048576`; the commands are in "Reproduce".
 - **One commit of 65,536 entries**: one node and one client, which writes 8 batches of 65,536
   entries with `client_write_many()`; `api_batch_capacity` is 65,536, so each batch is one commit
   applied by one `apply()` call. Writes/s counts entries.
@@ -129,5 +130,15 @@ python3 benchmarks/reports/2026-12-03-stream-entries-to-apply/results/apply_span
   ~/.cache/openraft-bench/runs/<run-id>
 ```
 
-The saturated runs use the bench arguments of the 2026-12-02 report, with `--measure-apply`, or
-with `--features apply-pipeline` and `--measure-apply-pipeline`.
+The saturated runs, with
+`SAT_CFG='{"api_batch_capacity":4096,"enable_tick":false,"enable_heartbeat":false,"enable_elect":false,"snapshot_policy":"Never"}'`:
+
+```sh
+SAT='--latency --client-workers 1 --server-workers 16 --clients 1024 --operations 1048576
+  --members 3 --batch 1 --warmup-writes 128 --write-rate 0
+  --append-delay-us 250 --flush-delay-us 250 --network-delay-us 500'
+python3 benchmarks/minimal/scripts/compare.py --base $BASE --target $TARGET --runs 10 -- \
+  $SAT --raft-config "$SAT_CFG" --measure-apply
+python3 benchmarks/minimal/scripts/compare.py --base $BASE --target $TARGET --runs 3 \
+  --features apply-pipeline -- $SAT --raft-config "$SAT_CFG" --measure-apply-pipeline
+```
