@@ -730,7 +730,11 @@ fn timeout() -> Option<Duration> {
 
 #[cfg(test)]
 mod tests {
+    use std::task::Poll;
+
+    use futures::FutureExt;
     use openraft::async_runtime::WatchReceiver;
+    use tokio::time::Instant;
 
     use super::*;
     use crate::store::ClientRequest;
@@ -768,17 +772,71 @@ mod tests {
         Ok(())
     }
 
+    /// The link takes in all three items before it releases the first, and once the last
+    /// item's delay has passed, the second and third leave without a delay of their own.
+    ///
+    /// Signals from the input, not bounds on the wall time, show this, so a slow executor does
+    /// not fail the test.
     #[tokio::test]
     async fn delayed_items_in_flight_do_not_wait_for_each_other() {
         let delay = Duration::from_millis(50);
+        let admitted = Arc::new(Mutex::new(Vec::new()));
+        let drained = Arc::new(Mutex::new(None));
+        let input = {
+            let admitted = admitted.clone();
+            let drained = drained.clone();
+            stream::iter([1, 2, 3])
+                .inspect(move |item| admitted.lock().unwrap().push((*item, Instant::now())))
+                .chain(stream::poll_fn(move |_| {
+                    // The link polls for a fourth item only after it stamped the third.
+                    *drained.lock().unwrap() = Some(Instant::now());
+                    Poll::Ready(None)
+                }))
+        };
+        let mut output = delayed(input, delay);
+        let mut released = Vec::new();
 
-        let started = tokio::time::Instant::now();
-        let items: Vec<_> = delayed(stream::iter([1, 2, 3]), delay).collect().await;
-        let elapsed = started.elapsed();
+        tracing::info!(
+            ?delay,
+            "--- the first item leaves only after the link has taken in all three"
+        );
+        {
+            let item = output.next().await;
+            released.push((item, Instant::now()));
+            let admitted = admitted.lock().unwrap();
+            assert!(
+                drained.lock().unwrap().is_some(),
+                "the first item left before the link took in the rest: {admitted:?}"
+            );
+        }
 
-        assert_eq!(vec![1, 2, 3], items);
-        assert!(elapsed >= delay, "delivered after {elapsed:?}");
-        assert!(elapsed < delay * 2, "items waited for each other: {elapsed:?}");
+        let deadline = drained.lock().unwrap().unwrap() + delay;
+        tracing::info!(
+            ?deadline,
+            "--- after the last deadline, the other items leave without waiting"
+        );
+        {
+            while Instant::now() < deadline {
+                tokio::time::sleep_until(deadline).await;
+            }
+            for _ in 0..2 {
+                let item = output.next().now_or_never();
+                let item = item.expect("an item waited for its own delay after the one before it");
+                released.push((item, Instant::now()));
+            }
+            assert_eq!(None, output.next().await);
+        }
+
+        tracing::info!(?delay, "--- the link keeps the order and holds each item for the delay");
+        {
+            let admitted = admitted.lock().unwrap();
+            let items: Vec<_> = released.iter().map(|(item, _)| *item).collect();
+            assert_eq!(vec![Some(1), Some(2), Some(3)], items);
+            for ((item, admitted_at), (_, released_at)) in admitted.iter().zip(&released) {
+                let held = *released_at - *admitted_at;
+                assert!(held >= delay, "item {item} left the link after {held:?}");
+            }
+        }
     }
 
     /// A voter set without node 0 or with an ID above 63 fails before any node starts, and

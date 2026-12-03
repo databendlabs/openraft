@@ -6,13 +6,13 @@ use std::fs::File;
 use std::process::Child;
 use std::process::Command;
 use std::time::Duration;
-use std::time::Instant;
 
 use anyhow::Context;
 use app_http::Client;
 use raft_kv_memstore_weighted_membership::TypeConfig;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use tokio::time::Instant;
 
 /// API ports are `PORT_BASE + id` and Raft ports `PORT_BASE + 1000 + id`, apart from the ports
 /// that the tests of the other examples use.
@@ -89,6 +89,9 @@ impl Drop for Nodes {
 
 /// Sends `req` as JSON to `path` of node `id`, and decodes the JSON response.
 ///
+/// A response whose status is not a success fails with the status and the body, the error message
+/// that the server sends.
+///
 /// The membership routes of this example take bodies that `app_http::Client` does not send.
 pub async fn post<Req, Resp>(id: u64, path: &str, req: &Req) -> anyhow::Result<Resp>
 where
@@ -97,16 +100,35 @@ where
 {
     let http = reqwest::Client::builder().no_proxy().build()?;
     let url = format!("http://{}/{}", api_addr(id), path);
-    let resp = http.post(url).json(req).send().await?;
+    let resp = http.post(&url).json(req).send().await?;
+
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_else(|e| format!("<body not read: {}>", e));
+        anyhow::bail!("POST {} answered {}: {}", url, status, body);
+    }
+
     Ok(resp.json().await?)
 }
 
-/// Polls `check` until it returns `true`, for at most [`TIMEOUT`].
+/// Polls `check` every 100 ms until it returns `true`, and returns an error of `check` at once.
+///
+/// Fails once [`TIMEOUT`] has passed since the call, also when a call of `check` is still running
+/// then. The error names `what` and says whether the last call of `check` returned `false` or was
+/// still running.
 pub async fn wait(what: &str, mut check: impl AsyncFnMut() -> anyhow::Result<bool>) -> anyhow::Result<()> {
     let deadline = Instant::now() + TIMEOUT;
-    while !check().await? {
-        anyhow::ensure!(Instant::now() < deadline, "timeout after {:?}: {}", TIMEOUT, what);
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    loop {
+        let Ok(done) = tokio::time::timeout_at(deadline, check()).await else {
+            anyhow::bail!("timeout after {TIMEOUT:?}: {what}: the last check was still running");
+        };
+        if done? {
+            return Ok(());
+        }
+
+        let sleep = tokio::time::sleep(Duration::from_millis(100));
+        if tokio::time::timeout_at(deadline, sleep).await.is_err() {
+            anyhow::bail!("timeout after {TIMEOUT:?}: {what}: the last check returned false");
+        }
     }
-    Ok(())
 }

@@ -1,9 +1,12 @@
+use std::error::Error;
 use std::thread;
 use std::time::Duration;
+use std::time::Instant;
 
 use app_http::AddLearnerRequest;
 use app_http::Client;
 use maplit::btreeset;
+use openraft::LogIdOptionExt;
 use openraft::async_runtime::AsyncRuntime;
 use openraft::type_config::TypeConfigExt;
 use openraft::type_config::alias::AsyncRuntimeOf;
@@ -25,6 +28,33 @@ fn raft_addr(node_id: u64) -> String {
     format!("127.0.0.1:{}", RAFT_PORT_BASE + node_id as u16)
 }
 
+/// How long a wait polls for a node to reach an expected state.
+const TIMEOUT: Duration = Duration::from_secs(10);
+const POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Poll `check` until it returns `Ok`, and fail once [`TIMEOUT`] has passed.
+///
+/// Until the expected state is reached, `check` returns `Err` with what it
+/// saw, and the timeout error reports the last one. Each poll is one [`Client`]
+/// request, which gives up after the client's own operation budget, so a wait
+/// ends soon after the deadline.
+async fn wait_for<T, F>(what: &str, mut check: F) -> Result<T, Box<dyn Error + Send + Sync>>
+where F: AsyncFnMut() -> Result<T, String> {
+    let deadline = Instant::now() + TIMEOUT;
+
+    loop {
+        let last = match check().await {
+            Ok(value) => return Ok(value),
+            Err(last) => last,
+        };
+
+        if Instant::now() >= deadline {
+            return Err(format!("timeout after {:?}: {}; last seen: {}", TIMEOUT, what, last).into());
+        }
+        TypeConfig::sleep(POLL_INTERVAL).await;
+    }
+}
+
 /// Form a 3-node cluster over HTTP, write one key, and read it back on every
 /// node.
 ///
@@ -35,7 +65,7 @@ fn test_cluster() {
     TypeConfig::run(test_cluster_inner()).unwrap();
 }
 
-async fn test_cluster_inner() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+async fn test_cluster_inner() -> Result<(), Box<dyn Error + Send + Sync>> {
     let _ = tracing_subscriber::fmt()
         .with_target(true)
         .with_thread_ids(true)
@@ -68,7 +98,14 @@ async fn test_cluster_inner() -> Result<(), Box<dyn std::error::Error + Send + S
             });
         }
 
-        TypeConfig::sleep(Duration::from_millis(3_000)).await;
+        for node_id in 1..=3u64 {
+            let client = Client::<TypeConfig>::new(node_id, api_addr(node_id));
+            let what = format!("node {} serves its API", node_id);
+            wait_for(&what, async || {
+                client.metrics().await.map(|_| ()).map_err(|e| e.to_string())
+            })
+            .await?;
+        }
     }
 
     let leader = Client::<TypeConfig>::new(1, api_addr(1));
@@ -77,15 +114,19 @@ async fn test_cluster_inner() -> Result<(), Box<dyn std::error::Error + Send + S
     {
         leader.init().await??;
 
-        loop {
-            let metrics = leader.metrics().await?;
+        wait_for("node 1 leads with its membership committed", async || {
+            let metrics = leader.metrics().await.map_err(|e| e.to_string())?;
             let is_leader = metrics.current_leader == Some(1);
             let membership_committed = metrics.membership_config == metrics.committed_membership_config;
             if is_leader && membership_committed {
-                break;
+                return Ok(());
             }
-            TypeConfig::sleep(Duration::from_millis(200)).await;
-        }
+            Err(format!(
+                "current_leader: {:?}, membership_config: {}, committed_membership_config: {}",
+                metrics.current_leader, metrics.membership_config, metrics.committed_membership_config
+            ))
+        })
+        .await?;
     }
 
     tracing::info!("add node 2 and 3 as learners, then turn all three into voters");
@@ -110,18 +151,30 @@ async fn test_cluster_inner() -> Result<(), Box<dyn std::error::Error + Send + S
     let written = {
         tracing::info!("write foo=bar on the leader");
 
-        let resp = leader.write(&types_kv::Request::set("foo", "bar")).await??;
-        resp.data
+        leader.write(&types_kv::Request::set("foo", "bar")).await??
     };
 
-    tracing::info!("read foo=bar back on every node, the two followers included");
+    let write_index = written.log_id.index();
+    tracing::info!(
+        "read foo=bar back on every node, the two followers included, once it applies index {}",
+        write_index
+    );
     {
-        TypeConfig::sleep(Duration::from_millis(500)).await;
-
         for node_id in 1..=3u64 {
             let client = Client::<TypeConfig>::new(node_id, api_addr(node_id));
+            let what = format!("node {} applies index {}", node_id, write_index);
+            wait_for(&what, async || {
+                let metrics = client.metrics().await.map_err(|e| e.to_string())?;
+                let applied = metrics.last_applied.index();
+                if applied >= Some(write_index) {
+                    return Ok(());
+                }
+                Err(format!("last_applied index: {:?}", applied))
+            })
+            .await?;
+
             let got = client.read(&"foo".to_string()).await?;
-            assert_eq!(written, got, "node {}", node_id);
+            assert_eq!(written.data, got, "node {}", node_id);
         }
     }
 

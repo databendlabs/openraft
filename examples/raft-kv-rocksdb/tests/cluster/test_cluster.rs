@@ -6,13 +6,18 @@ use app_http::AddLearnerRequest;
 use app_http::Client;
 use maplit::btreemap;
 use maplit::btreeset;
+use openraft::LogIdOptionExt;
 use openraft::NodeInfo as Node;
 use openraft::async_runtime::AsyncRuntime;
 use openraft::type_config::TypeConfigExt;
 use openraft::type_config::alias::AsyncRuntimeOf;
+use openraft::vote::RaftLeaderId;
 use raft_kv_rocksdb::TypeConfig;
 use raft_kv_rocksdb::start_example_raft_node;
+use raft_kv_rocksdb::typ::LogId;
 
+use crate::node::POLL_INTERVAL;
+use crate::node::TIMEOUT;
 use crate::util;
 
 /// Setup a cluster of 3 nodes.
@@ -20,6 +25,32 @@ use crate::util;
 #[test]
 fn test_cluster() {
     TypeConfig::run(test_cluster_inner()).unwrap();
+}
+
+/// Wait until node `node_id` applies `write`, which committed at `log_id`.
+///
+/// The leader answers a write after a quorum stores it and the leader applies it, so a follower
+/// may not have applied it yet, and a local read on that follower may return the older value.
+/// Fail at the deadline with the node, the write, and the last log id the node applied.
+async fn wait_applied(client: &Client<TypeConfig>, node_id: u64, write: &str, log_id: LogId) -> anyhow::Result<()> {
+    let deadline = TypeConfig::now() + TIMEOUT;
+    loop {
+        let metrics = client.metrics().await?;
+        if metrics.last_applied.index() >= Some(log_id.index()) {
+            return Ok(());
+        }
+        if TypeConfig::now() >= deadline {
+            anyhow::bail!(
+                "node {} did not apply write `{}` at log id {} within {:?}; last applied: {:?}",
+                node_id,
+                write,
+                log_id,
+                TIMEOUT,
+                metrics.last_applied
+            );
+        }
+        TypeConfig::sleep(POLL_INTERVAL).await;
+    }
 }
 
 async fn test_cluster_inner() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -83,13 +114,29 @@ async fn test_cluster_inner() -> Result<(), Box<dyn std::error::Error + Send + S
     println!("=== init single node cluster");
     leader.init().await??;
 
-    println!("=== get metrics after init, wait until leader is elected");
-    loop {
-        let metrics = leader.metrics().await?;
-        if metrics.current_leader == Some(1) {
-            break;
+    println!(
+        "=== wait until node 1 leads and commits an entry of its own term; until then it rejects add-learner with UncommittedLeaderLog"
+    );
+    {
+        let deadline = TypeConfig::now() + TIMEOUT;
+        loop {
+            let metrics = leader.metrics().await?;
+            let own_term_committed = metrics
+                .cluster_committed
+                .as_ref()
+                .is_some_and(|log_id| *log_id.committed_leader_id() == metrics.vote.leader_id().to_committed());
+            if metrics.current_leader == Some(1) && own_term_committed {
+                break;
+            }
+            if TypeConfig::now() >= deadline {
+                return Err(format!(
+                    "node 1 did not lead and commit an entry of its own term within {:?}; last metrics: {}",
+                    TIMEOUT, metrics
+                )
+                .into());
+            }
+            TypeConfig::sleep(POLL_INTERVAL).await;
         }
-        TypeConfig::sleep(Duration::from_millis(500)).await;
     }
 
     // --- 2. Add node 2 and 3 to the cluster as `Learner`, to let them start to receive log
@@ -165,13 +212,11 @@ async fn test_cluster_inner() -> Result<(), Box<dyn std::error::Error + Send + S
             value: "bar".to_string(),
         })
         .await??;
+    let bar_log_id = write_bar.log_id;
     let expected_bar = write_bar.data;
 
-    // --- Wait for a while to let the replication get done.
-
-    TypeConfig::sleep(Duration::from_millis(500)).await;
-
-    // --- Read it on every node.
+    // --- Read it on every node. The leader applied the write before answering it; each follower
+    //     is read only after it applies the write too.
 
     println!("=== read `foo=bar` on node 1");
     let x = leader.read(&("foo".to_string())).await?;
@@ -179,11 +224,13 @@ async fn test_cluster_inner() -> Result<(), Box<dyn std::error::Error + Send + S
 
     println!("=== read `foo=bar` on node 2");
     let client2 = Client::<TypeConfig>::new(2, get_api_addr(2));
+    wait_applied(&client2, 2, "foo=bar", bar_log_id).await?;
     let x = client2.read(&("foo".to_string())).await?;
     assert_eq!(expected_bar, x);
 
     println!("=== read `foo=bar` on node 3");
     let client3 = Client::<TypeConfig>::new(3, get_api_addr(3));
+    wait_applied(&client3, 3, "foo=bar", bar_log_id).await?;
     let x = client3.read(&("foo".to_string())).await?;
     assert_eq!(expected_bar, x);
 
@@ -197,11 +244,10 @@ async fn test_cluster_inner() -> Result<(), Box<dyn std::error::Error + Send + S
     let bar_version = expected_bar.value.as_ref().unwrap().version;
     let wow_version = write_wow.data.value.as_ref().unwrap().version;
     assert!(wow_version > bar_version);
+    let wow_log_id = write_wow.log_id;
     let expected_wow = write_wow.data;
 
-    TypeConfig::sleep(Duration::from_millis(500)).await;
-
-    // --- Read it on every node.
+    // --- Read it on every node, each follower after it applies the write.
 
     println!("=== read `foo=wow` on node 1");
     let x = leader.read(&("foo".to_string())).await?;
@@ -209,11 +255,13 @@ async fn test_cluster_inner() -> Result<(), Box<dyn std::error::Error + Send + S
 
     println!("=== read `foo=wow` on node 2");
     let client2 = Client::<TypeConfig>::new(2, get_api_addr(2));
+    wait_applied(&client2, 2, "foo=wow", wow_log_id).await?;
     let x = client2.read(&("foo".to_string())).await?;
     assert_eq!(expected_wow, x);
 
     println!("=== read `foo=wow` on node 3");
     let client3 = Client::<TypeConfig>::new(3, get_api_addr(3));
+    wait_applied(&client3, 3, "foo=wow", wow_log_id).await?;
     let x = client3.read(&("foo".to_string())).await?;
     assert_eq!(expected_wow, x);
 

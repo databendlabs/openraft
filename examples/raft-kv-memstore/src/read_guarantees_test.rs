@@ -1,11 +1,16 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::fmt::Debug;
+use std::pin::Pin;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
+use std::task::Poll;
 use std::time::Duration;
 
 use app_http::Client;
 use app_http::FollowerReadError;
+use app_http::LinearizerData;
 use app_http::Readiness;
 use openraft::ServerState;
 use openraft::async_runtime::WatchReceiver;
@@ -22,17 +27,101 @@ type TestNode = (
     JoinHandle<std::io::Result<()>>,
     JoinHandle<std::io::Result<()>>,
     Arc<AtomicBool>,
+    Arc<Probes>,
 );
 
-async fn node(
-    id: u64,
-    base: u16,
-) -> (
-    Arc<App>,
-    JoinHandle<std::io::Result<()>>,
-    JoinHandle<std::io::Result<()>>,
-    Arc<AtomicBool>,
-) {
+/// A report of one request's progress, which a test arms with [`arm`] just before it sends the
+/// request.
+type Probe<T> = Mutex<Option<tokio::sync::oneshot::Sender<T>>>;
+
+/// The probes of a node's API routes, each named after the route it watches.
+#[derive(Default)]
+struct Probes {
+    /// Reports once Raft has authorized a `/linearizable_read` and the read waits for the state
+    /// machine; see [`observed_linearizable_read`].
+    linearizable_read: Probe<()>,
+
+    /// Receives the authorization that a leader grants a follower read at `/get_linearizer`.
+    get_linearizer: Probe<LinearizerData<TypeConfig>>,
+}
+
+/// Arm `probe` for the next request it watches, and return the receiver of its report.
+fn arm<T>(probe: &Probe<T>) -> tokio::sync::oneshot::Receiver<T> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    *probe.lock().unwrap() = Some(tx);
+    rx
+}
+
+/// Poll `request` until `report` arrives, and return the report.
+///
+/// The request must still be pending when its probe reports. It panics when the request completes
+/// first, or when the route answers the request without reporting it.
+async fn until_reported<F, T>(request: Pin<&mut F>, report: tokio::sync::oneshot::Receiver<T>) -> T
+where
+    F: Future,
+    F::Output: Debug,
+{
+    let reported = async {
+        tokio::select! {
+            output = request => panic!("the request completed before its probe reported: {output:?}"),
+            report = report => report.expect("the route answered the request without reporting it"),
+        }
+    };
+    tokio::time::timeout(TIMEOUT, reported).await.unwrap()
+}
+
+/// Poll `future` once, and return what it returned.
+async fn poll_once<F>(mut future: Pin<&mut F>) -> Poll<F::Output>
+where F: Future {
+    std::future::poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx))).await
+}
+
+/// Serve `/linearizable_read` with [`http_api::linearizable_read`].
+///
+/// With `probes.linearizable_read` armed, it also reports once Raft has authorized the read and
+/// the read waits for the state machine. This holds on a leader that is the only voter, whose
+/// RaftCore authorizes a read as soon as it handles it.
+async fn observed_linearizable_read(
+    app: Arc<App>,
+    key: String,
+    probes: Arc<Probes>,
+) -> Result<types_kv::Response, typ::RaftError<typ::LinearizableReadError>> {
+    let Some(probe) = probes.linearizable_read.lock().unwrap().take() else {
+        return http_api::linearizable_read(app, key).await;
+    };
+    let raft = app.raft.clone();
+    let mut read = std::pin::pin!(http_api::linearizable_read(app, key));
+
+    // The first poll sends the read to RaftCore.
+    if let Poll::Ready(response) = poll_once(read.as_mut()).await {
+        return response;
+    }
+    // RaftCore handles requests in order, so once it answers this one, it has authorized the read.
+    raft.with_raft_state(|_| ()).await?;
+    // The second poll takes the authorization; a read that is still pending waits for apply.
+    if let Poll::Ready(response) = poll_once(read.as_mut()).await {
+        return response;
+    }
+
+    probe.send(()).ok();
+    read.await
+}
+
+/// Serve `/get_linearizer` with [`App::get_linearizer`], and send the authorization it grants to
+/// an armed `probes.get_linearizer`.
+async fn observed_get_linearizer(
+    app: Arc<App>,
+    probes: Arc<Probes>,
+) -> Result<LinearizerData<TypeConfig>, typ::RaftError<typ::LinearizableReadError>> {
+    let probe = probes.get_linearizer.lock().unwrap().take();
+    let linearizer = app.get_linearizer().await;
+    if let (Some(probe), Ok(linearizer)) = (probe, &linearizer) {
+        probe.send(linearizer.clone()).ok();
+    }
+    linearizer
+}
+
+async fn node(id: u64, base: u16) -> TestNode {
     let config = Config {
         enable_tick: false,
         enable_heartbeat: false,
@@ -75,7 +164,17 @@ async fn node(
             },
         );
     let rpc = tokio::spawn(server.run(raft_addr.clone()));
-    let http = tokio::spawn(new_http_server(app.clone()).run(api_addr.clone()));
+    let probes = Arc::new(Probes::default());
+    let read_probes = probes.clone();
+    let linearizer_probes = probes.clone();
+    let api = new_http_server(app.clone())
+        .post_raft("/linearizable_read", move |app: Arc<App>, key: String| {
+            observed_linearizable_read(app, key, read_probes.clone())
+        })
+        .get_raft("/get_linearizer", move |app: Arc<App>| {
+            observed_get_linearizer(app, linearizer_probes.clone())
+        });
+    let http = tokio::spawn(api.run(api_addr.clone()));
     for addr in [api_addr, raft_addr] {
         let ready = async {
             while tokio::net::TcpStream::connect(&addr).await.is_err() {
@@ -84,7 +183,7 @@ async fn node(
         };
         tokio::time::timeout(TIMEOUT, ready).await.unwrap();
     }
-    (app, rpc, http, blocked)
+    (app, rpc, http, blocked, probes)
 }
 
 /// Start voters 1, 2 and 3 led by node 1, and return them once every node has applied `key=old`.
@@ -128,7 +227,7 @@ async fn pause_apply(app: &App) -> tokio::sync::oneshot::Sender<()> {
 }
 
 async fn shutdown(nodes: Vec<TestNode>) {
-    for (app, rpc, http, _) in nodes {
+    for (app, rpc, http, ..) in nodes {
         app.raft.shutdown().await.unwrap();
         rpc.abort();
         http.abort();
@@ -138,9 +237,9 @@ async fn shutdown(nodes: Vec<TestNode>) {
 #[test]
 fn isolated_former_leader_serves_only_stale_local_reads() {
     TypeConfig::run(async {
-        let (old, rpc_old, http_old, block_old) = node(1, 48000).await;
-        let (next, rpc_next, http_next, _) = node(2, 48000).await;
-        let (third, rpc_third, http_third, _) = node(3, 48000).await;
+        let (old, rpc_old, http_old, block_old, _) = node(1, 48000).await;
+        let (next, rpc_next, http_next, ..) = node(2, 48000).await;
+        let (third, rpc_third, http_third, ..) = node(3, 48000).await;
         let info = Node::new(&old.raft_addr, &old.api_addr);
         old.raft.initialize(BTreeMap::from([(1, info)])).await.unwrap();
         old.raft.wait(Some(TIMEOUT)).applied_index(Some(1), "initial leader applies").await.unwrap();
@@ -215,7 +314,7 @@ fn isolated_former_leader_serves_only_stale_local_reads() {
 #[test]
 fn linearizable_endpoint_waits_for_committed_application_effects() {
     TypeConfig::run(async {
-        let (app, rpc, http, _) = node(1, 49000).await;
+        let (app, rpc, http, _, probes) = node(1, 49000).await;
         let info = Node::new(&app.raft_addr, &app.api_addr);
         app.raft.initialize(BTreeMap::from([(1, info)])).await.unwrap();
         app.raft.wait(Some(TIMEOUT)).applied_index(Some(1), "initial leader applies").await.unwrap();
@@ -242,9 +341,14 @@ fn linearizable_endpoint_waits_for_committed_application_effects() {
         let key = "key".to_string();
         let local = client.read(&key).await.unwrap();
         assert_eq!(written.data, local);
-        tracing::info!("The linearizable endpoint remains pending until application resumes");
+        tracing::info!(
+            "A linearizable read authorized after {} commits remains pending until application resumes",
+            committed
+        );
         {
+            let waiting = arm(&probes.linearizable_read);
             let mut read = Box::pin(client.linearizable_read(&key));
+            until_reported(read.as_mut(), waiting).await;
             let pending = tokio::time::timeout(Duration::from_millis(100), read.as_mut()).await;
             assert!(pending.is_err());
             release_tx.send(()).unwrap();
@@ -263,7 +367,7 @@ fn linearizable_endpoint_waits_for_committed_application_effects() {
 #[test]
 fn readiness_reports_an_elected_leader_before_it_applies_its_noop() {
     TypeConfig::run(async {
-        let (app, rpc, http, _) = node(1, 46000).await;
+        let (app, rpc, http, _, probes) = node(1, 46000).await;
         let client = Client::<TypeConfig>::new(1, app.api_addr.clone());
         let key = "key".to_string();
 
@@ -285,7 +389,9 @@ fn readiness_reports_an_elected_leader_before_it_applies_its_noop() {
                 last_applied: None,
             };
             assert_eq!(readiness, client.readiness().await.unwrap());
+            let waiting = arm(&probes.linearizable_read);
             let mut read = Box::pin(client.linearizable_read(&key));
+            until_reported(read.as_mut(), waiting).await;
             let pending = tokio::time::timeout(Duration::from_millis(100), read.as_mut()).await;
             assert!(pending.is_err());
             read
@@ -372,10 +478,16 @@ fn follower_read_waits_for_the_follower_to_apply() {
             assert_eq!(Some(old.log_id), applied);
         }
 
-        tracing::info!("A read with the endpoint's deadline returns key=new once follower 2 applies it");
+        tracing::info!(
+            "A read with the endpoint's deadline, authorized at {}, returns key=new once follower 2 applies it",
+            newer.log_id
+        );
         {
             let client = Client::<TypeConfig>::new(2, follower.api_addr.clone());
+            let authorized = arm(&nodes[0].4.get_linearizer);
             let mut read = Box::pin(client.follower_read(&key));
+            let linearizer = until_reported(read.as_mut(), authorized).await;
+            assert_eq!(Some(newer.log_id), linearizer.committed);
             let pending = tokio::time::timeout(Duration::from_millis(100), read.as_mut()).await;
             assert!(pending.is_err());
             release.send(()).unwrap();
@@ -487,7 +599,7 @@ fn follower_read_is_not_authorized_by_a_leader_without_its_quorum() {
         let follower = &nodes[1].0;
 
         tracing::info!("Cut inbound Raft traffic to both followers, so leader 1 cannot confirm its leadership");
-        for (.., blocked) in &nodes[1..] {
+        for (.., blocked, _) in &nodes[1..] {
             blocked.store(true, Ordering::Relaxed);
         }
 

@@ -12,6 +12,9 @@ use raft_kv_memstore_network_v1::new_raft_node;
 use raft_kv_memstore_network_v1::run_raft_node;
 use tracing_subscriber::EnvFilter;
 
+/// Deadline for each snapshot or purge boundary to show in a node's metrics.
+const TIMEOUT: Option<Duration> = Some(Duration::from_secs(10));
+
 pub fn log_panic(panic: &PanicHookInfo) {
     let backtrace = format!("{:?}", Backtrace::force_capture());
 
@@ -93,29 +96,32 @@ async fn run_test(rafts: &[Raft]) {
     }
 
     println!("=== write 2 logs");
-    let expected_foo2 = {
+    let (last_log_id, expected_foo2) = {
         let resp = client.write(&types_kv::Request::set("foo1", "bar1")).await.unwrap().unwrap();
         println!("write resp: {:#?}", resp);
         let resp = client.write(&types_kv::Request::set("foo2", "bar2")).await.unwrap().unwrap();
         println!("write resp: {:#?}", resp);
         assert_eq!(resp.log_id.index(), resp.data.value.as_ref().unwrap().version);
-        resp.data
+        (resp.log_id, resp.data)
     };
 
-    println!("=== let node-1 take a snapshot");
+    println!("=== let node-1 take a snapshot at the last write {}", last_log_id);
     {
         raft1.trigger().snapshot().await.unwrap();
 
-        // Wait for a while to let the snapshot get done.
-        TypeConfig::sleep(Duration::from_millis(500)).await;
-    }
+        raft1
+            .wait(TIMEOUT)
+            .snapshot(last_log_id, "node 1 builds a snapshot at the last write")
+            .await
+            .unwrap();
 
-    println!("=== metrics after building snapshot");
-    {
-        let metrics = client.metrics().await.unwrap();
+        // `max_in_snapshot_log_to_keep` is 0, so node 1 purges every log in the snapshot.
+        let metrics = raft1
+            .wait(TIMEOUT)
+            .purged(Some(last_log_id), "node 1 purges the logs in its snapshot")
+            .await
+            .unwrap();
         println!("node 1 metrics: {:#?}", metrics);
-        assert_eq!(Some(3), metrics.snapshot.map(|x| x.index));
-        assert_eq!(Some(3), metrics.purged.map(|x| x.index));
     }
 
     println!("=== add-learner node-2");
@@ -132,19 +138,20 @@ async fn run_test(rafts: &[Raft]) {
         println!("add-learner node-2 resp: {:#?}", resp);
     }
 
-    // Wait for a while to let the node 2 to receive snapshot replication.
-    TypeConfig::sleep(Duration::from_millis(500)).await;
-
-    println!("=== metrics of node 2 that received snapshot");
+    println!("=== node 2 installs the snapshot at {}", last_log_id);
     {
-        let client2 = Client::<TypeConfig>::new(2, api_addr(2));
-        let metrics = client2.metrics().await.unwrap();
-        println!("node 2 metrics: {:#?}", metrics);
-        assert_eq!(Some(3), metrics.snapshot.map(|x| x.index));
-        assert_eq!(Some(3), metrics.purged.map(|x| x.index));
+        raft2.wait(TIMEOUT).snapshot(last_log_id, "node 2 installs the snapshot of node 1").await.unwrap();
 
+        let metrics = raft2
+            .wait(TIMEOUT)
+            .purged(Some(last_log_id), "node 2 purges the logs in the installed snapshot")
+            .await
+            .unwrap();
+        println!("node 2 metrics: {:#?}", metrics);
+
+        let client2 = Client::<TypeConfig>::new(2, api_addr(2));
         let got = client2.read(&"foo2".to_string()).await.unwrap();
-        assert_eq!(expected_foo2, got);
+        assert_eq!(expected_foo2, got, "node 2 serves foo2 from the installed snapshot");
     }
 
     // In this example, the snapshot is just a copy of the state machine.

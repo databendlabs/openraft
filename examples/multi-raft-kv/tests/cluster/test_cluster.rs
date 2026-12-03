@@ -18,6 +18,7 @@ use futures::channel::mpsc;
 use futures::channel::oneshot;
 use multi_raft_kv::GroupId;
 use multi_raft_kv::Raft;
+use multi_raft_kv::StateMachineStore;
 use multi_raft_kv::TypeConfig;
 use multi_raft_kv::append_batcher::AppendBatcher;
 use multi_raft_kv::create_node;
@@ -39,6 +40,7 @@ use openraft::network::RPCOption;
 use openraft::type_config::TypeConfigExt;
 use openraft_multi::GroupRouter;
 use tracing_subscriber::EnvFilter;
+use types_kv::VersionedValue;
 
 pub fn log_panic(panic: &PanicHookInfo) {
     let backtrace = format!("{:?}", Backtrace::force_capture());
@@ -88,13 +90,22 @@ fn test_multi_raft_cluster() {
         // Get Raft handles before moving nodes into tasks
         let node1_rafts: Vec<_> = group_ids.iter().map(|g| node1.get_raft(g).unwrap().clone()).collect();
         let node2_rafts: Vec<_> = group_ids.iter().map(|g| node2.get_raft(g).unwrap().clone()).collect();
+        let node2_state_machines: Vec<_> = group_ids.iter().map(|g| node2.groups[g].state_machine.clone()).collect();
         let node1_batcher = node1.batcher.clone();
 
         // Spawn node message handlers (one per node, not per group!)
         TypeConfig::spawn(node1.run());
         TypeConfig::spawn(node2.run());
 
-        run_test(&router, &node1_rafts, &node2_rafts, &node1_batcher, &group_ids).await;
+        run_test(
+            &router,
+            &node1_rafts,
+            &node2_rafts,
+            &node2_state_machines,
+            &node1_batcher,
+            &group_ids,
+        )
+        .await;
     });
 }
 
@@ -102,6 +113,7 @@ async fn run_test(
     router: &Router,
     node1_rafts: &[Raft],
     node2_rafts: &[Raft],
+    node2_state_machines: &[StateMachineStore],
     node1_batcher: &AppendBatcher,
     group_ids: &[GroupId],
 ) {
@@ -148,39 +160,65 @@ async fn run_test(
     // =========================================================================
     println!("\n=== Writing data to each group ===\n");
 
-    // users group
-    node1_rafts[0].client_write(types_kv::Request::set("user:1", "Alice")).await.unwrap();
-    node1_rafts[0].client_write(types_kv::Request::set("user:2", "Bob")).await.unwrap();
-    println!("  ✓ Group 'users': wrote user:1=Alice, user:2=Bob");
+    // The key-value pairs written to each group, in the order of `group_ids`.
+    let group_writes = [
+        [("user:1", "Alice"), ("user:2", "Bob")],
+        [("order:1001", "pending"), ("order:1002", "shipped")],
+        [("product:A", "Widget"), ("product:B", "Gadget")],
+    ];
 
-    // orders group
-    node1_rafts[1].client_write(types_kv::Request::set("order:1001", "pending")).await.unwrap();
-    node1_rafts[1].client_write(types_kv::Request::set("order:1002", "shipped")).await.unwrap();
-    println!("  ✓ Group 'orders': wrote order:1001=pending, order:1002=shipped");
-
-    // products group
-    node1_rafts[2].client_write(types_kv::Request::set("product:A", "Widget")).await.unwrap();
-    node1_rafts[2].client_write(types_kv::Request::set("product:B", "Gadget")).await.unwrap();
-    println!("  ✓ Group 'products': wrote product:A=Widget, product:B=Gadget");
-
-    TypeConfig::sleep(Duration::from_millis(500)).await;
+    // The value each write stores in its group: the written value, versioned by the write's log
+    // index in that group.
+    let mut expected: Vec<Vec<(&str, VersionedValue)>> = Vec::new();
+    for ((group_id, raft), writes) in group_ids.iter().zip(node1_rafts).zip(&group_writes) {
+        let mut group_expected = Vec::new();
+        for (key, value) in writes {
+            let written = raft.client_write(types_kv::Request::set(*key, *value)).await.unwrap();
+            let stored = VersionedValue {
+                value: value.to_string(),
+                version: written.log_id.index,
+            };
+            group_expected.push((*key, stored));
+        }
+        println!("  ✓ Group '{}': wrote {:?}", group_id, writes);
+        expected.push(group_expected);
+    }
 
     // =========================================================================
     // Verify replication
     // =========================================================================
     println!("\n=== Verifying replication to Node 2 ===\n");
 
-    for (i, raft) in node2_rafts.iter().enumerate() {
-        let metrics = raft.metrics().borrow_watched().clone();
+    // Membership entries leave node 2 with an applied index before the writes, so wait for the
+    // index of each group's last write, then read that group's state machine on node 2.
+    let timeout = Some(Duration::from_secs(10));
+    for (i, group_id) in group_ids.iter().enumerate() {
+        let (_, last_stored) = expected[i].last().unwrap();
+        let metrics = node2_rafts[i]
+            .wait(timeout)
+            .applied_index_at_least(
+                Some(last_stored.version),
+                format!("node 2 applies the last write of group {}", group_id),
+            )
+            .await
+            .unwrap();
         println!(
             "  Group '{}' on Node 2: last_applied={:?}",
-            group_ids[i], metrics.last_applied
+            group_id, metrics.last_applied
         );
-        assert!(
-            metrics.last_applied.is_some(),
-            "Group {} should have applied logs",
-            group_ids[i]
-        );
+
+        let state_machine = &node2_state_machines[i];
+        for (j, group_expected) in expected.iter().enumerate() {
+            for (key, stored) in group_expected {
+                let want = (i == j).then(|| stored.clone());
+                let got = state_machine.get(key).await;
+                assert_eq!(
+                    want, got,
+                    "group {} on node 2 holds key {} only when it was written to this group",
+                    group_id, key
+                );
+            }
+        }
     }
 
     // =========================================================================
