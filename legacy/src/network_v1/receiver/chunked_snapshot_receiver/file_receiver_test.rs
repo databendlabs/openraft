@@ -13,6 +13,7 @@ use openraft::Raft;
 use openraft::RaftNetworkFactory;
 use openraft::RaftSnapshotBuilder;
 use openraft::errors::RPCError;
+use openraft::errors::RaftError;
 use openraft::errors::ReplicationClosed;
 use openraft::errors::StreamingError;
 use openraft::network::RPCOption;
@@ -38,8 +39,10 @@ use tokio::io::AsyncReadExt;
 use tokio::sync::oneshot;
 
 use crate::network_v1::ChunkedSnapshotReceiver;
+use crate::network_v1::InstallSnapshotError;
 use crate::network_v1::InstallSnapshotRequest;
 use crate::network_v1::SnapshotMeta;
+use crate::network_v1::SnapshotMismatch;
 use crate::network_v1::SnapshotReceiverFactory;
 
 openraft::declare_raft_types!(C: Node = ());
@@ -264,6 +267,153 @@ fn fresh_file_receiver_installs_all_chunks_from_the_start() {
                 assert_eq!(expected, installed);
                 let exists = receive_dir.is_dir();
                 assert!(exists);
+            }
+            raft.shutdown().await.unwrap();
+            drop(raft);
+            std::fs::remove_dir_all(root).unwrap();
+        };
+        tokio::time::timeout(Duration::from_secs(10), test).await.unwrap();
+    });
+}
+
+/// A final chunk that ends before the received bytes installs nothing and drops the partial file,
+/// so that the sender's restart from offset 0 installs exactly its own bytes.
+#[test]
+fn final_chunk_ending_before_the_received_bytes_restarts_the_transfer() {
+    C::run(async {
+        let test = async {
+            let root = tempfile::tempdir().unwrap().keep();
+            let config = Config {
+                enable_tick: false,
+                enable_heartbeat: false,
+                enable_elect: false,
+                ..Config::default()
+            };
+            let state_machine = FileStateMachine {
+                receive_dir: root.join("receiving"),
+                installed: None,
+            };
+            let raft = Raft::new(
+                2,
+                Arc::new(config),
+                UnusedNetwork,
+                log_mem::LogStore::default(),
+                state_machine,
+            )
+            .await
+            .unwrap();
+            let meta = SnapshotMetaOf::<C> {
+                last_log_id: Some(openraft::testing::log_id::<C>(1, 1, 5)),
+                last_membership: StoredMembershipOf::<C>::default(),
+            };
+            let request = |offset: u64, data: &[u8], done: bool| InstallSnapshotRequest::<C> {
+                vote: VoteOf::<C>::new_committed(1, 1),
+                meta: SnapshotMeta::new(meta.clone(), "snapshot-1".to_string()),
+                offset,
+                data: data.to_vec(),
+                done,
+            };
+
+            tracing::info!(offset = 6, "receive 19 bytes, then a final chunk that ends at byte 9");
+            {
+                raft.install_snapshot(request(0, b"first ", false)).await.unwrap();
+                raft.install_snapshot(request(6, b"longer second", false)).await.unwrap();
+                let res = raft.install_snapshot(request(6, b"end", true)).await;
+                let mismatch = SnapshotMismatch {
+                    expect: ("snapshot-1", 0).into(),
+                    got: ("snapshot-1", 6).into(),
+                };
+                assert_eq!(Err(RaftError::APIError(mismatch.into())), res);
+                let installed = raft.with_state_machine(|sm| Box::pin(async { sm.installed.clone() })).await.unwrap();
+                assert_eq!(None, installed);
+            }
+
+            tracing::info!("the restart from offset 0 installs only its own bytes");
+            {
+                raft.install_snapshot(request(0, b"first ", false)).await.unwrap();
+                raft.install_snapshot(request(6, b"end", true)).await.unwrap();
+                let installed = raft.with_state_machine(|sm| Box::pin(async { sm.installed.clone() })).await.unwrap();
+                assert_eq!(Some((meta, b"first end".to_vec())), installed);
+            }
+            raft.shutdown().await.unwrap();
+            drop(raft);
+            std::fs::remove_dir_all(root).unwrap();
+        };
+        tokio::time::timeout(Duration::from_secs(10), test).await.unwrap();
+    });
+}
+
+/// A transfer is installed with the metadata of its first chunk. A chunk with other metadata under
+/// the same transfer id starts a new transfer at offset 0, and is rejected at any other offset
+/// before it writes.
+#[test]
+fn changed_metadata_cannot_continue_a_transfer() {
+    C::run(async {
+        let test = async {
+            let root = tempfile::tempdir().unwrap().keep();
+            let config = Config {
+                enable_tick: false,
+                enable_heartbeat: false,
+                enable_elect: false,
+                ..Config::default()
+            };
+            let state_machine = FileStateMachine {
+                receive_dir: root.join("receiving"),
+                installed: None,
+            };
+            let raft = Raft::new(
+                2,
+                Arc::new(config),
+                UnusedNetwork,
+                log_mem::LogStore::default(),
+                state_machine,
+            )
+            .await
+            .unwrap();
+            let meta_at = |index| SnapshotMetaOf::<C> {
+                last_log_id: Some(openraft::testing::log_id::<C>(1, 1, index)),
+                last_membership: StoredMembershipOf::<C>::default(),
+            };
+            let old_meta = meta_at(5);
+            let new_meta = meta_at(7);
+            let chunk = |meta: &SnapshotMetaOf<C>, offset: u64, data: &[u8], done: bool| InstallSnapshotRequest::<C> {
+                vote: VoteOf::<C>::new_committed(1, 1),
+                meta: SnapshotMeta::new(meta.clone(), "transfer-1".to_string()),
+                offset,
+                data: data.to_vec(),
+                done,
+            };
+
+            tracing::info!("start a transfer with the old metadata, last log index 5");
+            {
+                raft.install_snapshot(chunk(&old_meta, 0, b"stale partial data ", false)).await.unwrap();
+            }
+
+            tracing::info!("the new metadata at offset 0, same transfer id, starts a new transfer");
+            {
+                raft.install_snapshot(chunk(&new_meta, 0, b"first ", false)).await.unwrap();
+            }
+
+            tracing::info!("a continuation at offset 6 with the old metadata is rejected before it writes");
+            {
+                let err = raft.install_snapshot(chunk(&old_meta, 6, b"stale chunk and more", true)).await.unwrap_err();
+                let mismatch = SnapshotMismatch {
+                    expect: ("transfer-1", 0).into(),
+                    got: ("transfer-1", 6).into(),
+                };
+                assert_eq!(
+                    RaftError::APIError(InstallSnapshotError::SnapshotMismatch(mismatch)),
+                    err
+                );
+                let installed = raft.with_state_machine(|sm| Box::pin(async { sm.installed.clone() })).await.unwrap();
+                assert_eq!(None, installed);
+            }
+
+            tracing::info!("the final chunk installs the new metadata with only the new transfer's bytes");
+            {
+                raft.install_snapshot(chunk(&new_meta, 6, b"chunk", true)).await.unwrap();
+                let installed = raft.with_state_machine(|sm| Box::pin(async { sm.installed.clone() })).await.unwrap();
+                assert_eq!(Some((new_meta, b"first chunk".to_vec())), installed);
             }
             raft.shutdown().await.unwrap();
             drop(raft);

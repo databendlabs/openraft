@@ -86,10 +86,22 @@ async fn snapshot_arguments() -> Result<()> {
         raft.install_snapshot(req).await?;
     }
 
-    tracing::info!("-- continue write with mismatched offset is allowed");
+    tracing::info!("-- a write past the received bytes ss2:[0,6) is rejected");
     {
         let mut req = make_req();
         req.offset = 8;
+        req.meta.snapshot_id = "ss2".into();
+        let res = raft.install_snapshot(req).await;
+        assert_eq!(
+            "snapshot segment id mismatch, expect: ss2+6, got: ss2+8",
+            res.unwrap_err().to_string()
+        );
+    }
+
+    tracing::info!("-- the session still continues at the end of the received bytes");
+    {
+        let mut req = make_req();
+        req.offset = 6;
         req.meta.snapshot_id = "ss2".into();
         raft.install_snapshot(req).await?;
     }
