@@ -54,6 +54,13 @@ where C: RaftTypeConfig
 
     /// The newest snapshot built or installed since startup.
     current_snapshot: Option<SnapshotOf<C, RocksSnapshotData>>,
+
+    /// Set while a snapshot installation waits for its blocking job.
+    ///
+    /// Dropping the installation leaves it set: the job keeps running and may point `CURRENT`
+    /// at the new generation while `active` still holds the previous one, so every later call
+    /// fails until the state machine is reopened.
+    installing: bool,
 }
 
 impl<C> RocksStateMachine<C>
@@ -74,16 +81,19 @@ where C: RaftTypeConfig
             base_dir,
             active,
             current_snapshot: None,
+            installing: false,
         })
     }
 
     /// Read the value stored under `key`.
     pub fn get(&self, key: &str) -> io::Result<Option<types_kv::VersionedValue>> {
+        self.check_not_fenced()?;
         read_value(self.active.db(), key)
     }
 
     /// Read the complete logical application state.
     pub fn data(&self) -> io::Result<BTreeMap<String, types_kv::VersionedValue>> {
+        self.check_not_fenced()?;
         let db = self.active.db();
         let data = column_family(db, "sm_data")?;
         let mut result = BTreeMap::new();
@@ -97,11 +107,23 @@ where C: RaftTypeConfig
     }
 
     fn get_meta(&self) -> io::Result<SnapshotMetaOf<C>> {
+        self.check_not_fenced()?;
         read_meta::<C>(self.active.db())
+    }
+
+    /// Fail when a dropped snapshot installation may have selected another generation.
+    fn check_not_fenced(&self) -> io::Result<()> {
+        if self.installing {
+            return Err(io::Error::other(
+                "a dropped snapshot installation may have changed CURRENT; reopen the state machine",
+            ));
+        }
+        Ok(())
     }
 
     /// Capture a checkpoint of the active database on a blocking thread.
     async fn checkpoint_active_db(&self) -> io::Result<SnapshotOf<C, RocksSnapshotData>> {
+        self.check_not_fenced()?;
         let active = Arc::clone(&self.active);
         let base_dir = self.base_dir.clone();
         C::spawn_blocking(move || checkpoint_snapshot::<C>(active.db(), &base_dir)).await?
@@ -127,6 +149,7 @@ where C: RaftTypeConfig<
 
     async fn apply<Strm>(&mut self, mut entries: Strm) -> Result<(), io::Error>
     where Strm: Stream<Item = Result<EntryResponder<C>, io::Error>> + Unpin + OptionalSend {
+        self.check_not_fenced()?;
         let db = self.active.db();
         let mut batch = rocksdb::WriteBatch::default();
         let mut last_applied_log = None;
@@ -236,19 +259,19 @@ where C: RaftTypeConfig<
         meta: &SnapshotMetaOf<C>,
         snapshot: Self::SnapshotData,
     ) -> Result<(), io::Error> {
+        self.check_not_fenced()?;
         let base_dir = self.base_dir.clone();
         let received = snapshot.clone();
-        let candidate = C::spawn_blocking(move || ActiveDb::from_snapshot(&base_dir, &received)).await??;
+        let expected = meta.clone();
 
-        let stored_meta = read_meta::<C>(candidate.db())?;
-        if &stored_meta != meta {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "snapshot metadata does not match its database",
-            ));
-        }
+        // Prepare, verify, and select the candidate on one blocking thread, so a slow sync does
+        // not stall the executor. The previous generation stays live and retained until the
+        // job returns; the flag fences this state machine if the installation is dropped first.
+        self.installing = true;
+        let published = C::spawn_blocking(move || publish_snapshot::<C>(&base_dir, &received, &expected)).await;
+        self.installing = false;
+        let candidate = published??;
 
-        candidate.make_current(&self.base_dir)?;
         self.active.mark_for_removal();
         self.active = candidate;
 
@@ -260,8 +283,37 @@ where C: RaftTypeConfig<
     }
 
     async fn get_current_snapshot(&mut self) -> Result<Option<SnapshotOf<C, Self::SnapshotData>>, io::Error> {
+        self.check_not_fenced()?;
         Ok(self.current_snapshot.clone())
     }
+}
+
+/// Open a writable copy of `snapshot` as a new generation, check that it holds `meta`, and
+/// durably point `CURRENT` at it.
+///
+/// It copies a checkpoint and syncs files, so it runs on a blocking thread. An error after
+/// `CURRENT` was replaced keeps the candidate on disk, beside the previous generation, for
+/// startup to resolve.
+fn publish_snapshot<C>(
+    base_dir: &Path,
+    snapshot: &RocksSnapshotData,
+    meta: &SnapshotMetaOf<C>,
+) -> io::Result<Arc<ActiveDb>>
+where
+    C: RaftTypeConfig,
+{
+    let candidate = ActiveDb::from_snapshot(base_dir, snapshot)?;
+
+    let stored_meta = read_meta::<C>(candidate.db())?;
+    if &stored_meta != meta {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "snapshot metadata does not match its database",
+        ));
+    }
+
+    candidate.make_current(base_dir)?;
+    Ok(candidate)
 }
 
 /// Capture a checkpoint of `db` and describe it with the metadata `db` holds.

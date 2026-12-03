@@ -60,7 +60,7 @@ async fn snapshot_restores_validated_archive_handles() -> anyhow::Result<()> {
     cluster.wait_applied(response.log_id.index()).await?;
 
     tracing::info!("restore a versioned snapshot frame into a fresh state machine");
-    {
+    let (meta, data, retained) = {
         let mut source = cluster.nodes[&1].1.clone();
         let snapshot = source.build_snapshot().await?;
         let frame = Codec::encode(&(snapshot.meta.clone(), snapshot.snapshot.into_inner()))?;
@@ -74,6 +74,22 @@ async fn snapshot_restores_validated_archive_handles() -> anyhow::Result<()> {
         assert_eq!(meta.last_membership, membership);
         let retained: Snapshot = restored.get_current_snapshot().await?.unwrap();
         assert_eq!(meta, retained.meta);
+        (meta, data, retained)
+    };
+
+    tracing::info!(
+        last_log_id = ?meta.last_log_id,
+        "forward the retained snapshot to a second fresh state machine"
+    );
+    {
+        let mut forwarded = StateMachine::default();
+        forwarded.install_snapshot(&retained.meta, retained.snapshot).await?;
+        let forwarded_data = forwarded.get("key").await.unwrap();
+        assert_eq!(data.bytes(), forwarded_data.bytes());
+        assert_eq!("snapshot value", forwarded_data.archived().value.as_str());
+        let (applied, membership) = forwarded.applied_state().await?;
+        assert_eq!(meta.last_log_id, applied);
+        assert_eq!(meta.last_membership, membership);
     }
     cluster.shutdown().await
 }

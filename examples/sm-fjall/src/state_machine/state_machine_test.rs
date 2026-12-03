@@ -123,9 +123,13 @@ fn built_snapshot_does_not_replace_newer_installed_one() {
 
         let built = builder.build_snapshot().await.unwrap();
         assert_eq!(Some(log_id::<TypeConfig>(1, 1, 1)), built.meta.last_log_id);
+        let data: BTreeMap<String, VersionedValue> = deserialize(built.snapshot.get_ref()).unwrap();
+        assert_eq!(BTreeMap::from([("key".to_string(), versioned("A", 1))]), data);
 
         let current = state_machine.get_current_snapshot().await.unwrap().unwrap();
         assert_eq!(installed.meta, current.meta);
+        let data: BTreeMap<String, VersionedValue> = deserialize(current.snapshot.get_ref()).unwrap();
+        assert_eq!(BTreeMap::from([("key".to_string(), versioned("B", 2))]), data);
     });
 }
 
@@ -150,5 +154,7 @@ fn reopen_restores_state_and_snapshot() {
 
         let current = state_machine.get_current_snapshot().await.unwrap().unwrap();
         assert_eq!(snapshot_meta, current.meta);
+        let data: BTreeMap<String, VersionedValue> = deserialize(current.snapshot.get_ref()).unwrap();
+        assert_eq!(BTreeMap::from([("key".to_string(), versioned("A", 1))]), data);
     });
 }

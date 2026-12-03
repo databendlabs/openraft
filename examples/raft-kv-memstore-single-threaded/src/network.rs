@@ -3,9 +3,11 @@ use std::future::Future;
 use openraft::BasicNode;
 use openraft::OptionalSend;
 use openraft::RaftNetworkFactory;
+use openraft::async_runtime::Select2;
 use openraft::errors::ReplicationClosed;
 use openraft::network::RPCOption;
 use openraft::network::v2::RaftNetworkV2;
+use openraft::type_config::TypeConfigExt;
 
 use crate::NodeId;
 use crate::TypeConfig;
@@ -42,16 +44,23 @@ impl RaftNetworkV2<TypeConfig> for Connection {
     }
 
     /// A real application should replace this method with customized implementation.
+    ///
+    /// Returns `Closed` as soon as `cancel` resolves, without waiting for the target's reply. The
+    /// target may still be installing the snapshot it received.
     async fn full_snapshot(
         &mut self,
         vote: Vote,
         snapshot: Snapshot,
-        _cancel: impl Future<Output = ReplicationClosed> + OptionalSend + 'static,
+        cancel: impl Future<Output = ReplicationClosed> + OptionalSend + 'static,
         _option: RPCOption,
     ) -> Result<SnapshotResponse, StreamingError> {
         let req = (vote, snapshot.meta, snapshot.snapshot.into_inner());
-        let resp = self.router.send(self.target, "/raft/snapshot", req).await?;
-        Ok(resp)
+        let send = self.router.send(self.target, "/raft/snapshot", req);
+
+        match TypeConfig::select2(cancel, send).await {
+            Select2::First(closed) => Err(StreamingError::Closed(closed)),
+            Select2::Second(resp) => Ok(resp?),
+        }
     }
 
     async fn vote(&mut self, req: VoteRequest, _option: RPCOption) -> Result<VoteResponse, RPCError> {

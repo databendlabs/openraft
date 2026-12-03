@@ -63,9 +63,12 @@ independently of peer snapshot IDs; `CURRENT` determines recovery selection.
 Apply batches sync application data, progress, and membership before responding.
 Snapshot installation validates the checkpoint's metadata before publishing its
 writable copy. The new generation is retained before replacing `CURRENT`; a
-publication error keeps both possible generations for startup recovery. Cleanup
-failure leaves an orphan that startup can remove after opening the selected
-database. Open each state-machine directory exclusively during recovery.
+publication error keeps both possible generations for startup recovery. The
+copy, check, and `CURRENT` sync run on a blocking thread; dropping an unfinished
+installation leaves the state machine refusing every call until it is reopened,
+because the thread may still replace `CURRENT`. Cleanup failure leaves an
+orphan that startup can remove after opening the selected database. Open each
+state-machine directory exclusively during recovery.
 
 Machine-failure durability requires RocksDB's synced writes and checkpoints,
 atomic rename in the same directory, and a filesystem that honors file and

@@ -95,9 +95,12 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
         if state.last_applied != meta.last_log_id || state.membership != meta.last_membership {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "snapshot metadata mismatch"));
         }
+        // Take both guards, in the order build_snapshot takes them, before assigning either value,
+        // so that a call cancelled while it waits for the snapshot lock changes neither.
         let mut current = self.state.lock().await;
+        let mut current_snapshot = self.snapshot.lock().await;
         *current = state;
-        *self.snapshot.lock().await = Some(Snapshot {
+        *current_snapshot = Some(Snapshot {
             meta: meta.clone(),
             snapshot: io::Cursor::new(bytes),
         });
@@ -106,5 +109,87 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
 
     async fn get_current_snapshot(&mut self) -> io::Result<Option<Snapshot>> {
         Ok(self.snapshot.lock().await.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::pin::pin;
+
+    use openraft::storage::RaftStateMachine;
+    use openraft::vote::RaftLeaderId;
+
+    use super::StateMachine;
+    use crate::ArchiveBuffer;
+    use crate::CommittedLeaderId;
+    use crate::LogId;
+    use crate::SnapshotMeta;
+    use crate::codec::Codec;
+    use crate::state::State;
+
+    #[tokio::test]
+    async fn cancelled_install_keeps_state_and_snapshot_paired() -> anyhow::Result<()> {
+        let snapshot_at = |index: u64, value: &str| -> io::Result<(SnapshotMeta, Vec<u8>)> {
+            let mut state = State {
+                last_applied: Some(LogId::new(CommittedLeaderId::new(1, 1), index)),
+                ..State::default()
+            };
+            state.values.insert("key".to_string(), ArchiveBuffer::new("key", value)?);
+            let meta = SnapshotMeta {
+                last_log_id: state.last_applied,
+                last_membership: state.membership.clone(),
+            };
+            Ok((meta, Codec::encode(&state)?))
+        };
+        let (old_meta, old_bytes) = snapshot_at(1, "old")?;
+        let (new_meta, new_bytes) = snapshot_at(2, "new")?;
+        let mut sm = StateMachine::default();
+
+        tracing::info!(
+            index = 1,
+            "install the old snapshot so that state and snapshot have an old value"
+        );
+        sm.install_snapshot(&old_meta, io::Cursor::new(old_bytes)).await?;
+
+        tracing::info!(
+            index = 2,
+            "cancel an install while it waits for the snapshot lock that a reader holds"
+        );
+        {
+            let reader = sm.snapshot.lock().await;
+            let mut installer = sm.clone();
+            {
+                let mut install = pin!(installer.install_snapshot(&new_meta, io::Cursor::new(new_bytes.clone())));
+                assert!(futures::poll!(install.as_mut()).is_pending());
+            }
+            assert_eq!(Some(&old_meta), reader.as_ref().map(|s| &s.meta));
+        }
+
+        tracing::info!(
+            index = 1,
+            "verify the cancelled install left the old state and snapshot"
+        );
+        let previous = {
+            assert_eq!("old", sm.get("key").await.unwrap().archived().value.as_str());
+            assert_eq!(old_meta.last_log_id, sm.applied_state().await?.0);
+            let previous = sm.get_current_snapshot().await?.unwrap();
+            assert_eq!(old_meta, previous.meta);
+            previous
+        };
+
+        tracing::info!(index = 2, "complete the install and verify the new state and snapshot");
+        {
+            sm.install_snapshot(&new_meta, io::Cursor::new(new_bytes.clone())).await?;
+            assert_eq!("new", sm.get("key").await.unwrap().archived().value.as_str());
+            assert_eq!(new_meta.last_log_id, sm.applied_state().await?.0);
+            let current = sm.get_current_snapshot().await?.unwrap();
+            assert_eq!(new_meta, current.meta);
+            assert_eq!(new_bytes, current.snapshot.into_inner());
+
+            let previous: State = Codec::decode(previous.snapshot.get_ref())?;
+            assert_eq!("old", previous.values["key"].archived().value.as_str());
+        }
+        Ok(())
     }
 }
