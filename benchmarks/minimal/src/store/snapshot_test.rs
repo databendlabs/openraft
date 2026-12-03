@@ -1,6 +1,7 @@
+use std::collections::BTreeSet;
+
 use futures::FutureExt;
 use futures::stream;
-use maplit::btreeset;
 use openraft::impls::Membership;
 use openraft::testing::blank_ent;
 use openraft::testing::log_id;
@@ -142,7 +143,7 @@ async fn mismatched_metadata_keeps_the_installed_snapshot() -> anyhow::Result<()
     tracing::info!("install data applied through 20 with metadata of another membership config: it fails");
     {
         let stored_log_id = *meta_20.last_membership.log_id();
-        let membership = Membership::new_with_defaults(vec![btreeset! {1, 2, 3}], []);
+        let membership = Membership::new_with_defaults(vec![BTreeSet::from([1, 2, 3])], []);
         let meta = SnapshotMetaOf::<TypeConfig> {
             last_membership: StoredMembershipOf::<TypeConfig>::new(stored_log_id, membership),
             ..meta_20.clone()

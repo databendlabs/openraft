@@ -659,6 +659,7 @@ dependencies = [
  "openraft-rt",
  "openraft-rt-tokio",
  "peel-off",
+ "pin-project-lite",
  "quorum-set",
  "rand 0.10.1",
  "serde",

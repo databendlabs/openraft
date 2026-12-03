@@ -465,6 +465,9 @@ clippy-bench-minimal:
 	cargo clippy --no-deps --manifest-path benchmarks/minimal/Cargo.toml --no-default-features --features realistic-profiles --all-targets -- -D warnings
 	cargo clippy --no-deps --manifest-path benchmarks/minimal/Cargo.toml --no-default-features --features apply-pipeline --all-targets -- -D warnings
 	cargo clippy --no-deps --manifest-path benchmarks/minimal/Cargo.toml --features apply-pipeline,realistic-profiles --all-targets -- -D warnings
+	@# The profiler builds that benchmarks/minimal/README.md documents.
+	cargo clippy --no-deps --manifest-path benchmarks/minimal/Cargo.toml --features flamegraph --all-targets -- -D warnings
+	RUSTFLAGS="--cfg tokio_unstable" cargo clippy --no-deps --manifest-path benchmarks/minimal/Cargo.toml --features tokio-console --all-targets -- -D warnings
 
 # Separate-process durable benchmark; RocksDB is opt-in for node builds.
 verify-bench-durable:
