@@ -1,12 +1,8 @@
-use std::time::Duration;
-
 use anyhow::Result;
 use maplit::btreemap;
 use maplit::btreeset;
 use openraft::Config;
 use openraft::ServerState;
-use openraft::type_config::TypeConfigExt;
-use openraft_memstore::TypeConfig;
 #[allow(unused_imports)]
 use pretty_assertions::assert_eq;
 #[allow(unused_imports)]
@@ -147,8 +143,11 @@ async fn leader_metrics() -> Result<()> {
 
     tracing::info!(log_index, "--- let node-1 to elect to take leadership from node-0");
     {
-        // Let the leader lease expire
-        TypeConfig::sleep(Duration::from_millis(700)).await;
+        tracing::info!(
+            log_index,
+            "--- wait for the leases on voters 0, the leader, to 3 to expire"
+        );
+        router.wait_lease_expired([0, 1, 2, 3]).await?;
 
         n1.trigger().elect(false).await?;
         n1.wait(timeout()).state(ServerState::Leader, "node-1 becomes leader").await?;

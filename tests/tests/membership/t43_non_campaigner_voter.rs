@@ -21,6 +21,7 @@ use crate::fixtures::WAIT_TIMEOUT;
 use crate::fixtures::custom_membership::TestCluster;
 use crate::fixtures::custom_membership::cluster_config;
 use crate::fixtures::ut_harness;
+use crate::fixtures::wait_lease_expired;
 
 openraft::declare_raft_types!(
     TypeConfig:
@@ -80,9 +81,9 @@ async fn non_campaigner_voter_leads_only_through_transfer() -> Result<()> {
     {
         cluster.cut_links(btreeset! {(1, 2), (1, 3)});
 
-        // `leader_lease` equals `election_timeout_max`, see `EngineConfig::new`.
-        let leader_lease = Duration::from_millis(cluster.raft(1).config().election_timeout_max);
-        TypeConfig::sleep(leader_lease + Duration::from_millis(200)).await;
+        for node_id in [2, 3] {
+            wait_lease_expired(&cluster.raft(node_id)).await?;
+        }
     }
 
     tracing::info!("--- node 2 wins term 2 with the vote of node 3, and commits its blank entry through node 3");

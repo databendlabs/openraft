@@ -139,8 +139,8 @@ async fn get_read_log_id() -> Result<()> {
     });
     let blocked_to_n0 = router.add_rpc_rule(rule);
 
-    // Expire current leader
-    TypeConfig::sleep(Duration::from_millis(200)).await;
+    tracing::info!("--- wait for the leases on nodes 0, the leader, and 1 to expire");
+    router.wait_lease_expired([0, 1]).await?;
 
     tracing::info!("--- let node 1 to become leader, append a blank log");
     let n1 = router.get_raft_handle(&1).unwrap();

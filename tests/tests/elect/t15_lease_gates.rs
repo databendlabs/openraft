@@ -15,8 +15,6 @@ use crate::fixtures::ut_harness;
 
 const ELECTION_TIMEOUT_MIN: u64 = 150;
 const ELECTION_TIMEOUT_MAX: u64 = 151;
-/// `leader_lease` equals `election_timeout_max`, see `EngineConfig::new`.
-const LEADER_LEASE: Duration = Duration::from_millis(ELECTION_TIMEOUT_MAX);
 /// Long enough for a Pre-Vote round and any election it could start to have shown up.
 const ELECTION_OBSERVATION: Duration = Duration::from_millis(ELECTION_TIMEOUT_MAX * 2);
 const WAIT_TIMEOUT: Duration = Duration::from_millis(5_000);
@@ -33,26 +31,6 @@ fn config() -> Result<Config> {
     }
     .validate()?;
     Ok(config)
-}
-
-/// Wait until `node`'s local `state.vote` lease has expired: its `vote_last_modified` stops
-/// advancing once heartbeats are blocked, so poll until `now` has passed it by the lease.
-async fn wait_vote_lease_expired(router: &RaftRouter, node: u64) -> Result<()> {
-    for _ in 0..200 {
-        let last_modified = router.with_raft_state(node, |state| state.vote_last_modified()).await?;
-        let now = TypeConfig::now();
-
-        let expired = match last_modified {
-            Some(last_modified) => now > last_modified + LEADER_LEASE,
-            None => true,
-        };
-        if expired {
-            return Ok(());
-        }
-
-        TypeConfig::sleep(Duration::from_millis(20)).await;
-    }
-    anyhow::bail!("node {} vote lease did not expire in time", node);
 }
 
 /// A leader that a quorum keeps acking rejects votes, so a manual Pre-Vote election from a
@@ -94,7 +72,7 @@ async fn manual_pre_vote_from_lease_expired_follower() -> Result<()> {
     {
         let rule = RpcRule::new(0, 1, RpcKind::AppendEntries);
         router.add_rpc_rule(rule);
-        wait_vote_lease_expired(&router, 1).await?;
+        router.wait_lease_expired([1]).await?;
     }
 
     tracing::info!(log_index, "--- refresh node 0's quorum-ack lease through node 2");
@@ -181,7 +159,7 @@ async fn manual_pre_vote_from_healthy_follower_with_stale_peer() -> Result<()> {
     {
         let rule = RpcRule::new(0, 2, RpcKind::AppendEntries);
         router.add_rpc_rule(rule);
-        wait_vote_lease_expired(&router, 2).await?;
+        router.wait_lease_expired([2]).await?;
     }
 
     tracing::info!(

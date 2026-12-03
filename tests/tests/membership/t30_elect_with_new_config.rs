@@ -1,10 +1,6 @@
-use std::time::Duration;
-
 use anyhow::Result;
 use openraft::Config;
 use openraft::LogIdOptionExt;
-use openraft::type_config::TypeConfigExt;
-use openraft_memstore::TypeConfig;
 
 use crate::fixtures::RaftRouter;
 use crate::fixtures::ut_harness;
@@ -39,7 +35,7 @@ async fn leader_election_after_changing_0_to_01234() -> Result<()> {
     );
     {
         router.set_network_error(0, true);
-        TypeConfig::sleep(Duration::from_millis(700)).await;
+        router.wait_lease_expired([1, 2, 3, 4]).await?;
 
         let node_1 = router.get_raft_handle(&1)?;
         node_1.trigger().elect(false).await?;

@@ -1,9 +1,5 @@
-use std::time::Duration;
-
 use anyhow::Result;
 use openraft::Config;
-use openraft::type_config::TypeConfigExt;
-use openraft_memstore::TypeConfig;
 
 use crate::fixtures::Node;
 use crate::fixtures::RaftRouter;
@@ -45,8 +41,11 @@ async fn append_entries_backoff_rejoin() -> Result<()> {
 
     tracing::info!(log_index, "--- elect node-1");
     {
-        // Timeout leader lease otherwise vote-request will be rejected by node-2
-        TypeConfig::sleep(Duration::from_millis(1_000)).await;
+        tracing::info!(
+            log_index,
+            "--- wait for node 0's lease to expire on nodes 1 and 2, or node 2 rejects the vote"
+        );
+        router.wait_lease_expired([1, 2]).await?;
 
         n1.trigger().elect(false).await?;
         n1.wait(timeout())

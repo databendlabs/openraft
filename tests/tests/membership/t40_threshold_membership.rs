@@ -27,6 +27,7 @@ use crate::fixtures::custom_membership::TestCluster;
 use crate::fixtures::custom_membership::TestConfig;
 use crate::fixtures::custom_membership::cluster_config;
 use crate::fixtures::ut_harness;
+use crate::fixtures::wait_lease_expired;
 
 openraft::declare_raft_types!(
     StdConfig:
@@ -122,9 +123,9 @@ where
     {
         cluster.cut_links(btreeset! {(1, 2), (1, 3), (1, 4), (1, 5)});
 
-        // `leader_lease` equals `election_timeout_max`, see `EngineConfig::new`.
-        let leader_lease = Duration::from_millis(cluster.raft(1).config().election_timeout_max);
-        C::sleep(leader_lease + Duration::from_millis(200)).await;
+        for node_id in 2..=5 {
+            wait_lease_expired(&cluster.raft(node_id)).await?;
+        }
     }
 
     tracing::info!("--- node 3 campaigns in term 2; nodes 4 and 5 vote for it, node 2 refuses because node 3 lacks x");

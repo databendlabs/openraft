@@ -20,6 +20,7 @@ use crate::fixtures::custom_membership::TestCluster;
 use crate::fixtures::custom_membership::TestConfig;
 use crate::fixtures::custom_membership::cluster_config;
 use crate::fixtures::ut_harness;
+use crate::fixtures::wait_lease_expired;
 
 /// Each of nodes 1, 2 and 3 alone is a write quorum. The only read quorum holds all three nodes,
 /// so every read quorum meets every write quorum.
@@ -150,9 +151,9 @@ where
     {
         cluster.raft(1).trigger().transfer_leader(4).await?;
 
-        // `leader_lease` equals `election_timeout_max`, see `EngineConfig::new`.
-        let leader_lease = Duration::from_millis(cluster.raft(1).config().election_timeout_max);
-        C::sleep(leader_lease + Duration::from_millis(200)).await;
+        for node_id in 1..=3 {
+            wait_lease_expired(&cluster.raft(node_id)).await?;
+        }
     }
 
     tracing::info!("--- node 2 campaigns in term 2, and node 1 votes for it and steps down");

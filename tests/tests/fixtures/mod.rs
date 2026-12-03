@@ -58,6 +58,8 @@ pub mod custom_membership;
 pub mod events;
 mod harness;
 pub use harness::ut_harness;
+mod lease;
+pub use lease::wait_lease_expired;
 pub mod logging;
 mod network;
 mod network_delay;
@@ -891,6 +893,16 @@ impl RaftRouter {
     {
         let r = self.get_raft_handle(&target).unwrap();
         r.with_raft_state(func).await
+    }
+
+    /// Waits until no lease on any node of `ids` makes it refuse another candidate's vote
+    /// request; see [`wait_lease_expired()`].
+    pub async fn wait_lease_expired<I>(&self, ids: I) -> anyhow::Result<()>
+    where I: IntoIterator<Item = MemNodeId> {
+        for id in ids {
+            wait_lease_expired(&self.get_raft_handle(&id)?).await?;
+        }
+        Ok(())
     }
 
     /// Send external request to the particular node.

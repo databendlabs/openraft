@@ -123,8 +123,8 @@ async fn log_progress_with_leader_change() -> Result<()> {
     let n0 = router.get_raft_handle(&0)?;
     n0.shutdown().await?;
 
-    // ensure node 0 is down and leader lease expire
-    TypeConfig::sleep(Duration::from_millis(500)).await;
+    tracing::info!(log_index, "--- wait for node 0's lease to expire on nodes 1 and 2");
+    router.wait_lease_expired([1, 2]).await?;
 
     let n1_clone = router.get_raft_handle(&1)?;
     let handle = TypeConfig::spawn(async move {
@@ -199,8 +199,8 @@ async fn vote_progress_api() -> Result<()> {
         let n0 = router.get_raft_handle(&0)?;
         n0.shutdown().await?;
 
-        // ensure node 0 is down and leader lease expire
-        TypeConfig::sleep(Duration::from_millis(500)).await;
+        tracing::info!("--- wait for node 0's lease to expire on nodes 1 and 2");
+        router.wait_lease_expired([1, 2]).await?;
     }
 
     let candidate_vote = Some(Vote::new(2, 1));

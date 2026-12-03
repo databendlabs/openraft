@@ -145,8 +145,11 @@ async fn first_two_probes_with_quota_zero(n_writes: usize) -> Result<FirstTwoPro
     {
         router.set_append_entries_quota(Some(0));
 
-        // The lease the old leader holds on nodes 0 and 2 has to expire before node 1 can win.
-        TypeConfig::sleep(Duration::from_millis(1_000)).await;
+        tracing::info!(
+            log_index,
+            "--- wait for the leases on nodes 0, the leader, 1 and 2 to expire, so node 1 can win"
+        );
+        router.wait_lease_expired([0, 1, 2]).await?;
     }
 
     tracing::info!(log_index, "--- elect node 1: its progress restarts in probing mode");

@@ -1,10 +1,6 @@
-use std::time::Duration;
-
 use anyhow::Result;
 use openraft::Config;
 use openraft::ServerState;
-use openraft::type_config::TypeConfigExt;
-use openraft_memstore::TypeConfig;
 
 use crate::fixtures::RaftRouter;
 use crate::fixtures::timeout;
@@ -28,8 +24,11 @@ async fn elect_seize_leadership() -> Result<()> {
     let n0 = router.get_raft_handle(&0)?;
     n0.wait(timeout()).state(ServerState::Leader, "node 0 becomes leader").await?;
 
-    tracing::info!(log_index, "--- sleep to wait for leadership to expire");
-    TypeConfig::sleep(Duration::from_secs(2)).await;
+    tracing::info!(
+        log_index,
+        "--- wait for the leases on nodes 0, the leader, 1 and 2 to expire"
+    );
+    router.wait_lease_expired([0, 1, 2]).await?;
 
     tracing::info!(log_index, "--- trigger election on node 1");
     {

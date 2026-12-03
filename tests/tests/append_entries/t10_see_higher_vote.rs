@@ -35,8 +35,8 @@ async fn append_sees_higher_vote() -> Result<()> {
 
     tracing::info!(log_index, "--- upgrade vote on node-1");
     {
-        // Let leader lease expire
-        TypeConfig::sleep(Duration::from_millis(800)).await;
+        tracing::info!(log_index, "--- wait for node 0's lease to expire on node 1");
+        router.wait_lease_expired([1]).await?;
 
         // Re-establish node-0's quorum lease through node-2 while node-1 remains isolated.
         let refresh_started = TypeConfig::now();

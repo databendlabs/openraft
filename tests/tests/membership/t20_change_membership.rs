@@ -341,7 +341,7 @@ async fn uncommitted_leader_log_blocks_the_change() -> anyhow::Result<()> {
         election_timeout_max: 501,
         ..Default::default()
     };
-    let mut router = RaftRouter::new(config.clone())?;
+    let mut router = RaftRouter::new(config)?;
 
     let log_index = router.new_cluster([0, 1, 2], [3]).await?;
     let old_leader = router.get_raft_handle(&0)?;
@@ -440,8 +440,7 @@ async fn uncommitted_leader_log_blocks_the_change() -> anyhow::Result<()> {
     );
     {
         router.set_network_error(1, true);
-        let leader_lease = Duration::from_millis(config.election_timeout_max);
-        TypeConfig::sleep(leader_lease).await;
+        router.wait_lease_expired([1]).await?;
 
         let forward = ForwardToLeader::empty().with_reason(ForwardReason::LeaseExpired);
         let want = ClientWriteError::ForwardToLeader(forward);

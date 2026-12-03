@@ -192,8 +192,8 @@ async fn on_cluster_leader_change_api() -> Result<()> {
     tracing::info!("--- shutdown node 0 (current leader)");
     router.stop_node(0).await?;
 
-    // Wait for leader lease to expire so other nodes accept new vote
-    TypeConfig::sleep(Duration::from_millis(700)).await;
+    tracing::info!("--- wait for node 0's lease to expire on nodes 1 and 2, so they accept a new vote");
+    router.wait_lease_expired([1, 2]).await?;
 
     tracing::info!("--- trigger election on node 2");
     let n2 = router.get_raft_handle(&2)?;
@@ -226,8 +226,8 @@ async fn on_cluster_leader_change_api() -> Result<()> {
     tracing::info!("--- close the watch handle");
     handle.close().await;
 
-    // Wait for leader lease to expire
-    TypeConfig::sleep(Duration::from_millis(700)).await;
+    tracing::info!("--- wait for the leases on nodes 1 and 2, the leader, to expire");
+    router.wait_lease_expired([1, 2]).await?;
 
     tracing::info!("--- trigger election on node 1 after handle closed (node 2 still running for quorum)");
     n1.trigger().elect(false).await?;
@@ -307,8 +307,8 @@ async fn on_leader_change_api() -> Result<()> {
         assert_eq!(got, vec![]);
     }
 
-    // Wait for leader lease to expire so other nodes accept new vote
-    TypeConfig::sleep(Duration::from_millis(700)).await;
+    tracing::info!("--- wait for the leases on nodes 0, the leader, 1 and 2 to expire");
+    router.wait_lease_expired([0, 1, 2]).await?;
 
     tracing::info!("--- trigger election on node 2");
     let n2 = router.get_raft_handle(&2)?;
@@ -395,8 +395,8 @@ async fn on_leader_change_future_is_awaited() -> Result<()> {
     let got = stopped.get();
     assert_eq!(got, vec![], "stop should not have been called yet");
 
-    // Wait for leader lease to expire
-    TypeConfig::sleep(Duration::from_millis(700)).await;
+    tracing::info!("--- wait for the leases on nodes 0, the leader, 1 and 2 to expire");
+    router.wait_lease_expired([0, 1, 2]).await?;
 
     tracing::info!("--- trigger election on node 2 to cause leadership change");
     let n2 = router.get_raft_handle(&2)?;
@@ -458,8 +458,8 @@ async fn on_cluster_leader_change_future_is_awaited() -> Result<()> {
     let got = callbacks.get();
     assert_eq!(got, vec![()], "callback future should have been awaited");
 
-    // Wait for leader lease to expire
-    TypeConfig::sleep(Duration::from_millis(700)).await;
+    tracing::info!("--- wait for the leases on nodes 0, the leader, 1 and 2 to expire");
+    router.wait_lease_expired([0, 1, 2]).await?;
 
     tracing::info!("--- trigger election on node 2");
     let n2 = router.get_raft_handle(&2)?;
