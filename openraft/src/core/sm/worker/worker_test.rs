@@ -1469,6 +1469,40 @@ async fn missing_entry_fails_with_a_read_error_at_its_index_async() -> anyhow::R
     Ok(())
 }
 
+/// An I/O error from a later chunk of a batch reaches `apply()` after the entries of the earlier
+/// chunks, and the worker reports it as a read error at the chunk's first index.
+#[test]
+fn later_chunk_read_error_fails_with_a_read_error() -> anyhow::Result<()> {
+    UTConfig::<()>::run(later_chunk_read_error_fails_with_a_read_error_async())
+}
+
+async fn later_chunk_read_error_fails_with_a_read_error_async() -> anyhow::Result<()> {
+    let sm = RecordingStateMachine::default();
+    let events = sm.events.clone();
+    let taken = sm.taken.clone();
+    sm.gates.fail("read", 1025);
+    let (cmd_tx, cmd_rx) = UTConfig::<()>::mpsc(16);
+    let (resp_tx, mut resp_rx) = UTConfig::<()>::mpsc(16);
+    let _handle = spawn_worker(sm, cmd_tx.clone(), cmd_rx, resp_tx);
+
+    tracing::info!("--- apply entries 1 to 2000, whose second read, of 1025 to 2000, fails");
+    {
+        let (cmd, _client) = apply_cmd(1, 2000);
+        let sent = cmd_tx.send(cmd).await;
+        assert!(sent.is_ok(), "the worker is running");
+        let result = UTConfig::<()>::timeout(WAIT_TIMEOUT, recv_applied(&mut resp_rx)).await?;
+        let error = result.expect_err("the failed read fails the apply");
+        let error = error.downcast::<StorageError<UTConfig>>()?;
+        let source = io::Error::other("injected read 1025 failure");
+        let source = UTConfig::<()>::err_from_error(&source);
+        let expected = StorageError::read_log_at_index(1025, source);
+        assert_eq!(expected, error, "the worker reports the read error, not an apply error");
+        assert_eq!(1024, taken.load(Ordering::Relaxed), "apply() took the first chunk");
+        assert_eq!(vec!["read [1,1024]", "read [1025,2000]"], event_snapshot(&events));
+    }
+    Ok(())
+}
+
 /// Takes only the first `take` entries of each `apply()` stream, then returns `Ok`.
 struct EarlyReturnStateMachine {
     take: usize,
