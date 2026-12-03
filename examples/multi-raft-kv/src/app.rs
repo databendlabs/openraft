@@ -99,7 +99,7 @@ impl Node {
             };
 
             // Find the target group
-            let group = match self.groups.get_mut(&group_id) {
+            let group = match self.groups.get(&group_id) {
                 Some(g) => g,
                 None => {
                     let _ = response_tx.send(encode::<Result<(), typ::RaftError>>(Err(typ::RaftError::Fatal(
