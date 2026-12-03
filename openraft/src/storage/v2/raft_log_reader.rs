@@ -190,28 +190,11 @@ where C: RaftTypeConfig
     /// Returns a stream of log entries wrapped in `Result`. I/O errors during reading are
     /// propagated through the stream.
     ///
-    /// # Use by the state-machine worker
+    /// # Use by Openraft
     ///
-    /// The state-machine worker reads committed entries through this method and collects the
-    /// whole stream into memory before it passes the entries to [`RaftStateMachine::apply()`].
-    /// It makes one call at a time. Each call reads one or more whole commit advances: the
-    /// contiguous ones queued when the read starts. The worker reads while the state machine
-    /// applies earlier entries, so a call may run concurrently with `apply()`. A fixed entry
-    /// budget bounds how far reads run ahead of application: a commit advance waits to be read
-    /// until the entries queued before it, and not yet being applied, leave room for it.
-    ///
-    /// When `apply()` returns, the worker merges the read results that are already waiting, as
-    /// long as each continues the range of the one before, and passes them to one `apply()` call.
-    /// That call can therefore cover the entries of several calls to this method. How many calls
-    /// feed one `apply()` call depends on how commit advances arrive, whether each read finishes
-    /// before the next advance arrives, and the entry budget. For example, while one `apply()`
-    /// call runs, three commit advances that each arrive after the previous read finished are
-    /// read with three calls, then applied with one.
-    ///
-    /// Because the worker collects the stream before applying it, streaming entries lazily saves
-    /// neither memory nor latency on this path. Optimize the fixed cost of a call instead, such as
-    /// a seek or a round trip: the worker can pay it once per commit advance, however many entries
-    /// the advance has.
+    /// Openraft does not call this method. The state-machine worker reads the entries it applies
+    /// with [`Self::try_get_log_entries`], in chunks, so an override of this method serves only an
+    /// application that calls it.
     ///
     /// # Default Implementation
     ///
@@ -230,8 +213,10 @@ where C: RaftTypeConfig
     /// at different times. The stream is consistent only for entries that do not change while it
     /// is read, such as committed entries: if the log is truncated and appended between two
     /// chunks, the stream can return entries of both log histories.
-    ///
-    /// [`RaftStateMachine::apply()`]: crate::storage::RaftStateMachine::apply
+    #[since(
+        version = "0.10.3",
+        change = "Openraft no longer calls it to read the entries to apply"
+    )]
     #[since(
         version = "0.10.3",
         change = "the default implementation reads the range in chunks as the stream is polled"
@@ -273,8 +258,17 @@ where C: RaftTypeConfig
     /// - The read operation must be atomic. That is, it should not reflect any state changes that
     ///   occur after the read operation has started.
     ///
+    /// ### Use by the state-machine worker
+    ///
+    /// The state-machine worker reads the committed entries it applies with this method, in
+    /// chunks of up to 1,024 entries. It reads the next chunk while
+    /// [`RaftStateMachine::apply()`] takes the entries of the earlier ones, and its reads stop
+    /// while `apply()` takes none. A chunk must hold every entry of its range: a missing entry
+    /// fails the worker with a read error at its index. A batch of 1,100 entries costs 2 calls.
+    ///
     /// [`RaftLogStorage::append`]: crate::storage::RaftLogStorage::append
     /// [`RaftLogStorage::purge`]: crate::storage::RaftLogStorage::purge
+    /// [`RaftStateMachine::apply()`]: crate::storage::RaftStateMachine::apply
     async fn try_get_log_entries<RB: RangeBounds<u64> + Clone + Debug + OptionalSend>(
         &mut self,
         range: RB,
