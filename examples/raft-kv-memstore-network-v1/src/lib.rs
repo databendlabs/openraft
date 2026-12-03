@@ -55,13 +55,7 @@ pub async fn new_raft_node(node_id: NodeId, api_addr: String, raft_addr: String)
 
     let raft = openraft::Raft::new(node_id, config, network, log_store, state_machine_store.clone()).await.unwrap();
 
-    Arc::new(App {
-        id: node_id,
-        api_addr,
-        raft_addr,
-        raft,
-        data: state_machine_store,
-    })
+    Arc::new(App::new(node_id, api_addr, raft_addr, raft, state_machine_store))
 }
 
 pub async fn run_raft_node(app: Arc<App>) -> std::io::Result<()> {

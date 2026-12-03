@@ -161,18 +161,26 @@ where C: RaftTypeConfig<Node = NodeInfo>
     /// write refused for any reason other than [`ClientWriteError::ForwardToLeader`] is returned
     /// at once.
     ///
+    /// `req` is encoded once, and every attempt sends the same bytes. A request that cannot be
+    /// encoded is returned at once as [`RPCError::Network`], before any attempt is sent, because
+    /// every attempt would fail the same way.
+    ///
     /// When the budget runs out, the last result is returned and the outcome is still unknown.
     /// Resend the same request to learn it.
+    #[since(version = "0.10.3", change = "return a request encoding failure without retrying")]
     #[since(version = "0.10.2")]
     pub async fn write_with_retries(
         &self,
         req: &C::D,
     ) -> Result<Result<ClientWriteResponse<C>, ClientWriteError<C>>, RPCError<C>> {
         let deadline = Instant::now() + OPERATION_TIMEOUT;
+        let body = Self::encode(req)?;
 
         loop {
+            log::debug!("app-http client: start, send to write; request: {:?}", req);
+
             let attempt_deadline = deadline.min(Instant::now() + WRITE_ATTEMPT_TIMEOUT);
-            let res = self.send_until("write", Some(req), attempt_deadline).await;
+            let res = self.send_encoded_until("write", Some(body.clone()), attempt_deadline).await;
 
             match &res {
                 Ok(Ok(_)) => return res,

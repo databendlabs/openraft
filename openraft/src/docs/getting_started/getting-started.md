@@ -627,13 +627,13 @@ pub async fn start_example_raft_node(node_id: NodeId, api_addr: String, raft_add
 
     let raft = openraft::Raft::new(node_id, config, network, log_store, state_machine_store.clone()).await.unwrap();
 
-    let app = Arc::new(App {
-        id: node_id,
-        api_addr: api_addr.clone(),
-        raft_addr: raft_addr.clone(),
+    let app = Arc::new(App::new(
+        node_id,
+        api_addr.clone(),
+        raft_addr.clone(),
         raft,
-        data: state_machine_store,
-    });
+        state_machine_store,
+    ));
 
     // Raft RPCs from peer nodes: `/append`, `/vote`, `/snapshot`, ...
     let raft_server = network_v2_http::Server::new(app.raft.clone()).run(raft_addr);

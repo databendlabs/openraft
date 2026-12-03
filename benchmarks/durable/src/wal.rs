@@ -37,13 +37,13 @@ async fn app(options: &Options, faults: Arc<Faults>) -> std::io::Result<Arc<App>
     let raft = openraft::Raft::new(options.id, Arc::new(config), network, log, machine)
         .await
         .map_err(std::io::Error::other)?;
-    let app = App {
-        id: options.id,
-        api_addr: options.api_addr.clone(),
-        raft_addr: options.raft_addr.clone(),
+    let app = App::new(
+        options.id,
+        options.api_addr.clone(),
+        options.raft_addr.clone(),
         raft,
         data,
-    };
+    );
     Ok(Arc::new(app))
 }
 

@@ -3,8 +3,11 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use bytes::Bytes;
+use http_body_util::BodyExt;
 use http_body_util::Full;
+use hyper::Request;
 use hyper::Response;
+use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
@@ -285,20 +288,30 @@ async fn write_returns_a_discarded_write_without_resending_it() {
 }
 
 /// Answer the `n`th request with the `n`th of `answers`, a status code and a body, and every later
-/// request with the last one.
-fn serve_in_order(listener: TcpListener, answers: Vec<(u16, String)>, calls: Arc<AtomicUsize>) -> JoinHandle<()> {
+/// request with the last one. Record the body of each request in `requests`.
+fn serve_in_order(
+    listener: TcpListener,
+    answers: Vec<(u16, String)>,
+    requests: Arc<Mutex<Vec<Bytes>>>,
+) -> JoinHandle<()> {
     let answers = Arc::new(answers);
     tokio::spawn(async move {
         loop {
             let (stream, _) = listener.accept().await.unwrap();
             let answers = answers.clone();
-            let calls = calls.clone();
+            let requests = requests.clone();
             tokio::spawn(async move {
-                let service = service_fn(move |_| {
-                    let call = calls.fetch_add(1, Ordering::SeqCst);
-                    let (status, body) = answers[call.min(answers.len() - 1)].clone();
+                let service = service_fn(move |request: Request<Incoming>| {
+                    let answers = answers.clone();
+                    let requests = requests.clone();
                     async move {
-                        let response = Response::builder().status(status).body(Full::new(Bytes::from(body))).unwrap();
+                        let body = request.into_body().collect().await.unwrap().to_bytes();
+                        let (status, answer) = {
+                            let mut requests = requests.lock().unwrap();
+                            requests.push(body);
+                            answers[(requests.len() - 1).min(answers.len() - 1)].clone()
+                        };
+                        let response = Response::builder().status(status).body(Full::new(Bytes::from(answer))).unwrap();
                         Ok::<_, HttpInfallible>(response)
                     }
                 });
@@ -334,14 +347,58 @@ async fn write_with_retries_resends_a_discarded_write_to_the_named_leader() {
 async fn write_with_retries_resends_a_write_whose_response_failed() {
     let listener = listener().await;
     let addr = listener.local_addr().unwrap().to_string();
-    let calls = Arc::new(AtomicUsize::new(0));
+    let requests = Arc::new(Mutex::new(Vec::new()));
     let answers = vec![(500, "lost".to_string()), (200, written())];
-    let server = serve_in_order(listener, answers, calls.clone());
+    let server = serve_in_order(listener, answers, requests.clone());
     let client = Client::<C>::new(1, addr);
-    let response = client.write_with_retries(&"value".to_string()).await.unwrap().unwrap();
+    let write = "value".to_string();
+    let response = client.write_with_retries(&write).await.unwrap().unwrap();
     assert_eq!("applied", response.data);
+    let encoded = Bytes::from(serde_json::to_vec(&write).unwrap());
+    let requests = requests.lock().unwrap().clone();
+    assert_eq!(vec![encoded.clone(), encoded], requests);
+    server.abort();
+}
+
+/// A write that fails to encode, counting the attempts to encode it.
+#[derive(Debug, Default, serde::Deserialize)]
+struct UnencodableWrite {
+    #[serde(skip)]
+    encodings: Arc<AtomicUsize>,
+}
+
+impl fmt::Display for UnencodableWrite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "UnencodableWrite")
+    }
+}
+
+impl Serialize for UnencodableWrite {
+    fn serialize<S>(&self, _serializer: S) -> Result<S::Ok, S::Error>
+    where S: serde::Serializer {
+        self.encodings.fetch_add(1, Ordering::SeqCst);
+        Err(serde::ser::Error::custom("encoding failed"))
+    }
+}
+
+openraft::declare_raft_types!(UnencodableConfig: D = UnencodableWrite, Node = NodeInfo);
+
+#[tokio::test]
+async fn write_with_retries_returns_an_encoding_failure_at_once() {
+    let listener = listener().await;
+    let addr = listener.local_addr().unwrap().to_string();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let server = serve(listener, written(), Duration::ZERO, calls.clone());
+    let client = Client::<UnencodableConfig>::new(1, addr);
+    let write = UnencodableWrite::default();
+    let error = client.write_with_retries(&write).await.unwrap_err();
+    assert!(matches!(error, RPCError::Network(_)));
+    let message = error.to_string();
+    assert!(message.contains("encoding failed"));
+    let encodings = write.encodings.load(Ordering::SeqCst);
+    assert_eq!(1, encodings);
     let calls = calls.load(Ordering::SeqCst);
-    assert_eq!(2, calls);
+    assert_eq!(0, calls);
     server.abort();
 }
 

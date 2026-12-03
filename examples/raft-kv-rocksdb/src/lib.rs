@@ -104,13 +104,7 @@ impl RaftNode {
             .await
             .map_err(std::io::Error::other)?;
 
-        let app = Arc::new(App {
-            id: node_id,
-            api_addr,
-            raft_addr,
-            raft,
-            data: (),
-        });
+        let app = Arc::new(App::new(node_id, api_addr, raft_addr, raft, ()));
 
         Ok(Self { app, state_machine_dir })
     }

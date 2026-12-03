@@ -40,13 +40,7 @@ async fn node(id: u64, base: u16) -> TestNode {
     let (raft, data) = new_raft_node(id, config).await;
     let api_addr = format!("127.0.0.1:{}", base + id as u16);
     let raft_addr = format!("127.0.0.1:{}", base + 100 + id as u16);
-    let app = Arc::new(App {
-        id,
-        api_addr: api_addr.clone(),
-        raft_addr: raft_addr.clone(),
-        raft,
-        data,
-    });
+    let app = Arc::new(App::new(id, api_addr.clone(), raft_addr.clone(), raft, data));
     let block_append = Arc::new(AtomicBool::new(false));
     let gate = block_append.clone();
     let raft_server =
