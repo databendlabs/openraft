@@ -128,8 +128,11 @@ impl Instruments {
     /// This uses the global meter provider configured by the application.
     /// Make sure to configure the OpenTelemetry SDK before calling this.
     pub fn new() -> Self {
-        let meter = global::meter(METER_NAME);
+        Self::with_meter(global::meter(METER_NAME))
+    }
 
+    /// Creates the instruments on `meter`.
+    fn with_meter(meter: Meter) -> Self {
         let apply_batch_size = meter
             .u64_histogram("openraft.log.apply.batch_size")
             .with_description("Distribution of log entry counts per successful state machine apply() call")

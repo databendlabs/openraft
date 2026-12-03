@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use bytes::Bytes;
 use openraft::NodeInfo;
 use openraft::RaftMetrics;
 use openraft::RaftTypeConfig;
@@ -319,17 +320,41 @@ where C: RaftTypeConfig<Node = NodeInfo>
         Resp: Serialize + DeserializeOwned,
         Err: std::error::Error + Serialize + DeserializeOwned,
     {
-        let operation = async {
-            log::debug!("app-http client: start, send to {}; request: {:?}", uri, req);
+        log::debug!("app-http client: start, send to {}; request: {:?}", uri, req);
 
+        let body = req.map(Self::encode).transpose()?;
+        self.send_encoded_until(uri, body, deadline).await
+    }
+
+    /// Encode `req` as the JSON body of a request.
+    fn encode<Req>(req: &Req) -> Result<Bytes, RPCError<C>>
+    where Req: Serialize {
+        let body = serde_json::to_vec(req).map_err(|error| RPCError::Network(NetworkError::new(&error)))?;
+        Ok(Bytes::from(body))
+    }
+
+    /// Send `body`, a request encoded by [`Self::encode`], to the leader node, and give up at
+    /// `deadline`.
+    ///
+    /// It sends out a POST request if `body` is Some. Otherwise a GET request.
+    async fn send_encoded_until<Resp, Err>(
+        &self,
+        uri: &str,
+        body: Option<Bytes>,
+        deadline: Instant,
+    ) -> Result<Result<Resp, Err>, RPCError<C>>
+    where
+        Resp: Serialize + DeserializeOwned,
+        Err: std::error::Error + Serialize + DeserializeOwned,
+    {
+        let operation = async {
             let (_leader_id, url) = {
                 let t = self.leader.lock().unwrap();
                 let target_addr = &t.1;
                 (t.0.clone(), format!("http://{}/{}", target_addr, uri))
             };
 
-            let resp = if let Some(r) = req {
-                let body = serde_json::to_vec(r).map_err(|error| RPCError::Network(NetworkError::new(&error)))?;
+            let resp = if let Some(body) = body {
                 self.inner.post(url.clone()).header(reqwest::header::CONTENT_TYPE, "application/json").body(body)
             } else {
                 self.inner.get(url.clone())

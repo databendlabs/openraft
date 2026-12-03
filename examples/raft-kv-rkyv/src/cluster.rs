@@ -33,7 +33,13 @@ impl Cluster {
     }
 
     async fn start(directory: Option<&Path>) -> anyhow::Result<Self> {
-        let network = Network::default();
+        let cluster = Self::open(directory).await?;
+        cluster.bootstrap().await?;
+        Ok(cluster)
+    }
+
+    /// Starts nodes 1, 2 and 3 on one network, with the membership that their logs hold.
+    async fn open(directory: Option<&Path>) -> anyhow::Result<Self> {
         let config = Arc::new(
             Config {
                 enable_tick: false,
@@ -51,24 +57,45 @@ impl Cluster {
             }
             .validate()?,
         );
-        let mut nodes = BTreeMap::new();
+        let mut cluster = Self {
+            nodes: BTreeMap::new(),
+            network: Network::default(),
+            config,
+        };
         for id in 1..=3 {
-            let log = match directory {
-                None => LogStore::default(),
-                Some(directory) => {
-                    let path = directory.join(id.to_string());
-                    std::fs::create_dir_all(&path)?;
-                    std::fs::File::open(directory)?.sync_all()?;
-                    LogStore::open(&path)?
-                }
-            };
-            let state = StateMachine::default();
-            let raft = Raft::new(id, config.clone(), network.clone(), log.clone(), state.clone()).await?;
-            network.insert(id, raft.clone()).await;
-            nodes.insert(id, (raft, state, log));
+            cluster.open_node(id, directory).await?;
         }
-        let cluster = Self { nodes, network, config };
-        let leader = &cluster.nodes[&1].0;
+        Ok(cluster)
+    }
+
+    /// Starts node `id` with a fresh state machine and its log in `directory`, or in memory.
+    async fn open_node(&mut self, id: u64, directory: Option<&Path>) -> anyhow::Result<()> {
+        let log = match directory {
+            None => LogStore::default(),
+            Some(directory) => {
+                let path = directory.join(id.to_string());
+                std::fs::create_dir_all(&path)?;
+                std::fs::File::open(directory)?.sync_all()?;
+                LogStore::open(&path)?
+            }
+        };
+        let state = StateMachine::default();
+        let raft = Raft::new(
+            id,
+            self.config.clone(),
+            self.network.clone(),
+            log.clone(),
+            state.clone(),
+        )
+        .await?;
+        self.network.insert(id, raft.clone()).await;
+        self.nodes.insert(id, (raft, state, log));
+        Ok(())
+    }
+
+    /// Makes node 1 the leader, and adds voters 2 and 3 when node 1 is not initialized.
+    async fn bootstrap(&self) -> anyhow::Result<()> {
+        let leader = &self.nodes[&1].0;
         if leader.is_initialized().await? {
             leader.trigger().elect(false).await?;
             // A reopened node starts as a follower, so Leader state proves it won this election.
@@ -77,7 +104,7 @@ impl Cluster {
                 .wait(Some(Duration::from_secs(5)))
                 .leader_with_quorum_acked(None, "recovered leader can accept writes")
                 .await?;
-            return Ok(cluster);
+            return Ok(());
         }
         leader.initialize(BTreeSet::from([1])).await?;
         leader.wait(Some(Duration::from_secs(5))).current_leader(1, "initial leader").await?;
@@ -85,7 +112,7 @@ impl Cluster {
             leader.add_learner(id, EmptyNode {}, true).await?;
         }
         leader.change_membership(BTreeSet::from([1, 2, 3]), false).await?;
-        Ok(cluster)
+        Ok(())
     }
 
     pub(crate) async fn stop_node(&mut self, id: u64) -> anyhow::Result<()> {
