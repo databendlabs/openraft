@@ -18,9 +18,13 @@ cargo run --manifest-path examples/raft-kv-rkyv/Cargo.toml -- --data-dir /tmp/ra
 Persistent mode additionally stops node 3, drops its log store and state machine,
 reopens its disk image, and prints `restarted node 3: hello = archive-backed world`.
 Running it again against the same directory recovers all three nodes, elects node
-1 explicitly, and writes the same key and value again. Ticking, automatic elections,
-heartbeats, automatic leader restoration, and automatic snapshots are disabled to
-make the example deterministic. Recovery runs one election round on node 1 and never
+1 explicitly, and writes the same key and value again. If an earlier run stopped
+before all three nodes were voters, recovery first adds the missing learners and
+voters, from the membership in node 1's log. A directory whose membership the
+bootstrap never writes, such as one without voter 1, fails with an error that names
+that membership. Ticking, automatic elections, heartbeats, automatic leader
+restoration, and automatic snapshots are disabled to make the example
+deterministic. Recovery runs one election round on node 1 and never
 retries it, so it assumes node 1 was the last leader, which holds for every
 directory this example writes. A restarted follower of another leader would reject
 that round during its startup lease (`election_timeout_max`), and recovery would
@@ -182,6 +186,10 @@ amplification while preserving the same entry/payload and recovery contracts.
   with a recomputed frame checksum are rejected on reopen.
 - A voter restarts with a fresh state machine, replays its persisted committed prefix,
   and catches up after missing a write. A full cluster restart also recovers values.
+- Reopening a directory whose bootstrap stopped with voter 1 alone, with learners
+  added, or in the joint config ends with voters 1, 2 and 3 that all apply a write.
+  A complete membership gets no new entry, and a membership the bootstrap never
+  writes is rejected. A failed setup shuts down the nodes it started.
 - Retained archive handles survive log removal, file replacement, and store shutdown.
 - Cancelling an async mutation does not split the in-memory image from the published
   one, and a mutation that stops before publication leaves the store fenced.
