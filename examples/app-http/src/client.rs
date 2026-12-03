@@ -199,23 +199,43 @@ where C: RaftTypeConfig<Node = NodeInfo>
         }
     }
 
-    /// Read value by key, in an inconsistent mode.
+    /// Read the value of key `req` through the application's `/read` route, a stale local read.
     ///
-    /// This method may return stale value because it does not force to read on a legal leader.
+    /// [`Server::add_openraft_routes`] does not add this route; the application serves it. In the
+    /// examples, the node that receives the request reads its own state machine without asking a
+    /// leader, so any node answers, and the value may miss writes that already completed. For a
+    /// value that observes every completed write, use [`Self::linearizable_read`] or
+    /// [`Self::follower_read`].
+    ///
+    /// [`Server::add_openraft_routes`]: crate::Server::add_openraft_routes
     pub async fn read(&self, req: &String) -> Result<C::R, RPCError<C>> {
         let res = self.send::<_, _, Infallible>("read", Some(req)).await?;
         Ok(res.unwrap())
     }
 
-    /// Consistent Read value by key, in an inconsistent mode.
+    /// Read the value of key `req` through the application's `/linearizable_read` route, a
+    /// linearizable read: the value observes every write that completed before the read began.
     ///
-    /// This method MUST return consistent value or LinearizableReadError.
+    /// [`Server::add_openraft_routes`] does not add this route; the application serves it. In the
+    /// examples, the route calls [`App::ensure_linearizable`]: the leader confirms its leadership
+    /// with a quorum, by [`ReadPolicy::ReadIndex`], and waits until its state machine applies the
+    /// entries that the read must observe. The route then reads that state machine.
+    ///
+    /// Only the leader serves the read. Another node answers
+    /// [`LinearizableReadError::ForwardToLeader`], which is returned without resending the read,
+    /// and later requests go to the leader it names, when it names one with an address.
+    /// [`Self::linearizable_read_auto_forward`] resends the read to that leader instead. For the
+    /// stale local read that any node serves, see [`Self::read`].
+    ///
+    /// [`Server::add_openraft_routes`]: crate::Server::add_openraft_routes
+    /// [`App::ensure_linearizable`]: crate::App::ensure_linearizable
+    /// [`ReadPolicy::ReadIndex`]: openraft::ReadPolicy::ReadIndex
     pub async fn linearizable_read(&self, req: &String) -> Result<Result<C::R, LinearizableReadError<C>>, RPCError<C>> {
         self.send_with_forwarding("linearizable_read", Some(req), 0).await
     }
 
-    /// Same as linearizable_read() but will automatically forward the request to the current leader
-    /// if the node is not a leader.
+    /// Same as [`Self::linearizable_read`], but resend the read to the leader that a
+    /// [`LinearizableReadError::ForwardToLeader`] names, at most three times.
     pub async fn linearizable_read_auto_forward(
         &self,
         req: &String,
@@ -259,17 +279,28 @@ where C: RaftTypeConfig<Node = NodeInfo>
 
     /// Initialize a cluster of only the node that receives this request.
     ///
-    /// This is the first step to initialize a cluster.
-    /// With a initialized cluster, new node can be added with [`write`].
-    /// Then setup replication with [`add_learner`].
-    /// Then make the new node a member with [`change_membership`].
+    /// The request lists no nodes, so [`App::init`] makes the receiving node the only voter, with
+    /// the Raft and API addresses that node was started with. This is the first step to set up a
+    /// cluster. Next, add each new node as a learner with [`Self::add_learner`], whose request
+    /// carries the node's addresses. Last, make the learners voters with
+    /// [`Self::change_membership`].
+    ///
+    /// [`App::init`]: crate::App::init
     pub async fn init(&self) -> Result<Result<(), InitializeError<C>>, RPCError<C>> {
         self.send("init", Some::<&[(); 0]>(&[])).await
     }
 
-    /// Add a node as learner.
+    /// Add a node as a learner, and wait until the leader considers its log up to date.
     ///
-    /// The node to add has to exist, i.e., being added with `write(ExampleRequest::AddNode{})`
+    /// `req` is the body of the `/add-learner` route. The route that
+    /// [`Server::add_openraft_routes`] adds, [`App::add_learner`], reads an [`AddLearnerRequest`]:
+    /// `node_id` names the node, and `raft_addr` and `api_addr` become the [`NodeInfo`] that the
+    /// membership stores for it. The node needs no earlier registration, such as an application
+    /// write.
+    ///
+    /// [`Server::add_openraft_routes`]: crate::Server::add_openraft_routes
+    /// [`App::add_learner`]: crate::App::add_learner
+    /// [`AddLearnerRequest`]: crate::AddLearnerRequest
     pub async fn add_learner<Req>(
         &self,
         req: &Req,
@@ -282,8 +313,10 @@ where C: RaftTypeConfig<Node = NodeInfo>
 
     /// Change membership to the specified set of nodes.
     ///
-    /// All nodes in `req` have to be already added as learner with [`add_learner`],
-    /// or an error [`LearnerNotFound`] will be returned.
+    /// A node in `req` that is not a voter yet has to be added as a learner first, with
+    /// [`Self::add_learner`], otherwise the change fails with [`LearnerNotFound`].
+    ///
+    /// [`LearnerNotFound`]: openraft::errors::LearnerNotFound
     pub async fn change_membership(
         &self,
         req: &BTreeSet<C::NodeId>,

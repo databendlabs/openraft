@@ -6,33 +6,53 @@
 //!
 //! # Usage
 //!
-//! 1. Add this crate to your `Cargo.toml`:
+//! 1. Add this crate to your `Cargo.toml`. This crate uses the 0.30 release line of
+//!    `opentelemetry`, so the SDK must come from that line too: a meter provider set through
+//!    another line's global API does not reach the recorder.
 //!   ```toml
 //!   [dependencies]
 //!   openraft = "0.10"
-//!   openraft-metrics-otel = "0.1"
+//!   openraft-metrics-otel = "0.10"
 //!   opentelemetry = "0.30"
 //!   opentelemetry_sdk = "0.30"  # For configuring exporters
 //!   ```
 //!
-//! 2. Configure the OpenTelemetry SDK in your application:
-//!   ```rust,ignore
-//!   use opentelemetry_sdk::metrics::MeterProvider;
+//! 2. Set the global meter provider before you create the recorder, because [`Instruments::new()`]
+//!    takes its instruments from the provider that is global at that moment. `exporter` is a push
+//!    exporter, such as the one from `opentelemetry-otlp` or `opentelemetry-stdout`. Keep the
+//!    returned provider, and call its `shutdown()` before the application exits, so that it exports
+//!    the last measurements:
+//!   ```rust
+//!   use opentelemetry_sdk::metrics::PeriodicReader;
+//!   use opentelemetry_sdk::metrics::SdkMeterProvider;
+//!   use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
 //!
-//!   let meter_provider = MeterProvider::builder()
-//!       .with_reader(/* your exporter */)
-//!       .build();
-//!
-//!   opentelemetry::global::set_meter_provider(meter_provider);
+//!   fn init_meter_provider<E>(exporter: E) -> SdkMeterProvider
+//!   where E: PushMetricExporter {
+//!       let reader = PeriodicReader::builder(exporter).build();
+//!       let provider = SdkMeterProvider::builder().with_reader(reader).build();
+//!       opentelemetry::global::set_meter_provider(provider.clone());
+//!       provider
+//!   }
 //!   ```
 //!
 //! 3. Install the recorder in your Raft instance:
-//!   ```rust,ignore
+//!   ```rust
 //!   use std::sync::Arc;
+//!
+//!   use openraft::Raft;
+//!   use openraft::RaftTypeConfig;
+//!   use openraft::errors::Fatal;
+//!   use openraft::storage::RaftStateMachine;
 //!   use openraft_metrics_otel::Instruments;
 //!
-//!   let raft = Raft::new(...).await?;
-//!   raft.set_metrics_recorder(Some(Arc::new(Instruments::new()))).await?;
+//!   async fn install_recorder<C, SM>(raft: &Raft<C, SM>) -> Result<(), Fatal<C>>
+//!   where
+//!       C: RaftTypeConfig,
+//!       SM: RaftStateMachine<C>,
+//!   {
+//!       raft.set_metrics_recorder(Some(Arc::new(Instruments::new()))).await
+//!   }
 //!   ```
 //!
 //! # Metrics
