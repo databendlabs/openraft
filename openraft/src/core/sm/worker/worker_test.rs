@@ -30,7 +30,7 @@ use crate::core::sm::apply_batch::ApplyBatch;
 use crate::core::sm::command_receiver::CommandReceiver;
 use crate::core::sm::handle::Handle;
 use crate::core::sm::worker::Worker;
-use crate::core::sm::worker::intake::Intake;
+use crate::core::sm::worker::feeder::Feeder;
 use crate::core::sm::worker::progress::Progress;
 use crate::core::sm::worker::work::Work;
 use crate::engine::testing::UTConfig;
@@ -726,34 +726,38 @@ async fn full_notification_channel_keeps_read_progress_async() -> anyhow::Result
         assert_eq!(want, got);
     }
 
-    tracing::info!("--- spawn the blocked worker; queue apply [3,3], a function barrier, then apply [4,4]");
+    tracing::info!(
+        "--- spawn the blocked worker and queue apply [3,3]; the feeder takes no command while read [2,2] is held"
+    );
     let _running = UTConfig::<()>::spawn(worker);
-    let send = {
+    let func_send = {
         let (cmd, _rx) = apply_cmd(3, 3);
         let sent = cmd_tx.send(cmd).await;
         assert!(sent.is_ok(), "the worker took apply [2,2] from the command slot");
-        let send = cmd_tx.send(record_func("func"));
-        let sent = UTConfig::<()>::timeout(WAIT_TIMEOUT, send).await?;
-        assert!(sent.is_ok(), "the worker takes apply [3,3] and frees command capacity");
-        let (cmd, _rx) = apply_cmd(4, 4);
-        let send = cmd_tx.send(cmd);
-        let sent = UTConfig::<()>::timeout(WAIT_TIMEOUT, send).await?;
-        let accepted = sent.is_ok();
-        assert!(accepted, "the worker retains the function and frees command capacity");
-        let mut send = Box::pin(cmd_tx.send(record_func("tail_func")));
+        let mut send = Box::pin(cmd_tx.send(record_func("func")));
         let polled = futures_util::poll!(send.as_mut());
-        assert!(polled.is_pending(), "apply [4,4] occupies the only command slot");
+        assert!(polled.is_pending(), "apply [3,3] occupies the only command slot");
         send
     };
 
-    tracing::info!("--- release read [2,2] and drain nothing; the serial reader forwards it and starts read [3,3]");
-    {
+    tracing::info!("--- release read [2,2]; the feeder forwards it, takes apply [3,3] and starts read [3,3]");
+    let send = {
         drop(read_2);
         wait_event(&events, "read [3,3]").await;
         let got = event_snapshot(&events);
         let want = vec!["read [1,1]", "apply [1,1]", "read [2,2]", "done [1,1]", "read [3,3]"];
         assert_eq!(want, got);
-    }
+        let sent = UTConfig::<()>::timeout(WAIT_TIMEOUT, func_send).await?;
+        assert!(sent.is_ok(), "the feeder took apply [3,3] and freed command capacity");
+        let (cmd, _rx) = apply_cmd(4, 4);
+        let mut send = Box::pin(cmd_tx.send(cmd));
+        let polled = futures_util::poll!(send.as_mut());
+        assert!(
+            polled.is_pending(),
+            "the function occupies the only command slot while read [3,3] is held"
+        );
+        send
+    };
 
     tracing::info!("--- drain the notifications while read [3,3] stays held; the applier then applies [2,2]");
     {
@@ -780,7 +784,10 @@ async fn full_notification_channel_keeps_read_progress_async() -> anyhow::Result
     {
         drop(read_3);
         let sent = UTConfig::<()>::timeout(WAIT_TIMEOUT, send).await?;
-        assert!(sent.is_ok(), "the worker frees command capacity");
+        assert!(sent.is_ok(), "the feeder takes the function and frees command capacity");
+        let send = cmd_tx.send(record_func("tail_func"));
+        let sent = UTConfig::<()>::timeout(WAIT_TIMEOUT, send).await?;
+        assert!(sent.is_ok(), "the feeder takes apply [4,4] after the function runs");
         let applied = UTConfig::<()>::timeout(WAIT_TIMEOUT, recv_applied(&mut resp_rx)).await??;
         assert_eq!((3, 4, log_id(1, 0, 3)), applied);
         let applied = UTConfig::<()>::timeout(WAIT_TIMEOUT, recv_applied(&mut resp_rx)).await??;
@@ -1435,12 +1442,12 @@ fn applied_snapshot(applied: &Applied) -> Vec<Vec<LogIdOf<UTConfig>>> {
 }
 
 #[test]
-fn intake_limits_admitted_entries_until_apply_starts() -> anyhow::Result<()> {
-    let test = intake_limits_admitted_entries_until_apply_starts_async();
+fn feeder_limits_admitted_entries_until_apply_starts() -> anyhow::Result<()> {
+    let test = feeder_limits_admitted_entries_until_apply_starts_async();
     UTConfig::<()>::run(test)
 }
 
-async fn intake_limits_admitted_entries_until_apply_starts_async() -> anyhow::Result<()> {
+async fn feeder_limits_admitted_entries_until_apply_starts_async() -> anyhow::Result<()> {
     let (commands, incoming) = UTConfig::<()>::mpsc(4);
     let (output, mut prepared) = UTConfig::<()>::mpsc(4);
     let (progress, observed) = UTConfig::<()>::watch_channel(Progress::default());
@@ -1451,15 +1458,20 @@ async fn intake_limits_admitted_entries_until_apply_starts_async() -> anyhow::Re
         assert!(accepted);
     }
     let incoming = CommandReceiver::<UTConfig, RecordingStateMachine>::new(incoming, false);
-    let intake = Intake::new(incoming, output, observed);
-    let mut intake = Box::pin(intake.run());
+    let events = Events::default();
+    let reader = BlankLogReader {
+        events: events.clone(),
+        gates: Gates::default(),
+    };
+    let feeder = Feeder::new(incoming, reader, output, observed);
+    let mut feeder = Box::pin(feeder.run());
 
-    tracing::info!("--- drive intake until 1024 entries fill its reservation, without any reader or applier polling");
+    tracing::info!("--- drive the feeder until 1024 entries fill its reservation, without any applier polling");
     {
-        let polled = futures_util::poll!(intake.as_mut());
+        let polled = futures_util::poll!(feeder.as_mut());
         let pending = polled.is_pending();
         assert!(pending);
-        let batch = recv_unread_batch(&mut prepared);
+        let batch = recv_apply_batch(&mut prepared);
         let first = log_id(1, 0, 1);
         let last = log_id(1, 0, 1024);
         let expected = (first, last);
@@ -1469,8 +1481,8 @@ async fn intake_limits_admitted_entries_until_apply_starts_async() -> anyhow::Re
         let indexes: Vec<_> = responders.map(|(index, _)| index).collect();
         let expected = vec![512, 1024];
         assert_eq!(expected, indexes);
-        let empty = batch.entries.is_empty();
-        assert!(empty, "intake reserves metadata without reading entries");
+        assert_eq!(1024, batch.entries.len(), "the feeder reads the whole reserved batch");
+        assert_eq!(vec!["read [1,1024]"], event_snapshot(&events));
         let next = prepared.try_recv();
         let error = next.err();
         assert_eq!(Some(TryRecvError::Empty), error);
@@ -1484,10 +1496,10 @@ async fn intake_limits_admitted_entries_until_apply_starts_async() -> anyhow::Re
         };
         let sent = progress.send(started);
         assert_eq!(Ok(()), sent);
-        let polled = futures_util::poll!(intake.as_mut());
+        let polled = futures_util::poll!(feeder.as_mut());
         let pending = polled.is_pending();
         assert!(pending);
-        let batch = recv_unread_batch(&mut prepared);
+        let batch = recv_apply_batch(&mut prepared);
         let first = log_id(1, 0, 1025);
         let last = log_id(1, 0, 2048);
         let expected = (first, last);
@@ -1512,17 +1524,17 @@ async fn intake_limits_admitted_entries_until_apply_starts_async() -> anyhow::Re
         };
         let sent = progress.send(finished);
         assert_eq!(Ok(()), sent);
-        let polled = futures_util::poll!(intake.as_mut());
+        let polled = futures_util::poll!(feeder.as_mut());
         let pending = polled.is_pending();
         assert!(pending);
-        let batch = recv_unread_batch(&mut prepared);
+        let batch = recv_apply_batch(&mut prepared);
         let first = log_id(1, 0, 2049);
         let last = log_id(1, 0, 3072);
         let expected = (first, last);
         let actual = (batch.first, batch.last);
         assert_eq!(expected, actual);
         drop(commands);
-        let finished = intake.await;
+        let finished = feeder.await;
         assert_eq!(Ok(()), finished);
         let next = prepared.try_recv();
         let error = next.err();
@@ -1531,7 +1543,7 @@ async fn intake_limits_admitted_entries_until_apply_starts_async() -> anyhow::Re
     Ok(())
 }
 
-fn recv_unread_batch(
+fn recv_apply_batch(
     incoming: &mut MpscReceiverOf<UTConfig, Work<UTConfig, RecordingStateMachine>>,
 ) -> ApplyBatch<UTConfig> {
     let received = incoming.try_recv();

@@ -1,6 +1,6 @@
 use display_more::DisplayOptionExt;
 use futures_util::TryStreamExt;
-use futures_util::future::try_join3;
+use futures_util::future::try_join;
 use tracing::Instrument;
 
 use crate::RaftLogReader;
@@ -31,14 +31,12 @@ use crate::type_config::alias::SnapshotOf;
 use crate::type_config::alias::WatchSenderOf;
 use crate::type_config::async_runtime::mpsc::MpscSender;
 
-mod intake;
+mod feeder;
 mod progress;
-mod reader;
 mod work;
 
-use self::intake::Intake;
+use self::feeder::Feeder;
 use self::progress::Progress;
-use self::reader::Reader;
 use self::work::Work;
 
 pub(crate) struct Worker<C, SM>
@@ -100,22 +98,19 @@ where
         C::spawn(future.instrument(span))
     }
 
-    /// Drive three owned, channel-connected stages in the existing worker task.
+    /// Drive two owned, channel-connected stages in the existing worker task.
     #[tracing::instrument(level = "debug", skip_all, fields(id = %self.id))]
     async fn worker_loop<LR>(self, reader: LR, commands: CommandReceiver<C, SM>) -> Result<(), StorageError<C>>
     where LR: RaftLogReader<C> {
-        let (read_tx, read_rx) = C::mpsc(STAGE_CHANNEL_SIZE);
         let (loaded_tx, loaded_rx) = C::mpsc(STAGE_CHANNEL_SIZE);
         let (progress_tx, progress_rx) = C::watch_channel(Progress::default());
 
-        let intake_stage = Intake::new(commands, read_tx, progress_rx);
-        let read_stage = Reader::new(reader, read_rx, loaded_tx);
+        let feed_stage = Feeder::new(commands, reader, loaded_tx, progress_rx);
 
-        let intake_future = intake_stage.run();
-        let read_future = read_stage.run();
+        let feed_future = feed_stage.run();
         let apply_future = self.apply_loop(loaded_rx, progress_tx);
 
-        try_join3(intake_future, read_future, apply_future).await?;
+        try_join(feed_future, apply_future).await?;
         Ok(())
     }
 
@@ -309,7 +304,7 @@ where
 /// Only whole commands that fit this speculative entry budget are read during another apply.
 const MAX_PREFETCH_ENTRIES: u64 = 1024;
 
-/// Entry credits bound one-entry messages across both queues as well as active reads.
+/// Entry credits bound the one-entry messages queued for the apply stage and the active read.
 const STAGE_CHANNEL_SIZE: usize = MAX_PREFETCH_ENTRIES as usize;
 
 #[cfg(test)]

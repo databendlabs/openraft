@@ -1,6 +1,9 @@
+use futures_util::StreamExt;
+
 use super::MAX_PREFETCH_ENTRIES;
 use super::progress::Progress;
 use super::work::Work;
+use crate::RaftLogReader;
 use crate::RaftTypeConfig;
 use crate::StorageError;
 use crate::async_runtime::MpscReceiver;
@@ -15,30 +18,39 @@ use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::MpscSenderOf;
 use crate::type_config::alias::WatchReceiverOf;
 
-/// Own command intake, reserving an entry budget before work reaches either later stage.
-pub(super) struct Intake<C, SM>
+/// Feed the apply stage in command order: admit each command, and read the entries of each apply
+/// batch with the only log reader.
+///
+/// An apply batch reserves its entries from a shared budget before it is read; a failed read
+/// stays in its ordered batch.
+pub(super) struct Feeder<C, SM, LR>
 where
     C: RaftTypeConfig,
     SM: RaftStateMachine<C>,
+    LR: RaftLogReader<C>,
 {
     commands: PeekableReceiver<CommandReceiver<C, SM>, Command<C, SM>>,
+    reader: LR,
     output: MpscSenderOf<C, Work<C, SM>>,
     progress: WatchReceiverOf<C, Progress>,
     admitted: u64,
 }
 
-impl<C, SM> Intake<C, SM>
+impl<C, SM, LR> Feeder<C, SM, LR>
 where
     C: RaftTypeConfig,
     SM: RaftStateMachine<C>,
+    LR: RaftLogReader<C>,
 {
     pub(super) fn new(
         commands: CommandReceiver<C, SM>,
+        reader: LR,
         output: MpscSenderOf<C, Work<C, SM>>,
         progress: WatchReceiverOf<C, Progress>,
     ) -> Self {
         Self {
             commands: commands.peekable(),
+            reader,
             output,
             progress,
             admitted: 0,
@@ -60,6 +72,8 @@ where
                     return Ok(());
                 }
                 self.coalesce(&mut batch);
+                let stream = self.reader.entries_stream(batch.since()..batch.end()).await;
+                batch.entries = stream.collect().await;
                 let work = Work::Apply(batch);
                 let sent = self.output.send(work).await;
                 if sent.is_err() {
