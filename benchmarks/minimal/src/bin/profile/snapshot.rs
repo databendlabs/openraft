@@ -279,7 +279,7 @@ fn report(args: &Args, state: &StateMachine, runs: Vec<SnapshotRun>) -> serde_js
         "scope": {
             "setup": "all writes acknowledged/applied; Never snapshot policy; node shut down; other SM Arc owners released",
             "counters": "requested allocation/reallocation bytes across all threads; consecutive atomic boundary loads; allocator internals and RSS excluded",
-            "peak": "phase requested-live high-water reset to before-live; allocator-internal realloc overlap excluded",
+            "peak": "phase requested-live high-water reset to before-live; allocator-internal realloc overlap excluded; not synchronized with other threads, so an allocation overlapping start or finish can raise this or the next phase's peak, or be missed",
             "timing": "wall time; outputs remain alive at the end boundary; validation/reporting/drop occur outside",
             "post_drop_live": "process-global live bytes/delta sampled after semantic validation and output release, including retained validation/runtime allocations",
             "build_snapshot": "get_snapshot_builder plus whole build_snapshot, including cache replacement and metadata",

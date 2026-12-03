@@ -10,6 +10,7 @@ use bench_minimal::network::Router;
 use bench_minimal::store::ClientRequest;
 use bench_minimal::store::StateMachineStore;
 use openraft::ServerState;
+use openraft::metrics::WaitError;
 use serde_json::Value;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -131,16 +132,20 @@ impl Leaders {
     /// Triggers the transfer until the new leader takes over.
     ///
     /// The target ignores a transfer while its log is behind the old leader's; the old leader then
-    /// stops proposing, so a later attempt finds the target caught up.
+    /// stops proposing, so a later attempt finds the target caught up. A target that shuts down can
+    /// never take over, so its shutdown ends the transfer at once.
     async fn transfer(&self) -> anyhow::Result<()> {
         let old = self.router.get_raft(OLD_LEADER);
         let new = self.router.get_raft(NEW_LEADER);
         loop {
             old.trigger().transfer_leader(NEW_LEADER).await?;
             let wait = new.wait(Some(ATTEMPT_TIMEOUT));
-            let leading = wait.state(ServerState::Leader, "new leader takes over").await;
-            if leading.is_ok() {
-                return Ok(());
+            match wait.state(ServerState::Leader, "new leader takes over").await {
+                Ok(_) => return Ok(()),
+                Err(WaitError::Timeout(..)) => {}
+                Err(error @ WaitError::ShuttingDown) => {
+                    return Err(error).with_context(|| format!("node {NEW_LEADER} shut down before it took over"));
+                }
             }
         }
     }
@@ -208,9 +213,79 @@ fn nanos_since(epoch: Instant) -> anyhow::Result<u64> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use std::time::Instant;
+
+    use bench_minimal::network::Router;
+    use openraft::Config;
+    use openraft::metrics::WaitError;
+
     use super::LeaderChange;
+    use super::Leaders;
     use super::NEW_LEADER;
     use super::OLD_LEADER;
+
+    /// Election, heartbeat and ticking stay off: only the transfer may move leadership.
+    fn config() -> anyhow::Result<Arc<Config>> {
+        let config = Config {
+            enable_tick: false,
+            enable_heartbeat: false,
+            enable_elect: false,
+            ..Default::default()
+        };
+        Ok(Arc::new(config.validate()?))
+    }
+
+    #[tokio::test]
+    async fn transfer_points_clients_at_the_new_leader() -> anyhow::Result<()> {
+        let mut router = Router::new();
+        router.new_cluster(config()?, BTreeSet::from([0, 1, 2])).await?;
+        let leaders = Leaders::new(router.clone(), BTreeMap::new());
+
+        tracing::info!(from = OLD_LEADER, to = NEW_LEADER, "--- transfer leadership");
+        {
+            let change = leaders.transfer_after(Instant::now(), Duration::ZERO).await??;
+            assert!(change.transferred_ns <= change.elected_ns);
+            assert_eq!(NEW_LEADER, leaders.current().0);
+        }
+
+        for id in [0, 1, 2] {
+            router.get_raft(id).shutdown().await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn transfer_to_a_shut_down_node_fails_with_its_shutdown() -> anyhow::Result<()> {
+        let mut router = Router::new();
+        router.new_cluster(config()?, BTreeSet::from([0, 1, 2])).await?;
+        let leaders = Leaders::new(router.clone(), BTreeMap::new());
+
+        tracing::info!(node = NEW_LEADER, "--- shut down the transfer target");
+        router.get_raft(NEW_LEADER).shutdown().await?;
+
+        tracing::info!(
+            from = OLD_LEADER,
+            to = NEW_LEADER,
+            "--- the transfer fails with the target's shutdown"
+        );
+        {
+            let Err(error) = leaders.transfer_after(Instant::now(), Duration::ZERO).await? else {
+                panic!("a shut-down node took over leadership");
+            };
+            assert_eq!(Some(&WaitError::ShuttingDown), error.downcast_ref::<WaitError>());
+            assert_eq!("node 1 shut down before it took over", error.to_string());
+            assert_eq!(OLD_LEADER, leaders.current().0);
+        }
+
+        for id in [0, 2] {
+            router.get_raft(id).shutdown().await?;
+        }
+        Ok(())
+    }
 
     #[test]
     fn reads_are_measured_from_the_election() {
