@@ -113,11 +113,76 @@ where C: RaftTypeConfig
     ///
     /// # Example
     ///
-    /// ```ignore
+    /// A [`RaftNetworkFactory`](openraft::network::RaftNetworkFactory) calls it in `new_client()`,
+    /// which borrows the target node:
+    ///
+    /// ```
+    /// # use std::io::Cursor;
+    /// #
+    /// # use openraft::errors::RPCError;
+    /// # use openraft::errors::RaftError;
+    /// # use openraft::network::RPCOption;
+    /// use openraft::network::RaftNetworkFactory;
+    /// # use openraft::raft::AppendEntriesRequest;
+    /// # use openraft::raft::VoteRequest;
+    /// # use openraft::raft::VoteResponse;
+    /// # use openraft::type_config::alias::NodeIdOf;
+    /// # use openraft::type_config::alias::NodeOf;
+    /// use openraft_legacy::prelude::*;
+    /// #
+    /// # openraft::declare_raft_types!(MyConfig);
+    /// #
+    /// # type NodeId = NodeIdOf<MyConfig>;
+    /// # type Node = NodeOf<MyConfig>;
+    /// # type MySnapshotData = Cursor<Vec<u8>>;
+    /// #
+    /// # struct MyNetwork {
+    /// #     target: NodeId,
+    /// #     addr: String,
+    /// # }
+    /// #
+    /// # impl MyNetwork {
+    /// #     fn new(target: NodeId, node: &Node) -> Self {
+    /// #         let addr = node.addr.clone();
+    /// #         Self { target, addr }
+    /// #     }
+    /// # }
+    /// #
+    /// # impl RaftNetwork<MyConfig> for MyNetwork {
+    /// #     async fn append_entries(
+    /// #         &mut self,
+    /// #         _rpc: AppendEntriesRequest<MyConfig>,
+    /// #         _option: RPCOption,
+    /// #     ) -> Result<AppendEntriesResponse<MyConfig>, RPCError<MyConfig, RaftError<MyConfig>>> {
+    /// #         unimplemented!()
+    /// #     }
+    /// #
+    /// #     async fn install_snapshot(
+    /// #         &mut self,
+    /// #         _rpc: InstallSnapshotRequest<MyConfig>,
+    /// #         _option: RPCOption,
+    /// #     ) -> Result<
+    /// #         InstallSnapshotResponse<MyConfig>,
+    /// #         RPCError<MyConfig, RaftError<MyConfig, InstallSnapshotError>>,
+    /// #     > {
+    /// #         unimplemented!()
+    /// #     }
+    /// #
+    /// #     async fn vote(
+    /// #         &mut self,
+    /// #         _rpc: VoteRequest<MyConfig>,
+    /// #         _option: RPCOption,
+    /// #     ) -> Result<VoteResponse<MyConfig>, RPCError<MyConfig, RaftError<MyConfig>>> {
+    /// #         unimplemented!()
+    /// #     }
+    /// # }
+    /// #
+    /// # struct MyFactory;
+    ///
     /// impl RaftNetworkFactory<MyConfig> for MyFactory {
     ///     type Network = Adapter<MyConfig, MyNetwork, MySnapshotData>;
     ///
-    ///     async fn new_client(&mut self, target: NodeId, node: Node) -> Self::Network {
+    ///     async fn new_client(&mut self, target: NodeId, node: &Node) -> Self::Network {
     ///         MyNetwork::new(target, node).into_v2()
     ///     }
     /// }
