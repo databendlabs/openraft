@@ -15,7 +15,7 @@ use crate::type_config::alias::LogIdOf;
 ///
 /// [`Notification::ReplicationProgress`]: crate::core::notification::Notification::ReplicationProgress
 /// [`Notification::HeartbeatProgress`]: crate::core::notification::Notification::HeartbeatProgress
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Progress<C>
 where C: RaftTypeConfig
 {
@@ -46,7 +46,7 @@ where C: RaftTypeConfig
 ///
 /// `Ok(Some(log_id))` acknowledges the prefix through that log ID, and `Ok(None)` acknowledges
 /// an empty prefix. `Err(log_id)` identifies the leader's log ID that the target rejected.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ReplicationResult<C: RaftTypeConfig>(pub(crate) Result<Option<LogIdOf<C>>, LogIdOf<C>>);
 
 impl<C> fmt::Display for ReplicationResult<C>

@@ -73,7 +73,8 @@ fn test_accept_vote_reject_smaller_vote() -> anyhow::Result<()> {
         "the reply is not sent before the command runs"
     );
 
-    respond.send();
+    let notification = respond.send();
+    assert_eq!(None, notification);
     assert_eq!(Some(mk_res(false)), rx.now_or_never().and_then(Result::ok));
 
     Ok(())
