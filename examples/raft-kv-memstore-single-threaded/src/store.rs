@@ -215,6 +215,14 @@ impl RaftStateMachine<TypeConfig> for Rc<StateMachineStore> {
         {
             let updated_state_machine: StateMachineData = serde_json::from_slice(&new_snapshot.data)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            if updated_state_machine.last_applied != meta.last_log_id
+                || updated_state_machine.last_membership != meta.last_membership
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "snapshot metadata does not match the state machine image",
+                ));
+            }
             let mut state_machine = self.state_machine.borrow_mut();
             *state_machine = updated_state_machine;
         }
