@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 
 use futures::future::join_all;
+use openraft::raft::AppendEntriesRequest;
 use openraft::raft::AppendError;
 use raft_kv_memstore_grpc::protobuf as raftpb;
 use raft_kv_memstore_grpc::typ::Snapshot;
@@ -50,8 +51,9 @@ impl RaftService {
     async fn append_to_group(&self, request: pb::GroupAppendRequest) -> Result<raftpb::AppendEntriesResponse, Status> {
         let pb::GroupAppendRequest { group_id, request } = request;
         let request = request.ok_or_else(|| Status::invalid_argument("no AppendEntries request"))?;
+        let request = AppendEntriesRequest::try_from(request).map_err(|e| Status::invalid_argument(e.to_string()))?;
 
-        let result = self.group(group_id)?.append_entries(request.into()).await.map_err(internal)?;
+        let result = self.group(group_id)?.append_entries(request).await.map_err(internal)?;
         // A member that rejects the sender's vote does not accept it as the leader.
         if !matches!(result, Err(AppendError::HigherVote(_))) {
             self.rejoins.accepted(group_id);
