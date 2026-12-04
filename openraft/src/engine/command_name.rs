@@ -24,6 +24,7 @@ pub enum SMCommandName {
 ///
 /// This provides an efficient way to identify command types without
 /// string comparisons, useful for logging, metrics, and debugging.
+#[since(version = "0.10.3", change = "added `SendNotification` variant")]
 #[since(version = "0.10.2", change = "added `ClearReplicate` variant")]
 #[since(version = "0.10.1", change = "marked #[non_exhaustive]")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -69,6 +70,8 @@ pub enum CommandName {
     StateMachine(SMCommandName),
     /// Send a result to a caller.
     Respond,
+    /// Enqueue a notification for RaftCore.
+    SendNotification,
 }
 
 #[cfg(test)]

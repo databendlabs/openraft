@@ -924,7 +924,7 @@ async fn worker_storage_error_survives_buffer_cleanup() -> Result<()> {
         let cancelled = result.is_err();
         assert!(
             cancelled,
-            "receiver teardown drops the queued function after the error notification is sent"
+            "receiver teardown drops the queued function after the worker records its storage error"
         );
         gate
     };
@@ -1200,7 +1200,7 @@ async fn bounded_worker_error_stops_core() -> Result<()> {
 
     tracing::info!(
         log_index,
-        "--- fail the queued apply and stop the core through its error or the closed command channel"
+        "--- the queued apply failure must reach RaftCore even if its blocked send sees the worker close"
     );
     {
         let source = io::Error::other(APPLY_ERROR);
@@ -1218,8 +1218,7 @@ async fn bounded_worker_error_stops_core() -> Result<()> {
             let error = StorageError::apply(failed_log_id, source);
             Err(Fatal::StorageError(error))
         };
-        let send_error = Err(Fatal::Stopped);
-        let expected = [apply_error(log_index + 1), apply_error(log_index + 2), send_error];
+        let expected = [apply_error(log_index + 1), apply_error(log_index + 2)];
         let expected_error = expected.contains(&metrics.running_state);
         assert!(expected_error, "unexpected running state: {:?}", metrics.running_state);
         for completed in completions {

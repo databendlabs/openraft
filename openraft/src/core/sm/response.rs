@@ -2,16 +2,13 @@ use std::fmt;
 use std::fmt::Formatter;
 
 use display_more::DisplayOptionExt;
-use display_more::DisplayResultExt;
 
 use crate::RaftTypeConfig;
-use crate::StorageError;
 use crate::core::ApplyResult;
-use crate::raft_state::io_state::log_io_id::LogIOId;
 use crate::type_config::alias::SnapshotMetaOf;
 
-/// The Ok part of a state machine command result.
-#[derive(Debug)]
+/// The result of a successful state machine command.
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Response<C>
 where C: RaftTypeConfig
 {
@@ -23,11 +20,11 @@ where C: RaftTypeConfig
 
     /// A full snapshot is installed.
     ///
-    /// It carries the log I/O id that the installation completes, and the installed snapshot's
-    /// metadata. RaftCore flushes log progress up to that id, and apply and snapshot progress up to
-    /// the snapshot's last log id, which releases the reply to the installation request and lets
-    /// the logs the snapshot covers be purged.
-    InstallSnapshot((LogIOId<C>, SnapshotMetaOf<C>)),
+    /// The state machine task publishes the snapshot's `LogIOId` on the local I/O completion
+    /// watch before sending this response. The watch forwarder independently sends `LocalIO`
+    /// to advance log I/O progress. RaftCore uses this metadata to advance apply and snapshot
+    /// progress and release the install request.
+    InstallSnapshot(SnapshotMetaOf<C>),
 
     /// Send back applied result to RaftCore.
     Apply(ApplyResult<C>),
@@ -41,36 +38,10 @@ where C: RaftTypeConfig
             Self::BuildSnapshotDone(meta) => {
                 write!(f, "BuildSnapshotDone({})", meta.display())
             }
-            Self::InstallSnapshot((io_id, meta)) => {
-                write!(f, "InstallSnapshot(io_id:{}, meta:{})", io_id, meta)
-            }
+            Self::InstallSnapshot(meta) => write!(f, "InstallSnapshot(meta:{})", meta),
             Self::Apply(result) => {
                 write!(f, "{}", result)
             }
         }
-    }
-}
-
-/// Container of result of a command.
-#[derive(Debug)]
-pub(crate) struct CommandResult<C>
-where C: RaftTypeConfig
-{
-    pub(crate) result: Result<Response<C>, StorageError<C>>,
-}
-
-impl<C> fmt::Display for CommandResult<C>
-where C: RaftTypeConfig
-{
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "sm::Result({})", self.result.display())
-    }
-}
-
-impl<C> CommandResult<C>
-where C: RaftTypeConfig
-{
-    pub(crate) fn new(result: Result<Response<C>, StorageError<C>>) -> Self {
-        Self { result }
     }
 }

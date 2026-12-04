@@ -5,6 +5,7 @@ use super::SMCommandName;
 use crate::Membership;
 use crate::base::BoxAsyncOnceMut;
 use crate::batch::Batch;
+use crate::core::notification::Notification;
 use crate::core::sm;
 use crate::engine::Command;
 use crate::engine::Respond;
@@ -180,6 +181,13 @@ fn commands() -> Vec<(Command<C>, CommandName)> {
                 resp: Respond::new(Ok(()), initialize_tx),
             },
             CommandName::Respond,
+        ),
+        (
+            Command::SendNotification {
+                when: None,
+                notification: Notification::Tick { i: 1 },
+            },
+            CommandName::SendNotification,
         ),
     ];
 

@@ -149,7 +149,7 @@ where
                         self.replication_context.target,
                         error
                     );
-                    self.replication_context.notify_storage_error(error).await;
+                    self.replication_context.notify_storage_error(error);
                     return;
                 }
                 ReplicationError::RPCError(err) => {

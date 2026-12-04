@@ -783,10 +783,13 @@ let mut prev_leading = None;
 loop {
     let leading = {
         let m = rx.borrow_and_update();
-        let leads = m.state == ServerState::Leader
+        let leader_id = m.vote.leader_id();
+        let leads = m.running_state.is_ok()
+            && m.state == ServerState::Leader
             && m.vote.is_committed()
-            && m.vote.leader_id().node_id() == &m.id;
-        leads.then(|| m.vote.leader_id().clone())
+            && leader_id.node_id() == &m.id
+            && leader_id.term() == m.current_term;
+        leads.then(|| leader_id.clone())
     };
 
     if leading.is_some() && leading != prev_leading {
@@ -800,10 +803,10 @@ loop {
 
 The loop follows these rules:
 
-- **Leadership**: the metrics show this node leading when `state` is `Leader`
-  and `vote` is committed and names this node.
-  `vote` is the vote that storage has flushed, which can lag behind `state`,
-  so the loop waits until storage has flushed the committed vote.
+- **Leadership**. The report shows local leadership when the node is running as `Leader`
+  and the flushed committed `vote` matches the node ID and `current_term`.
+  A quorum of peer grants can elect the node before the new committed vote appears in metrics.
+  The term check ensures the loop waits for that vote.
 - **Initial metrics**: the first pass reads the current metrics without waiting,
   so a node that already leads when the loop starts is initialized at once.
 - **Repeated observations**: updates that keep the same leadership,
@@ -816,46 +819,10 @@ The loop follows these rules:
 [`Raft::on_leader_change()`][] follows the same rules,
 and also calls a callback when the leadership ends.
 
-There is also:
-- a [`RaftServerMetrics`][] struct that provides only server/cluster related metrics,
-  including node id, vote, server state, current leader, etc.,
-- and a [`RaftDataMetrics`][] struct that provides only data related metrics,
-  such as log, snapshot, etc.
-
-If you are only interested in server metrics, but not data metrics,
-subscribe [`RaftServerMetrics`][] with [`Raft::server_metrics()`][] instead.
-It changes only when a server field changes,
-but a membership change still wakes the loop while this node keeps leading,
-so the loop compares leader IDs in the same way:
-
-```ignore
-use openraft::ServerState;
-use openraft::async_runtime::WatchReceiver;
-use openraft::vote::RaftLeaderId;
-// Needed where the vote type is generic, such as `C::Vote`.
-use openraft::vote::RaftVote;
-
-let mut rx = raft.server_metrics();
-
-// The leader ID that the previous pass saw this node leading under, if any.
-let mut prev_leading = None;
-loop {
-    let leading = {
-        let m = rx.borrow_and_update();
-        let leads = m.state == ServerState::Leader
-            && m.vote.is_committed()
-            && m.vote.leader_id().node_id() == &m.id;
-        leads.then(|| m.vote.leader_id().clone())
-    };
-
-    if leading.is_some() && leading != prev_leading {
-        app_init_leader();
-    }
-    prev_leading = leading;
-
-    rx.changed().await?;
-}
-```
+[`Raft::server_metrics()`][] publishes [`RaftServerMetrics`][] for fields such as the server state,
+flushed vote, and membership. Use the full [`RaftMetrics`][] for the leadership loop above,
+which needs `current_term` alongside the flushed vote.
+[`Raft::data_metrics()`][] publishes [`RaftDataMetrics`][] for fields such as the log and snapshot.
 
 [`RaftMetrics`]: `crate::metrics::RaftMetrics`
 [`Raft::metrics()`]: `crate::Raft::metrics`
@@ -863,6 +830,7 @@ loop {
 [`WatchReceiver::borrow_and_update()`]: `crate::async_runtime::WatchReceiver::borrow_and_update`
 [`RaftServerMetrics`]: `crate::metrics::RaftServerMetrics`
 [`RaftDataMetrics`]: `crate::metrics::RaftDataMetrics`
+[`Raft::data_metrics()`]: `crate::Raft::data_metrics`
 [`Raft::server_metrics()`]: `crate::Raft::server_metrics`
 [`Raft::on_leader_change()`]: `crate::Raft::on_leader_change`
 

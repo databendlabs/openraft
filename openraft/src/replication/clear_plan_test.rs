@@ -55,6 +55,7 @@ use crate::replication::ReplicationCore;
 use crate::replication::event_watcher::EventWatcher;
 use crate::replication::replicate::Replicate;
 use crate::replication::replication_context::ReplicationContext;
+use crate::storage::IOCompletionSender;
 use crate::storage::IOFlushed;
 use crate::storage::LogState;
 use crate::storage::RaftLogStorage;
@@ -367,6 +368,7 @@ fn spawn_replication_with_config(
     let (ended_tx, ended) = C::watch_channel(false);
 
     let context = ReplicationContext {
+        io_completed: IOCompletionSender::channel().0,
         id: 1,
         target: 2,
         leader_vote: vote,
