@@ -158,9 +158,12 @@ async fn external_tick_starts_election_after_timeout() -> Result<()> {
         n1.runtime_config().elect(true);
         n1.trigger().tick().await?;
         n1.wait(timeout()).state(ServerState::Leader, "node 1 elected by an external tick").await?;
-
-        let vote = n1.metrics().borrow_watched().vote;
-        assert_eq!(Vote::new_committed(term_before + 1, 1), vote);
+        n1.wait(timeout())
+            .vote(
+                Vote::new_committed(term_before + 1, 1),
+                "node 1's metrics report its committed vote once the vote flush is handled",
+            )
+            .await?;
     }
 
     Ok(())

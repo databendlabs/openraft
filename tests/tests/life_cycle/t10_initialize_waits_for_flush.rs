@@ -10,6 +10,7 @@ use openraft::OptionalSend;
 use openraft::Raft;
 use openraft::ServerState;
 use openraft::StorageError;
+use openraft::Vote;
 use openraft::alias::EntryOf;
 use openraft::alias::LogIdOf;
 use openraft::alias::OneshotReceiverOf;
@@ -19,6 +20,7 @@ use openraft::async_runtime::WatchReceiver;
 use openraft::errors::Fatal;
 use openraft::errors::RaftError;
 use openraft::storage::IOFlushed;
+use openraft::storage::RaftLogReader;
 use openraft::storage::RaftLogStorage;
 use openraft::type_config::OneshotSender;
 use openraft::type_config::TypeConfigExt;
@@ -198,6 +200,7 @@ async fn check_membership_flush_failure(hold_vote: Option<Duration>) -> anyhow::
     );
     let router = RaftRouter::new(config.as_ref().clone())?;
     let (log_store, sm) = openraft_memstore::new_mem_store();
+    let mut vote_reader = log_store.clone();
     let (log_store, gates) = HeldLogStore::new(log_store);
     let n1 = Raft::new(1, config, router.clone(), log_store, sm).await?;
 
@@ -241,6 +244,13 @@ async fn check_membership_flush_failure(hold_vote: Option<Duration>) -> anyhow::
 
         let got = TypeConfig::timeout(WAIT_TIMEOUT, init_rx).await??;
         assert_eq!(expected, got);
+    }
+
+    tracing::info!("--- confirm node 1 stopped before committing its term-1 vote");
+    {
+        let expected_vote = Some(Vote::new(1, 1));
+        let persisted_vote = vote_reader.read_vote().await?;
+        assert_eq!(expected_vote, persisted_vote);
     }
 
     Ok(())

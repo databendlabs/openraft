@@ -13,7 +13,6 @@ use crate::vote::committed::CommittedVote;
 use crate::vote::leader_id::raft_leader_id::RaftLeaderIdExt;
 use crate::vote::non_committed::UncommittedVote;
 use crate::vote::ref_vote::RefVote;
-use crate::vote::vote_status::VoteStatus;
 
 /// Represents a vote in Raft consensus, including both votes for leader candidates
 /// and committed leader (a leader granted by a quorum).
@@ -117,15 +116,6 @@ pub(crate) trait RaftVoteExt: RaftVote {
     /// Create a [`UncommittedVote`] with the same leader id.
     fn to_non_committed(&self) -> UncommittedVote<Self::LeaderId> {
         UncommittedVote::new(self.to_leader_id())
-    }
-
-    /// Converts this vote into a [`VoteStatus`] enum based on its commitment state.
-    fn into_vote_status(self) -> VoteStatus<Self::LeaderId> {
-        if self.is_committed() {
-            VoteStatus::Committed(self.to_committed())
-        } else {
-            VoteStatus::Pending(self.to_non_committed())
-        }
     }
 
     /// Converts this vote to a [`CommittedVote`] if it is committed.

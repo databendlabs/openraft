@@ -8,6 +8,7 @@ use display_more::DisplaySliceExt;
 use crate::OptionalSend;
 use crate::RaftTypeConfig;
 use crate::async_runtime::OneshotSender;
+use crate::core::notification::Notification;
 use crate::core::sm;
 use crate::engine::CommandKind;
 use crate::engine::CommandName;
@@ -159,7 +160,8 @@ where
     /// Save vote to storage
     SaveVote { vote: VoteOf<C> },
 
-    /// Send vote to all other members
+    /// Request peer votes and schedule the candidate's own grant for delivery after its vote I/O
+    /// has flushed.
     SendVote { vote_req: VoteRequest<C> },
 
     /// Send a Pre-Vote request to all other members.
@@ -216,6 +218,14 @@ where
     Respond {
         when: Option<Condition<C>>,
         resp: Respond<C>,
+    },
+
+    /// Enqueue a notification for RaftCore once its condition is met.
+    ///
+    /// A postponed notification shares the FIFO response queue for its condition.
+    SendNotification {
+        when: Option<Condition<C>>,
+        notification: Notification<C>,
     },
 }
 
@@ -309,6 +319,9 @@ where
             Command::TruncateLog { after } => write!(f, "TruncateLog: after: {}", after.display()),
             Command::StateMachine { command } => write!(f, "StateMachine: command: {}", command),
             Command::Respond { when, resp } => write!(f, "Respond: when: {}, resp: {}", when.display(), resp),
+            Command::SendNotification { when, notification } => {
+                write!(f, "SendNotification: when: {}, {}", when.display(), notification)
+            }
         }
     }
 }
@@ -353,6 +366,7 @@ where
             (Command::CloseReplicationStreams,                 Command::CloseReplicationStreams)                                     => true,
             (Command::FailPendingReads,                        Command::FailPendingReads)                                            => true,
             (Command::ReplicateSnapshot { leader_vote, target, inflight_id }, Command::ReplicateSnapshot { leader_vote: lb, target: tb, inflight_id: ib }) => leader_vote == lb && target == tb && inflight_id == ib,
+            (Command::SendNotification { when, notification }, Command::SendNotification { when: b_when, notification: b }) => when == b_when && notification == b,
 
             // Two different commands are never equal. These arms are spelled out per variant
             // instead of one `_ => false`, so that a newly added variant leaves the match
@@ -377,6 +391,7 @@ where
             (Command::TruncateLog { .. },               _) => false,
             (Command::StateMachine { .. },              _) => false,
             (Command::Respond { .. },                   _) => false,
+            (Command::SendNotification { .. },          _) => false,
         }
     }
 }
@@ -409,6 +424,7 @@ where
             Command::TruncateLog { .. }               => CommandName::TruncateLog,
             Command::StateMachine { command }          => CommandName::StateMachine(command.name()),
             Command::Respond { .. }                   => CommandName::Respond,
+            Command::SendNotification { .. }          => CommandName::SendNotification,
         }
     }
 
@@ -419,6 +435,7 @@ where
             Command::CloseReplicationStreams          => CommandKind::Main,
             Command::FailPendingReads                 => CommandKind::Main,
             Command::RebuildReplicationStreams { .. } => CommandKind::Main,
+            Command::SendNotification { .. }          => CommandKind::Main,
             Command::Respond { .. }                   => CommandKind::Respond,
             // Apply is firstly handled by RaftCore, then forwarded to state machine worker.
 
@@ -474,6 +491,7 @@ where
                 Some(Condition::IOFlushed { io_id: IOId::new_log_io(log_io_id.committed_vote().clone(), None) })
             }
             Command::StateMachine { .. }              => None,
+            Command::SendNotification { when, .. }    => when.clone(),
         }
     }
 }
@@ -553,7 +571,7 @@ where C: RaftTypeConfig
     }
 }
 
-/// A command to send return value to the caller via a `oneshot::Sender`.
+/// A reply to a caller or a postponed notification for RaftCore.
 #[derive(Debug, PartialEq, Eq)]
 #[derive(derive_more::From)]
 pub(crate) enum Respond<C>
@@ -563,6 +581,8 @@ where C: RaftTypeConfig
     AppendEntries(ValueSender<C, AppendResult<C>>),
     InstallFullSnapshot(ValueSender<C, SnapshotResponse<C>>),
     Initialize(ValueSender<C, Result<(), InitializeError<C>>>),
+    #[from(skip)]
+    Notification(Box<Notification<C>>),
 }
 
 impl<C> fmt::Display for Respond<C>
@@ -577,6 +597,7 @@ where C: RaftTypeConfig
             },
             Respond::InstallFullSnapshot(vs) => write!(f, "InstallFullSnapshot {}", vs.value()),
             Respond::Initialize(vs) => write!(f, "Initialize {}", vs.value().as_ref().map(|_x| "()").display()),
+            Respond::Notification(notification) => write!(f, "{}", notification),
         }
     }
 }
@@ -592,13 +613,16 @@ where C: RaftTypeConfig
         Respond::from(ValueSender::new(res, tx))
     }
 
-    pub(crate) fn send(self) {
+    /// Send the caller's reply or return a notification for RaftCore to enqueue.
+    pub(crate) fn send(self) -> Option<Notification<C>> {
         match self {
             Respond::Vote(x) => x.send(),
             Respond::AppendEntries(x) => x.send(),
             Respond::InstallFullSnapshot(x) => x.send(),
             Respond::Initialize(x) => x.send(),
+            Respond::Notification(notification) => return Some(*notification),
         }
+        None
     }
 }
 

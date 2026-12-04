@@ -19,6 +19,7 @@ use crate::raft::ConflictHint;
 use crate::raft_state::IOId;
 use crate::replication::response::Progress;
 use crate::replication::response::ReplicationResult;
+use crate::storage::IOCompletionSender;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::CommittedVoteOf;
 use crate::type_config::alias::InstantOf;
@@ -55,6 +56,9 @@ where C: RaftTypeConfig
     /// A channel for sending events to the RaftCore.
     #[allow(clippy::type_complexity)]
     pub(crate) tx_notify: MpscSenderOf<C, Notification<C>>,
+
+    /// Publishes a local storage failure on the same watch as local writes.
+    pub(crate) io_completed: IOCompletionSender<C>,
 
     /// Watch channel receiver for cancellation signal.
     ///
@@ -153,11 +157,14 @@ where C: RaftTypeConfig
         }
     }
 
-    /// Report a storage failure to [`RaftCore`].
+    /// Report a failed read of the local log or snapshot to [`RaftCore`].
+    ///
+    /// Record the error before the transport can drop the request stream, even when the
+    /// notification queue is full.
     ///
     /// [`RaftCore`]: crate::core::RaftCore
-    pub(crate) async fn notify_storage_error(&mut self, error: StorageError<C>) {
-        self.tx_notify.send(Notification::StorageError { error }).await.ok();
+    pub(crate) fn notify_storage_error(&self, error: StorageError<C>) {
+        self.io_completed.fail(error);
     }
 
     /// Confirm to [`RaftCore`] that this task no longer reads the log for the plan RaftCore

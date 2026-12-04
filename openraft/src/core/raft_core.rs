@@ -60,6 +60,7 @@ use crate::core::sm;
 use crate::core::stage::Stage;
 use crate::display_ext::DisplayInstantExt;
 use crate::engine::Command;
+use crate::engine::CommandName;
 use crate::engine::Condition;
 use crate::engine::Engine;
 use crate::engine::Respond;
@@ -125,6 +126,9 @@ use crate::replication::replication_context::ReplicationContext;
 use crate::replication::replication_handle::ReplicationHandle;
 use crate::replication::snapshot_transmitter::SnapshotTransmitter;
 use crate::runtime::RaftRuntime;
+use crate::storage::IOCompletionKind;
+use crate::storage::IOCompletionSender;
+use crate::storage::IOCompletions;
 use crate::storage::IOFlushed;
 use crate::storage::RaftLogStorage;
 use crate::storage::RaftStateMachine;
@@ -149,9 +153,9 @@ use crate::type_config::async_runtime::mpsc::MpscSender;
 use crate::vote::RaftLeaderId;
 use crate::vote::RaftVote;
 use crate::vote::raft_vote::RaftVoteExt;
-use crate::vote::vote_status::VoteStatus;
 
 /// The result of applying log entries to state machine.
+#[derive(PartialEq, Eq)]
 pub(crate) struct ApplyResult<C: RaftTypeConfig> {
     pub(crate) since: u64,
     pub(crate) end: u64,
@@ -298,7 +302,12 @@ where
     /// Shared notification channel and buffered self-notifications.
     pub(crate) notifications: NotificationChannel<C>,
 
-    /// The watch channels that broadcast local IO progress to storage callbacks and replication.
+    /// Sender for local I/O completions and the first storage error.
+    ///
+    /// The completion forwarder reads this watch and delivers the reports to RaftCore.
+    pub(crate) local_io_completion_tx: IOCompletionSender<C>,
+
+    /// The watch channels that broadcast I/O and commit progress to replication tasks.
     pub(crate) io_broadcast: IoBroadcast<C>,
 
     /// Publishes the Leader's quorum-loss quiet periods to the replication tasks, which keep them
@@ -368,14 +377,16 @@ where
     pub(crate) async fn main(mut self: Box<Self>) -> Result<Infallible, Fatal<C>> {
         let span = tracing::span!(parent: &self.span, Level::DEBUG, "main");
         let res = self.do_main().instrument(span).await;
+        let err = match res.unwrap_err() {
+            Fatal::StorageError(error) => Fatal::StorageError(self.local_io_completion_tx.fail(error)),
+            other => other,
+        };
 
         self.lease_read_state_publisher.clear();
 
         // Flush buffered metrics
         self.flush_metrics();
 
-        // Safe unwrap: res is Result<Infallible, _>
-        let err = res.unwrap_err();
         match err {
             Fatal::Stopped => { /* Normal quit */ }
             _ => {
@@ -1306,43 +1317,19 @@ where
         prog: &TargetProgress<C>,
         replicate_tx: WatchSenderOf<C, Option<Replicate<C>>>,
     ) -> (ReplicationHandle<C>, ReplicationContext<C>) {
-        let (cancel_tx, cancel_rx) = C::watch_channel(());
-        let (backoff_reset_tx, _) = C::watch_channel(());
-
-        let context = self.new_replication_context(leader_vote, prog, cancel_rx, backoff_reset_tx.clone());
+        let stream_id = prog.progress.data.stream_id;
+        let target = prog.progress.id.clone();
+        let (context, cancel_tx) = self.new_replication_context(leader_vote, stream_id, target);
 
         let handle = ReplicationHandle::new(
-            prog.progress.data.stream_id,
+            stream_id,
             prog.target_node.clone(),
             replicate_tx,
             cancel_tx,
-            backoff_reset_tx,
+            context.backoff_reset_tx.clone(),
         );
 
         (handle, context)
-    }
-
-    fn new_replication_context(
-        &self,
-        leader_vote: CommittedVoteOf<C>,
-        prog: &TargetProgress<C>,
-        cancel_rx: WatchReceiverOf<C, ()>,
-        backoff_reset_tx: WatchSenderOf<C, ()>,
-    ) -> ReplicationContext<C> {
-        let id = self.id.clone();
-
-        ReplicationContext {
-            id,
-            target: prog.progress.id.clone(),
-            leader_vote,
-            stream_id: prog.progress.data.stream_id,
-            config: self.config.clone(),
-            tx_notify: self.notifications.sender(),
-            cancel_rx,
-            backoff_reset_tx,
-            replicate_batch: self.shared_replicate_batch.clone(),
-            quorum_loss_probe_rx: self.quorum_loss_probe_tx.subscribe(),
-        }
     }
 
     fn new_event_watcher(&self, replicate_rx: WatchReceiverOf<C, Option<Replicate<C>>>) -> EventWatcher<C> {
@@ -1373,6 +1360,7 @@ where
 
         self.publish_lease_read_state();
         self.send_satisfied_responds();
+        self.flush_notifications().await?;
 
         loop {
             // Batch commands for better I/O performance (e.g., merge consecutive AppendEntries)
@@ -1458,14 +1446,11 @@ where
         Ok(())
     }
 
-    /// Send responds whose waiting conditions are satisfied.
-    ///
-    /// Responds are queued when their waiting conditions (log flushed, applied, snapshot built)
-    /// are not yet met. This method sends the satisfied responds at the front of each queue; see
+    /// Send ready replies and enqueue ready notifications from
     /// [`PendingResponds::drain_satisfied()`].
     ///
     /// [`PendingResponds::drain_satisfied()`]: crate::engine::pending_responds::PendingResponds::drain_satisfied
-    pub(crate) fn send_satisfied_responds(&mut self) {
+    fn send_satisfied_responds(&mut self) {
         let io_state = self.engine.state.io_state();
 
         tracing::debug!(
@@ -1483,7 +1468,10 @@ where
                 phase,
                 respond
             );
-            respond.send();
+            if let Some(notification) = respond.send() {
+                self.runtime_stats.record_command(CommandName::SendNotification);
+                self.notifications.enqueue(notification);
+            }
         }
     }
 
@@ -1705,7 +1693,7 @@ where
         Ok(processed)
     }
 
-    /// Send the last command's buffered notifications into the channel, in order.
+    /// Send buffered notifications into the channel in order.
     ///
     /// Retain the same send future while receiving to free capacity. Notification handlers only
     /// update the engine; the caller runs their commands after the entire batch has been sent.
@@ -2321,7 +2309,7 @@ where
                 return Err(Fatal::StorageError(error));
             }
 
-            Notification::LocalIO { io_id, appended } => self.handle_local_io(io_id, appended),
+            Notification::LocalIO { completed } => self.handle_local_io(completed),
             Notification::LogPurged { upto } => {
                 self.engine.state.purge_progress_mut().flush(upto);
             }
@@ -2366,7 +2354,7 @@ where
                 }
             }
 
-            Notification::StateMachine { command_result } => self.handle_state_machine_result(command_result)?,
+            Notification::StateMachine { response } => self.handle_state_machine_response(response),
             Notification::PendingReadDeadlineReached => self.process_pending_reads(),
             Notification::ElectionDeadlineReached => self.elect_if_due(),
         };
@@ -2481,51 +2469,39 @@ where
         Some(wake_at)
     }
 
-    /// Handle [`Notification::LocalIO`]: a local log or vote write reached the disk, or an IO
-    /// progress update that writes no log ran. `appended` is `true` only for a log append.
-    fn handle_local_io(&mut self, io_id: IOId<C>, appended: bool) {
+    /// Advance flushed I/O progress and record persistence for a new append ID.
+    fn handle_local_io(&mut self, completed: IOCompletions<C>) {
+        if let Some(IOId::Log(append_io_id)) = completed.last_append_io_id {
+            let io_state = self.engine.state.io_state_mut();
+            let advanced = io_state.flushed_append.try_update(append_io_id).is_ok();
+
+            // A late completion can refer to a truncated entry. Check that the log still holds
+            // that entry before recording its persistence time.
+            let flushed_append = &self.engine.state.io_state().flushed_append;
+            if advanced
+                && let Some(log_id) = flushed_append.value().and_then(LogIOId::last_log_id)
+                && self.engine.state.has_log_id(log_id)
+            {
+                self.runtime_stats.record_log_stage_now(Stage::Persisted, log_id.index() + 1);
+            }
+        }
+
+        let Some(io_id) = completed.flushed_io_id else { return };
         self.engine.state.log_progress_mut().try_flush(io_id.clone());
 
-        match io_id {
-            IOId::Log(log_io_id) => {
-                // Only an append persists logs. An IO progress update, such as for a new leader's
-                // empty append, covers logs that an earlier append persisted and recorded:
-                // recording them again would move their persisted time past their apply, or drop
-                // the records of the logs after them.
-                //
-                // A flush of logs that a truncation discarded meanwhile records nothing: it would
-                // give their timestamps to the logs that replace them.
-                if appended
-                    && let Some(ref log_id) = log_io_id.log_id
-                    && self.engine.state.has_log_id(log_id.clone())
-                {
-                    self.runtime_stats.record_log_stage_now(Stage::Persisted, log_id.index() + 1);
-                }
-
-                // No need to check against membership change,
-                // because not like removing-then-adding a remote node,
-                // local log wont revert when membership changes.
-                #[allow(clippy::collapsible_if)]
-                if self.engine.leader.is_some() {
-                    let my_vote = self.engine.leader.as_ref().map(|x| &x.committed_vote);
-                    if Self::does_vote_match("Leader", &log_io_id.committed_vote, my_vote, "LocalIO Notification") {
-                        self.engine.replication_handler().update_local_progress(log_io_id.log_id);
-                    }
-                }
-            }
-            IOId::Vote(_vote) => {
-                // nothing to do
-            }
+        let IOId::Log(log_io_id) = io_id else { return };
+        let Some(leader) = self.engine.leader_ref() else { return };
+        let my_vote = Some(&leader.committed_vote);
+        if Self::does_vote_match("Leader", &log_io_id.committed_vote, my_vote, "LocalIO Notification") {
+            self.engine.replication_handler().update_local_progress(log_io_id.log_id);
         }
     }
 
     /// Handle [`Notification::StateMachine`]: the state machine worker finished a command.
-    fn handle_state_machine_result(&mut self, command_result: sm::CommandResult<C>) -> Result<(), Fatal<C>> {
-        tracing::debug!("sm::StateMachine command result: {:?}", command_result);
+    fn handle_state_machine_response(&mut self, response: sm::Response<C>) {
+        tracing::debug!("sm::StateMachine command response: {:?}", response);
 
-        let res = command_result.result?;
-
-        match res {
+        match response {
             sm::Response::BuildSnapshotDone(meta) => {
                 tracing::info!(
                     "sm::StateMachine command done: BuildSnapshotDone: {}: {}",
@@ -2535,15 +2511,12 @@ where
 
                 self.engine.on_building_snapshot_done(meta);
             }
-            sm::Response::InstallSnapshot((log_io_id, meta)) => {
+            sm::Response::InstallSnapshot(meta) => {
                 tracing::info!(
-                    "sm::StateMachine command done: InstallSnapshot: {}, log_io_id: {}: {}",
-                    meta,
-                    log_io_id,
-                    func_name!()
+                    "{}: sm::StateMachine command done: InstallSnapshot: {}",
+                    func_name!(),
+                    meta
                 );
-
-                self.engine.state.log_progress_mut().try_flush(IOId::Log(log_io_id));
 
                 let st = self.engine.state.io_state_mut();
                 if let Some(last) = &meta.last_log_id {
@@ -2570,8 +2543,6 @@ where
                 self.broadcast_applied_bound();
             }
         }
-
-        Ok(())
     }
 
     /// With relaxed reads, announces a leader's new applied log ID to followers.
@@ -2689,7 +2660,7 @@ where
     ///
     /// Returns the context for the replication task and the sender half of the
     /// cancellation channel. Dropping the sender signals the task to stop.
-    pub(crate) fn new_replication_task_context(
+    fn new_replication_context(
         &self,
         leader_vote: CommittedVoteOf<C>,
         stream_id: StreamId,
@@ -2704,6 +2675,7 @@ where
             stream_id,
             config: self.config.clone(),
             tx_notify: self.notifications.sender(),
+            io_completed: self.local_io_completion_tx.clone(),
             cancel_rx,
             backoff_reset_tx,
             replicate_batch: self.shared_replicate_batch.clone(),
@@ -2746,14 +2718,8 @@ where
 
     /// Run [`Command::UpdateIOProgress`].
     fn run_update_io_progress(&mut self, io_id: IOId<C>) {
-        // Notify that I/O is about to be submitted.
-        self.io_broadcast.accepted.send_if_greater(io_id.clone());
-
-        self.engine.state.log_progress_mut().submit(io_id.clone());
-
-        let notify = Notification::LocalIO { io_id, appended: false };
-
-        self.notifications.enqueue(notify);
+        self.record_io_submission(&io_id);
+        self.local_io_completion_tx.complete(io_id, IOCompletionKind::UpdateIOProgress);
     }
 
     /// Run [`Command::AppendEntries`].
@@ -2776,22 +2742,9 @@ where
             r.record_append_batch(entry_count);
         }
 
-        let io_id = IOId::new_log_io(committed_vote, Some(last_log_id));
-        let callback = IOFlushed::new(io_id.clone(), self.io_broadcast.completed.clone());
-
-        // Notify that I/O is about to be submitted.
-        self.io_broadcast.accepted.send_if_greater(io_id.clone());
-
-        // Mark this IO request as submitted,
-        // other commands relying on it can then be processed.
-        // For example,
-        // `Replicate` command cannot run until this IO request is submitted(no need to be flushed),
-        // because it needs to read the log entry from the log store.
-        //
-        // The `submit` state must be updated before calling `append()`,
-        // because `append()` may call the callback before returning.
-        self.engine.state.log_progress_mut().submit(io_id.clone());
-
+        let io_id = IOId::new_log_io(committed_vote.clone(), Some(last_log_id.clone()));
+        let callback = IOFlushed::for_append(committed_vote, last_log_id, self.local_io_completion_tx.clone());
+        self.record_io_submission(&io_id);
         self.runtime_stats.record_log_stage_now(Stage::Submitted, last_log_index + 1);
 
         // Submit IO request, do not wait for the response.
@@ -2807,25 +2760,9 @@ where
     /// Run [`Command::SaveVote`].
     async fn run_save_vote(&mut self, vote: VoteOf<C>) -> Result<(), StorageError<C>> {
         let io_id = IOId::new(&vote);
-
-        // Notify that vote I/O is about to be submitted.
-        self.io_broadcast.accepted.send_if_greater(io_id.clone());
-
-        self.engine.state.log_progress_mut().submit(io_id.clone());
+        self.record_io_submission(&io_id);
         self.log_store.save_vote(&vote).await.sto_write_vote()?;
-
-        self.notifications.enqueue(Notification::LocalIO { io_id, appended: false });
-
-        // If a non-committed vote is saved,
-        // there may be a candidate waiting for the response.
-        if let VoteStatus::Pending(non_committed) = vote.clone().into_vote_status() {
-            self.notifications.enqueue(Notification::VoteResponse {
-                target: self.id.clone(),
-                // last_log_id is not used when sending VoteRequest to local node
-                resp: VoteResponse::new(vote, None, true),
-                candidate_vote: non_committed,
-            });
-        }
+        self.local_io_completion_tx.complete(io_id, IOCompletionKind::UpdateIOProgress);
 
         Ok(())
     }
@@ -2933,7 +2870,7 @@ where
         let snapshot_reader = self.sm_handle.new_snapshot_reader();
         let stream_id = node.stream_id;
         let (replication_task_context, cancel_tx) =
-            self.new_replication_task_context(leader_vote, stream_id, target.clone());
+            self.new_replication_context(leader_vote, stream_id, target.clone());
 
         let target_node = self.engine.state.membership_state.effective().get_node(&target).unwrap();
         let snapshot_network = {
@@ -3094,16 +3031,49 @@ where
                 Select3::First(Ok(())) => {}
                 Select3::First(Err(_)) | Select3::Third(None) => return Err(Fatal::Stopped),
                 Select3::Second(Ok(())) => return Ok(()),
-                // The worker dropped its command receiver: it stopped without an error that
-                // `RaftCore` received, such as after a panic. No storage operation failed, so stop
-                // without a cause, as the API calls that find the worker gone do.
+                // RaftCore sends `sm::Command` messages over a channel to the state machine task,
+                // which applies log entries and installs snapshots. If a storage operation fails,
+                // the task records the error on the local I/O completion watch before dropping
+                // the receiving end of that command channel.
+                //
+                // RaftCore's command send can fail before it receives `Notification::StorageError`
+                // from `io_completion_forwarder`. The forwarder may still be waiting for space on
+                // RaftCore's bounded notification channel. Read the error directly from the watch.
                 Select3::Second(Err(_)) => {
+                    if let Some(error) = self.local_io_completion_tx.first_error() {
+                        return Err(Fatal::StorageError(error));
+                    }
                     tracing::error!("the state machine worker stopped, RaftCore stops");
                     return Err(Fatal::Stopped);
                 }
                 Select3::Third(Some(notify)) => self.handle_notification(notify)?,
             }
         }
+    }
+
+    /// Announce the accepted I/O to replication and mark it submitted in the engine.
+    /// Record submission before calling storage because `append()` can run its flush callback
+    /// inline.
+    fn record_io_submission(&mut self, io_id: &IOId<C>) {
+        self.io_broadcast.accepted.send_if_greater(io_id.clone());
+        self.engine.state.log_progress_mut().submit(io_id.clone());
+    }
+
+    /// Schedule the candidate's own grant for delivery after its vote I/O is flushed.
+    fn schedule_self_vote_response(&mut self, vote: &VoteOf<C>) {
+        let resp = VoteResponse::new(vote, None, true);
+        let candidate_vote = vote.to_non_committed();
+        let notification = Notification::VoteResponse {
+            target: self.id.clone(),
+            resp,
+            candidate_vote,
+        };
+        let io_id = IOId::new(vote);
+        let send_notification = Command::SendNotification {
+            when: Some(Condition::IOFlushed { io_id }),
+            notification,
+        };
+        self.engine.output.prepend_command(send_notification);
     }
 }
 
@@ -3154,6 +3124,7 @@ where
             Command::PurgeLog { upto, .. } => self.run_purge_log(upto).await?,
             Command::TruncateLog { after } => self.run_truncate_log(after).await?,
             Command::SendVote { vote_req } => {
+                self.schedule_self_vote_response(&vote_req.vote);
                 self.spawn_parallel_vote_requests(&vote_req, VoteRequestKind::Vote).await;
             }
             Command::SendPreVote { vote_req } => {
@@ -3198,7 +3169,12 @@ where
                 self.run_rebuild_replication_streams(leader_vote, targets, close_old_streams).await;
             }
             Command::StateMachine { command } => self.run_state_machine(command).await?,
-            Command::Respond { resp, .. } => resp.send(),
+            Command::Respond { resp, .. } => {
+                if let Some(notification) = resp.send() {
+                    self.notifications.enqueue(notification);
+                }
+            }
+            Command::SendNotification { notification, .. } => self.notifications.enqueue(notification),
         }
 
         Ok(None)
