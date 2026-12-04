@@ -660,6 +660,15 @@ where
     /// A successful replication implies a successful heartbeat.
     /// This method notifies [`RaftCore`] with a heartbeat progress.
     ///
+    /// A response that acknowledges or conflicts with a log is thus reported with two
+    /// notifications: this `HeartbeatProgress`, then a `ReplicationProgress`. Carrying the send
+    /// time in the `ReplicationProgress` instead, as #2603 proposes, was measured in the
+    /// [coalesced replication progress report](https://github.com/databendlabs/openraft/blob/main/benchmarks/reports/2026-12-03-coalesced-replication-progress/report-full.md):
+    /// the leader handled 35 to 40% fewer notifications and `RaftCore` was up to 5% less busy, but
+    /// writes/s and latency changed in no row of `benchmarks/minimal`. Many groups in one process,
+    /// where the CPU saving could matter, were not measured. The experiment's diff is in that
+    /// report's `results/coalesce.diff`.
+    ///
     /// [`RaftCore`]: crate::core::RaftCore
     async fn notify_heartbeat_progress(&mut self, sending_time: InstantOf<C>) {
         tracing::debug!("ReplicationCore notify_heartbeat_progress: {}", sending_time.display());

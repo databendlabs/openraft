@@ -448,6 +448,17 @@ where
 /// To reduce wakeup overhead, notifications are batched: at most one notification
 /// is forwarded per `BATCH_INTERVAL`. When a change arrives, the forwarder waits
 /// until the interval expires before reading and forwarding the latest value.
+///
+/// The sleep and the task itself were measured for #2602 on the write-path rows of
+/// `benchmarks/minimal`, in the
+/// [write-path wakeups report](https://github.com/databendlabs/openraft/blob/main/benchmarks/reports/2026-12-03-write-path-wakeups/report-full.md):
+///
+/// - Forwarding each completion at once, without the sleep, changed no row.
+/// - Removing this task, with `RaftCore` waiting on the watch beside its notification channel, gave
+///   3.4 to 4.6% more writes/s only in rows with no storage or network delay, and nothing in rows
+///   with delays. It also stops ordering a completion after the notifications sent before it.
+///
+/// The diffs of both experiments are in that report's `results/`.
 async fn io_completion_forwarder<C>(
     mut rx_io: WatchReceiverOf<C, Result<IOId<C>, StorageError<C>>>,
     weak_tx_notify: MpscWeakSenderOf<C, Notification<C>>,
