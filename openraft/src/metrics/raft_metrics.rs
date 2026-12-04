@@ -106,7 +106,8 @@ pub struct RaftMetrics<C: RaftTypeConfig> {
     /// The current term of the Raft node.
     pub current_term: C::Term,
 
-    /// The last flushed vote.
+    /// The last flushed vote observed by RaftCore. Its term can lag [`Self::current_term`] until
+    /// RaftCore handles a completion report covering the new vote.
     pub vote: VoteOf<C>,
 
     /// The last log index has been appended to this Raft node's log.
@@ -511,10 +512,10 @@ pub struct RaftServerMetrics<C: RaftTypeConfig> {
     /// The last flushed vote, the same as [`RaftMetrics::vote`]: the newest vote that
     /// [`RaftLogStorage::save_vote()`] has persisted.
     ///
-    /// When this node changes its vote, this field keeps the previous vote until storage persists
-    /// the new one. [`state`](Self::state), [`current_leader`](Self::current_leader), and
-    /// [`RaftMetrics::current_term`] follow the new vote at once, so they can reflect a newer vote
-    /// than this field does.
+    /// When this node changes its vote, this field keeps the previous vote until RaftCore handles
+    /// a completion report covering the new one. [`state`](Self::state),
+    /// [`current_leader`](Self::current_leader), and [`RaftMetrics::current_term`] can reflect
+    /// the new vote sooner.
     ///
     /// While log storage holds no vote, this field is the initial vote: the default term and this
     /// node's ID, not committed.

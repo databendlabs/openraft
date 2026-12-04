@@ -8,7 +8,7 @@ use crate::raft_state::IOId;
 use crate::raft_state::io_state::IOState;
 use crate::type_config::alias::LogIdOf;
 
-/// Queues of pending responds waiting for IO conditions to be satisfied.
+/// Queues of replies and notifications waiting for I/O conditions.
 #[derive(Debug, Default)]
 pub(crate) struct PendingResponds<C>
 where C: RaftTypeConfig
@@ -29,12 +29,10 @@ where C: RaftTypeConfig
 impl<C> PendingResponds<C>
 where C: RaftTypeConfig
 {
-    /// Drain the satisfied responds at the front of each queue, based on the current IO state.
+    /// Drain the ready replies and notifications from the front of each queue.
     ///
-    /// Returns an iterator that yields, queue by queue, the responds at the front whose conditions
-    /// the IO state satisfies, and removes each one as it yields it. A queue keeps its responds in
-    /// the order their requests arrived, and its drain stops at the first respond that is not
-    /// satisfied: a satisfied respond behind it waits until every respond before it is satisfied.
+    /// The iterator removes each entry as it yields it. An entry waits for its condition and
+    /// the conditions of all entries ahead of it in the same queue.
     ///
     /// Steady-state replication queues conditions in increasing order: the leader sends appends in
     /// log order, and a heartbeat carries a matching log ID that the follower has already flushed,

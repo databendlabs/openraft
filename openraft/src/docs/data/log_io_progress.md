@@ -2,17 +2,16 @@
 
 Openraft tracks the progress of log I/O operations through three distinct stages to maintain consistency and enable proper coordination between the Raft core and the storage layer.
 
-Each I/O operation is uniquely identified by `IOId` or `LogIOId`. See:
-- [IOId](crate::docs::data::io_id) - For tracking both vote and log I/O operations
-- [LogIOId](crate::docs::data::log_io_id) - For tracking log I/O operations only
+An [IOId](crate::docs::data::io_id) marks a vote or log boundary. A
+[LogIOId](crate::docs::data::log_io_id) marks a boundary under a committed vote.
 
 ## IOProgress States
 
-Each log I/O operation passes through three stages tracked by `IOProgress<LogIOId>`:
+RaftCore tracks the cumulative boundaries of vote and log I/O in `IOProgress<IOId>`.
 
-1. **Accepted**: The I/O operation has been accepted by the Raft core but not yet submitted to the storage layer
-2. **Submitted**: The I/O operation has been submitted to the storage queue for processing
-3. **Flushed**: The I/O operation has been successfully persisted to storage
+1. **Accepted**. The engine has accepted the operation for execution.
+2. **Submitted**. RaftCore has begun executing the operation.
+3. **Flushed**. RaftCore has observed the completion.
 
 The invariant maintained is: `flushed <= submitted <= accepted`
 
@@ -23,7 +22,7 @@ The window `(flushed, submitted]` represents I/O operations currently in progres
 Tracking these stages separately is critical for several reasons:
 
 - **Non-blocking I/O**: The Raft core can accept new log entries without waiting for previous entries to be flushed to storage
-- **Consistency guarantees**: The core knows which log entries are durable and can safely update the commit index only for flushed entries
+- **Local replication progress**. A leader counts its flushed entries toward quorum replication. A quorum of peers can also advance the commit index.
 - **Progress visibility**: The system can distinguish between entries accepted by the leader, entries in the I/O queue, and entries actually persisted
 
 ## Progress Tracking Example
@@ -40,10 +39,9 @@ t4   | (L1, 1-3)      | (L1, 1-3)      | (L1, 1-2)
 t5   | (L1, 1-3)      | (L1, 1-3)      | (L1, 1-3)
 ```
 
-At each point, the system knows:
-- Which entries can be safely replicated (accepted)
-- Which entries are being written to storage (submitted but not flushed)
-- Which entries are durable and can contribute to commit index advancement (flushed)
+The accepted boundary includes work still queued in the engine. RaftCore can publish the submitted
+boundary to replication as soon as the entries become readable. The flushed boundary reflects the
+persistence reports RaftCore has processed.
 
 ## Implementation
 

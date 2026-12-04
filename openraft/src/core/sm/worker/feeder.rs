@@ -24,32 +24,32 @@ pub(super) type Chunk<C> = Result<Vec<EntryOf<C>>, StorageError<C>>;
 /// An apply batch goes to the apply stage once its first chunk is read: `apply()` starts with that
 /// chunk, and the apply stage merges only batches whose reads have returned, so a ready batch never
 /// waits for a read that has not. The chunk channel bounds how far reads run ahead of `apply()`.
-pub(super) struct Feeder<C, SM, LR>
+pub(super) struct Feeder<'a, C, SM, LR>
 where
     C: RaftTypeConfig,
     SM: RaftStateMachine<C>,
     LR: RaftLogReader<C>,
 {
-    commands: PeekableReceiver<CommandReceiver<C, SM>, Command<C, SM>>,
+    commands: &'a mut PeekableReceiver<CommandReceiver<C, SM>, Command<C, SM>>,
     reader: LR,
     output: MpscSenderOf<C, Work<C, SM>>,
     chunks: MpscSenderOf<C, Chunk<C>>,
 }
 
-impl<C, SM, LR> Feeder<C, SM, LR>
+impl<'a, C, SM, LR> Feeder<'a, C, SM, LR>
 where
     C: RaftTypeConfig,
     SM: RaftStateMachine<C>,
     LR: RaftLogReader<C>,
 {
     pub(super) fn new(
-        commands: CommandReceiver<C, SM>,
+        commands: &'a mut PeekableReceiver<CommandReceiver<C, SM>, Command<C, SM>>,
         reader: LR,
         output: MpscSenderOf<C, Work<C, SM>>,
         chunks: MpscSenderOf<C, Chunk<C>>,
     ) -> Self {
         Self {
-            commands: commands.peekable(),
+            commands,
             reader,
             output,
             chunks,

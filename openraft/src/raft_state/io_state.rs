@@ -85,6 +85,12 @@ where C: RaftTypeConfig
     /// - `submitted`: Purge submitted to storage
     /// - `flushed`: Log entries purged from storage
     pub(crate) purged: Valid<IOProgress<LogIdOf<C>>>,
+
+    /// The latest local log append whose flush RaftCore has observed, in [`LogIOId`] order.
+    ///
+    /// A late append can advance this field after `log_progress.flushed()` reflects a newer vote.
+    /// The field starts empty on restart.
+    pub(crate) flushed_append: MonotonicIncrease<LogIOId<C>>,
 }
 
 const LOG_PROGRESS_NAME: &str = "LogIO";
@@ -103,6 +109,7 @@ where C: RaftTypeConfig
             snapshot: new_progress(None, "xx", SNAPSHOT_PROGRESS_NAME),
             cluster_committed: MonotonicIncrease::default(),
             purged: new_progress(None, "xx", PURGE_PROGRESS_NAME),
+            flushed_append: MonotonicIncrease::default(),
         }
     }
 }
@@ -150,6 +157,7 @@ where C: RaftTypeConfig
             snapshot: new_progress(snapshot, id, SNAPSHOT_PROGRESS_NAME),
             cluster_committed: MonotonicIncrease::default(),
             purged: new_progress(purged, id, PURGE_PROGRESS_NAME),
+            flushed_append: MonotonicIncrease::default(),
         }
     }
 

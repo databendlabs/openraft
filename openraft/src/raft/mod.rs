@@ -36,7 +36,6 @@ use std::time::Duration;
 
 use core_state::CoreState;
 use derive_more::Display;
-use futures_util::FutureExt;
 use linearizable_read::Linearizer;
 use linearizable_read::LinearizerOption;
 use linearizable_read::ReadLogId;
@@ -82,7 +81,6 @@ use crate::OptionalSend;
 use crate::RaftNetworkFactory;
 use crate::RaftState;
 pub use crate::RaftTypeConfig;
-use crate::StorageError;
 use crate::StorageHelper;
 use crate::async_runtime::Mpsc;
 use crate::async_runtime::MpscWeakSender;
@@ -147,6 +145,8 @@ use crate::raft::raft_inner::RaftInner;
 pub use crate::raft::runtime_config_handle::RuntimeConfigHandle;
 use crate::raft::trigger::Trigger;
 use crate::raft_state::IOId;
+use crate::storage::IOCompletionReceiver;
+use crate::storage::IOCompletionSender;
 use crate::storage::RaftLogStorage;
 use crate::storage::RaftStateMachine;
 use crate::type_config::TypeConfigExt;
@@ -162,7 +162,6 @@ use crate::type_config::alias::WatchReceiverOf;
 use crate::type_config::alias::WriteResponderOf;
 use crate::vote::Vote;
 use crate::vote::leader_id::raft_leader_id::RaftLeaderId;
-use crate::vote::leader_id::raft_leader_id::RaftLeaderIdExt;
 use crate::vote::non_committed::UncommittedVote;
 use crate::vote::raft_vote::RaftVote;
 use crate::vote::raft_vote::RaftVoteExt;
@@ -440,14 +439,10 @@ where
     }
 }
 
-/// Forwarder task that bridges IO completion Watch channel to notification channel.
+/// Forward local I/O completion watch values to RaftCore's notification channel.
 ///
-/// This task reads IO completion results from a Watch channel and forwards them
-/// to the RaftCore notification channel, translating IOId and storage errors to notifications.
-///
-/// To reduce wakeup overhead, notifications are batched: at most one notification
-/// is forwarded per `BATCH_INTERVAL`. When a change arrives, the forwarder waits
-/// until the interval expires before reading and forwarding the latest value.
+/// Wait for a watch change and read the latest value after the batching deadline. Send one
+/// notification for that value. The forwarder returns after reporting the first storage error.
 ///
 /// The sleep and the task itself were measured for #2602 on the write-path rows of
 /// `benchmarks/minimal`, in the
@@ -460,7 +455,7 @@ where
 ///
 /// The diffs of both experiments are in that report's `results/`.
 async fn io_completion_forwarder<C>(
-    mut rx_io: WatchReceiverOf<C, Result<IOId<C>, StorageError<C>>>,
+    mut rx_io: IOCompletionReceiver<C>,
     weak_tx_notify: MpscWeakSenderOf<C, Notification<C>>,
 ) where
     C: RaftTypeConfig,
@@ -480,16 +475,10 @@ async fn io_completion_forwarder<C>(
         let now = C::now();
         if now < deadline {
             C::sleep_until(deadline).await;
-
-            // Drain all the changed events.
-            let _ = rx_io.changed().now_or_never();
         }
 
         // Read the latest value after batching interval
-        let result = {
-            let borrowed = rx_io.borrow_watched();
-            borrowed.clone()
-        };
+        let result = rx_io.borrow_and_update().clone();
 
         // Try to upgrade weak sender
         let Some(tx) = weak_tx_notify.upgrade() else {
@@ -497,16 +486,17 @@ async fn io_completion_forwarder<C>(
             break;
         };
 
-        // Forward the result to notification channel. The watch carries only the completions of
-        // log store appends.
-        let notification = match result {
-            Ok(io_id) => Notification::LocalIO { io_id, appended: true },
-            Err(storage_error) => Notification::StorageError { error: storage_error },
+        let completed = match result {
+            Ok(completed) => completed,
+            Err(error) => {
+                let _ = tx.send(Notification::StorageError { error }).await;
+                return;
+            }
         };
-
+        let notification = Notification::LocalIO { completed };
         if let Err(e) = tx.send(notification).await {
             tracing::warn!("failed to forward IO completion: {}", e.0);
-            break;
+            return;
         }
     }
 }
@@ -631,11 +621,7 @@ where
         let (tx_lease_read_state, rx_lease_read_state) = C::watch_channel(None);
         let lease_read_state_publisher = LeaseReadStatePublisher::new(tx_lease_read_state);
 
-        // Watch channel for IO completion notifications from storage callbacks.
-        // Initial value is a dummy IOId with this node's ID.
-        let leader_id = C::LeaderId::new_with_default_term(id.clone());
-        let dummy_io_id = IOId::Vote(UncommittedVote::new(leader_id));
-        let (tx_io_completed, rx_io_completed) = C::watch_channel(Ok(dummy_io_id));
+        let (local_io_completion_tx, local_io_completion_rx) = IOCompletionSender::channel();
 
         // Create weak sender for forwarder before moving tx_notify into RaftCore
         let weak_tx_notify = tx_notify.downgrade();
@@ -697,6 +683,7 @@ where
                     state_machine,
                     log_reader,
                     tx_notify.clone(),
+                    local_io_completion_tx.clone(),
                     (sm_cmd_tx, sm_cmd_rx),
                     sm_span,
                 );
@@ -743,8 +730,8 @@ where
 
                     notifications: NotificationChannel::new(tx_notify, rx_notify),
 
+                    local_io_completion_tx,
                     io_broadcast: IoBroadcast {
-                        completed: tx_io_completed,
                         accepted: io_accepted_tx,
                         submitted: io_submitted_tx,
                         committed: committed_tx,
@@ -767,7 +754,7 @@ where
                 };
 
                 // Spawn forwarder task to bridge Watch channel to notification channel
-                let _forwarder_handle = C::spawn(io_completion_forwarder::<C>(rx_io_completed, weak_tx_notify));
+                let _forwarder_handle = C::spawn(io_completion_forwarder::<C>(local_io_completion_rx, weak_tx_notify));
 
                 StepDownWatcher::<C>::spawn(
                     rx_server_metrics.clone(),
@@ -930,14 +917,14 @@ where
     ///
     /// Returns [`Leader`], containing the leader ID and health metadata, if the latest
     /// [`RaftMetrics`] report shows this node running as [`ServerState::Leader`], with a committed
-    /// [`vote`](RaftMetrics::vote) that names this node. A leader that the membership keeps only
-    /// as a learner qualifies.
+    /// [`vote`](RaftMetrics::vote) that names this node in the current term. A leader that the
+    /// membership keeps only as a learner qualifies.
     ///
     /// Otherwise it returns [`ForwardToLeader`]. If the committed vote names another node, the
     /// error holds that node's ID and, if the effective membership has the node, its node
     /// information. The error holds no leader if the vote is not committed, or if the vote names
-    /// this node but this node does not run as leader. The metrics still report this node's
-    /// committed vote after it restarts, shuts down, or steps down as a removed leader.
+    /// this node but this node does not run as leader in that term. The metrics still report
+    /// this node's committed vote after it restarts, shuts down, or steps down as a removed leader.
     ///
     /// # Example
     ///
@@ -970,10 +957,11 @@ where
         let node_id = leader_id.node_id();
 
         if node_id == &self.inner.id {
-            // After a restart, a shutdown, or a step down, the committed vote still names this
-            // node, so the vote alone does not show that this node leads.
+            // A peer quorum can elect this node in a new term while the metrics still carry
+            // its previous flushed vote.
             let runs_as_leader = metrics.running_state.is_ok() && metrics.state.is_leader();
-            if !runs_as_leader {
+            let is_current_term = leader_id.term() == metrics.current_term;
+            if !runs_as_leader || !is_current_term {
                 return Err(ForwardToLeader::empty());
             }
 
@@ -2451,9 +2439,10 @@ where
     ///
     /// The callbacks follow the [`RaftMetrics`] of this node. The metrics show this node leading
     /// when they show it running as [`ServerState::Leader`] with a committed
-    /// [`vote`](RaftMetrics::vote) that names it, as [`as_leader()`](Self::as_leader) requires.
-    /// The vote alone does not show it: the metrics keep the committed vote of this node after it
-    /// restarts, steps down as a removed leader, or shuts down.
+    /// [`vote`](RaftMetrics::vote) that names it in the current term, as
+    /// [`as_leader()`](Self::as_leader) requires.
+    /// A quorum of peer grants can elect the node before the new committed vote reaches metrics.
+    /// The term check ensures the `start` callback uses the vote from that election.
     ///
     /// - `start`: Called with the leader ID of the vote when the metrics show this node leading, at
     ///   once if it already leads.
@@ -2550,14 +2539,14 @@ where
             let mut prev_leader_id: Option<C::LeaderId> = None;
 
             loop {
-                // The committed vote keeps naming this node after it stops leading, so this node
-                // leads only while the same metrics also show it running as leader.
+                // Use the role, term, and flushed vote from the same metrics update.
                 let leader_id = {
                     let metrics = rx_metrics.borrow_and_update();
                     let vote = &metrics.vote;
                     let leads = metrics.running_state.is_ok() && metrics.state.is_leader() && vote.is_committed();
                     let leader_id = vote.leader_id();
-                    (leads && leader_id.node_id() == &my_node_id).then(|| leader_id.clone())
+                    let is_current_term = leader_id.term() == metrics.current_term;
+                    (leads && is_current_term && leader_id.node_id() == &my_node_id).then(|| leader_id.clone())
                 };
 
                 if leader_id != prev_leader_id {

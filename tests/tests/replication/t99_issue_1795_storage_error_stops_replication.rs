@@ -1,3 +1,4 @@
+use std::io;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -5,7 +6,10 @@ use std::time::Duration;
 
 use anyhow::Result;
 use openraft::Config;
+use openraft::ServerState;
 use openraft::SnapshotPolicy;
+use openraft::StorageError;
+use openraft::errors::Fatal;
 use openraft::errors::RPCError;
 use openraft::errors::Unreachable;
 use openraft::type_config::TypeConfigExt;
@@ -78,16 +82,20 @@ async fn storage_error_stops_replication() -> Result<()> {
     router.set_fail_next_limited_get(&0, true)?;
 
     let leader = router.get_raft_handle(&0)?;
-    // Adding the learner starts replication to node 1, which reads the live suffix and hits the
-    // injected one-shot read error. That error is reported to RaftCore as a fatal `StorageError`,
-    // so `add_learner` races the shutdown: it returns `Ok` when the membership response wins, or
-    // the injected `StorageError` when the fatal wins. Both outcomes are expected here; the
-    // behavior under test is whether replication retried with a malformed AppendEntries, asserted
-    // below.
+    // The membership change can finish before RaftCore receives the read error from replication.
     let _ = leader.add_learner(1, (), false).await;
 
-    TypeConfig::sleep(Duration::from_millis(800)).await;
+    tracing::info!("--- node 0 must stop with the log read error from replication to learner 1");
+    {
+        let metrics = router.wait(&0).state(ServerState::Shutdown, "replication read error stops node 0").await?;
+        let error = io::Error::other("injected limited_get_log_entries error");
+        let source = TypeConfig::err_from_error(&error);
+        let read_error = StorageError::read_logs(source);
+        let expected = Err(Fatal::StorageError(read_error));
+        assert_eq!(expected, metrics.running_state);
+    }
 
+    TypeConfig::sleep(Duration::from_millis(800)).await;
     assert!(
         !sent_malformed.load(Ordering::SeqCst),
         "replication retried after a storage error and sent prev_log_id=None with entries after a purged prefix"

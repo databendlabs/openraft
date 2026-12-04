@@ -66,7 +66,8 @@ These events produce a boundary:
 Every boundary of local vote and log I/O may hold a pending vote:
 
 - **Log storage progress** (`IOState.log_progress`): `IOProgress<IOId<C>>` places the `save_vote()` of a pending vote, as `IOId::Vote`, in one sequence with the committed-vote boundaries listed above, as `IOId::Log`.
-- **I/O broadcasts**: the core publishes the accepted and submitted boundaries, and the completed boundary or a storage error, on watch channels. A replication stream reads the accepted boundary to stop when the leader changes, and the submitted boundary to find the entries it may send.
+- **Replication broadcasts**. A replication stream reads `IoBroadcast.accepted` to stop when the leader changes and `IoBroadcast.submitted` to find the entries it may read and send.
+- **Local I/O completion watch**. RaftCore advances `log_progress.flushed()` from the watch's `flushed_io_id`. The same watch value retains `last_append_io_id` so RaftCore can record the persistence time of an append even after a later vote advances the flushed boundary. If a local storage failure is reported, the watch retains the first error for RaftCore.
 - **Response and command conditions**: `Condition::IOFlushed { io_id }` holds a reply or a command until the flushed boundary reaches `io_id`.
 
 ### Use LogIOId When:
@@ -74,7 +75,8 @@ Every boundary of local vote and log I/O may hold a pending vote:
 The context guarantees a committed vote:
 
 - **Cluster commit** (`IOState.cluster_committed`): the committed vote of the leader that reported the commit, with the committed log ID.
-- **Snapshot installation**: `sm::Command::InstallFullSnapshot` carries the installing leader's vote and the snapshot's last log ID. Its response returns them, and the core then flushes the matching `IOId::Log` in `log_progress`.
+- **Completed appends** (`IOState.flushed_append`). The latest completed log-store append in vote and log order, used to record the `Persisted` stage.
+- **Snapshot installation**. `sm::Command::InstallFullSnapshot` carries the installing leader's vote and the snapshot's last log ID. On success, the state machine task publishes that boundary on the local I/O completion watch. RaftCore uses the snapshot metadata response to advance apply and snapshot progress.
 
 **Example**: `IOState.cluster_committed` uses `MonotonicIncrease<LogIOId<C>>`, because only an established leader reports a commit.
 
