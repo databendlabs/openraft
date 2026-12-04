@@ -19,6 +19,8 @@ use crate::core::sm::command_receiver::CommandReceiver;
 use crate::core::sm::handle::Handle;
 use crate::entry::RaftEntry;
 use crate::errors::StorageIOResult;
+use crate::raft_state::IOId;
+use crate::storage::IOCompletionSender;
 use crate::storage::RaftStateMachine;
 use crate::storage::v2::entry_responder::EntryResponderBuilder;
 use crate::type_config::TypeConfigExt;
@@ -52,6 +54,7 @@ where
 
     /// Send back the result of the command to RaftCore.
     resp_tx: MpscSenderOf<C, Notification<C>>,
+    io_completed: IOCompletionSender<C>,
 }
 
 impl<C, SM> Worker<C, SM>
@@ -65,6 +68,7 @@ where
         state_machine: SM,
         log_reader: LR,
         resp_tx: MpscSenderOf<C, Notification<C>>,
+        io_completed: IOCompletionSender<C>,
         cmd_channel: (MpscSenderOf<C, Command<C, SM>>, CommandReceiver<C, SM>),
         span: tracing::Span,
     ) -> Handle<C, SM>
@@ -77,6 +81,7 @@ where
             id,
             state_machine,
             resp_tx,
+            io_completed,
         };
 
         let join_handle = worker.do_spawn(log_reader, cmd_rx, span);
@@ -87,9 +92,11 @@ where
     fn do_spawn<LR>(self, reader: LR, commands: CommandReceiver<C, SM>, span: tracing::Span) -> JoinHandleOf<C, ()>
     where LR: RaftLogReader<C> {
         let errors = self.resp_tx.clone();
+        let io_completed = self.io_completed.clone();
         let future = async move {
             if let Err(error) = self.worker_loop(reader, commands).await {
                 tracing::error!(%error, "state machine worker failed");
+                let error = io_completed.fail(error);
                 let result = CommandResult { result: Err(error) };
                 let notification = Notification::StateMachine { command_result: result };
                 errors.send(notification).await.ok();
@@ -140,10 +147,11 @@ where
                     .install_snapshot(&meta, snapshot.snapshot)
                     .await
                     .sto_write_snapshot(Some(meta.signature()))?;
+                self.io_completed.complete(IOId::Log(io_id), false);
 
                 tracing::info!("Done install complete snapshot, meta: {}", meta);
 
-                let res = CommandResult::new(Ok(Response::InstallSnapshot((io_id, meta))));
+                let res = CommandResult::new(Ok(Response::InstallSnapshot(meta)));
                 self.resp_tx.send(Notification::sm(res)).await.ok();
             }
             Command::Apply { .. } => {

@@ -149,7 +149,6 @@ use crate::type_config::async_runtime::mpsc::MpscSender;
 use crate::vote::RaftLeaderId;
 use crate::vote::RaftVote;
 use crate::vote::raft_vote::RaftVoteExt;
-use crate::vote::vote_status::VoteStatus;
 
 /// The result of applying log entries to state machine.
 pub(crate) struct ApplyResult<C: RaftTypeConfig> {
@@ -368,14 +367,16 @@ where
     pub(crate) async fn main(mut self: Box<Self>) -> Result<Infallible, Fatal<C>> {
         let span = tracing::span!(parent: &self.span, Level::DEBUG, "main");
         let res = self.do_main().instrument(span).await;
+        let err = match res.unwrap_err() {
+            Fatal::StorageError(error) => Fatal::StorageError(self.io_broadcast.completed.fail(error)),
+            other => other,
+        };
 
         self.lease_read_state_publisher.clear();
 
         // Flush buffered metrics
         self.flush_metrics();
 
-        // Safe unwrap: res is Result<Infallible, _>
-        let err = res.unwrap_err();
         match err {
             Fatal::Stopped => { /* Normal quit */ }
             _ => {
@@ -1338,6 +1339,7 @@ where
             stream_id: prog.progress.data.stream_id,
             config: self.config.clone(),
             tx_notify: self.notifications.sender(),
+            io_completed: self.io_broadcast.completed.clone(),
             cancel_rx,
             backoff_reset_tx,
             replicate_batch: self.shared_replicate_batch.clone(),
@@ -2481,8 +2483,8 @@ where
         Some(wake_at)
     }
 
-    /// Handle [`Notification::LocalIO`]: a local log or vote write reached the disk, or an IO
-    /// progress update that writes no log ran. `appended` is `true` only for a log append.
+    /// Advance local I/O for an append, a vote, a snapshot install, or a matching-log update.
+    /// Only an actual append records the persisted log stage.
     fn handle_local_io(&mut self, io_id: IOId<C>, appended: bool) {
         self.engine.state.log_progress_mut().try_flush(io_id.clone());
 
@@ -2535,15 +2537,12 @@ where
 
                 self.engine.on_building_snapshot_done(meta);
             }
-            sm::Response::InstallSnapshot((log_io_id, meta)) => {
+            sm::Response::InstallSnapshot(meta) => {
                 tracing::info!(
-                    "sm::StateMachine command done: InstallSnapshot: {}, log_io_id: {}: {}",
-                    meta,
-                    log_io_id,
-                    func_name!()
+                    "{}: sm::StateMachine command done: InstallSnapshot: {}",
+                    func_name!(),
+                    meta
                 );
-
-                self.engine.state.log_progress_mut().try_flush(IOId::Log(log_io_id));
 
                 let st = self.engine.state.io_state_mut();
                 if let Some(last) = &meta.last_log_id {
@@ -2704,6 +2703,7 @@ where
             stream_id,
             config: self.config.clone(),
             tx_notify: self.notifications.sender(),
+            io_completed: self.io_broadcast.completed.clone(),
             cancel_rx,
             backoff_reset_tx,
             replicate_batch: self.shared_replicate_batch.clone(),
@@ -2751,9 +2751,7 @@ where
 
         self.engine.state.log_progress_mut().submit(io_id.clone());
 
-        let notify = Notification::LocalIO { io_id, appended: false };
-
-        self.notifications.enqueue(notify);
+        self.io_broadcast.completed.complete(io_id, false);
     }
 
     /// Run [`Command::AppendEntries`].
@@ -2813,19 +2811,7 @@ where
 
         self.engine.state.log_progress_mut().submit(io_id.clone());
         self.log_store.save_vote(&vote).await.sto_write_vote()?;
-
-        self.notifications.enqueue(Notification::LocalIO { io_id, appended: false });
-
-        // If a non-committed vote is saved,
-        // there may be a candidate waiting for the response.
-        if let VoteStatus::Pending(non_committed) = vote.clone().into_vote_status() {
-            self.notifications.enqueue(Notification::VoteResponse {
-                target: self.id.clone(),
-                // last_log_id is not used when sending VoteRequest to local node
-                resp: VoteResponse::new(vote, None, true),
-                candidate_vote: non_committed,
-            });
-        }
+        self.io_broadcast.completed.complete(io_id, false);
 
         Ok(())
     }
@@ -3154,6 +3140,13 @@ where
             Command::PurgeLog { upto, .. } => self.run_purge_log(upto).await?,
             Command::TruncateLog { after } => self.run_truncate_log(after).await?,
             Command::SendVote { vote_req } => {
+                let resp = VoteResponse::new(&vote_req.vote, None, true);
+                let candidate_vote = vote_req.vote.to_non_committed();
+                self.notifications.enqueue(Notification::VoteResponse {
+                    target: self.id.clone(),
+                    resp,
+                    candidate_vote,
+                });
                 self.spawn_parallel_vote_requests(&vote_req, VoteRequestKind::Vote).await;
             }
             Command::SendPreVote { vote_req } => {

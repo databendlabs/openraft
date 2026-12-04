@@ -160,7 +160,7 @@ where
             Err(sto_err) => {
                 tracing::error!("{} replication to target={}", sto_err, self.replication_context.target);
 
-                self.replication_context.notify_storage_error(sto_err).await;
+                self.replication_context.notify_storage_error(sto_err);
                 return Err(ReplicationClosed::new("storage error"));
             }
         };

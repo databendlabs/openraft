@@ -16,9 +16,9 @@ use crate::fixtures::ut_harness;
 
 /// A notification channel of capacity one must not deadlock `RaftCore` on its own feedback.
 ///
-/// Persisting the pending vote of the initial election produces two core-generated notifications,
-/// `LocalIO` followed by a self `VoteResponse`. With room for one notification, the core used to
-/// wait inside the command for capacity that only the core itself could free.
+/// The initial election reports its persisted vote on the I/O watch and enqueues its self
+/// `VoteResponse`. When both were self-notifications, a full queue could block the core on its
+/// own send.
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
 async fn self_notifications_with_capacity_one() -> Result<()> {

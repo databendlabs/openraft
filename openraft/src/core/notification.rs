@@ -70,7 +70,7 @@ where C: RaftTypeConfig
         io_id: IOId<C>,
 
         /// Whether this IO appended the logs up to `io_id` to the log store. It is `false` for a
-        /// vote write, and for an IO progress update of logs already stored, which writes no log.
+        /// vote write, snapshot installation, or progress update for logs already stored.
         appended: bool,
     },
 

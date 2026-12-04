@@ -159,7 +159,7 @@ where
     /// Save vote to storage
     SaveVote { vote: VoteOf<C> },
 
-    /// Send vote to all other members
+    /// Once the candidate's vote is flushed, count its own grant and request votes from its peers.
     SendVote { vote_req: VoteRequest<C> },
 
     /// Send a Pre-Vote request to all other members.
@@ -465,7 +465,7 @@ where
             Command::ClearReplicate { .. }            => None,
             Command::ReplicateSnapshot { .. }         => None,
             Command::BroadcastTransferLeader { .. }   => None,
-            Command::SendVote { .. }                  => None,
+            Command::SendVote { vote_req }            => Some(Condition::IOFlushed { io_id: IOId::new(&vote_req.vote) }),
             Command::SendPreVote { .. }               => None,
 
             Command::SaveCommittedAndApply { .. }     => None,

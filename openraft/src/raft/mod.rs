@@ -36,7 +36,6 @@ use std::time::Duration;
 
 use core_state::CoreState;
 use derive_more::Display;
-use futures_util::FutureExt;
 use linearizable_read::Linearizer;
 use linearizable_read::LinearizerOption;
 use linearizable_read::ReadLogId;
@@ -82,7 +81,6 @@ use crate::OptionalSend;
 use crate::RaftNetworkFactory;
 use crate::RaftState;
 pub use crate::RaftTypeConfig;
-use crate::StorageError;
 use crate::StorageHelper;
 use crate::async_runtime::Mpsc;
 use crate::async_runtime::MpscWeakSender;
@@ -147,6 +145,9 @@ use crate::raft::raft_inner::RaftInner;
 pub use crate::raft::runtime_config_handle::RuntimeConfigHandle;
 use crate::raft::trigger::Trigger;
 use crate::raft_state::IOId;
+use crate::storage::IOCompletionReceiver;
+use crate::storage::IOCompletionSender;
+use crate::storage::IOCompletions;
 use crate::storage::RaftLogStorage;
 use crate::storage::RaftStateMachine;
 use crate::type_config::TypeConfigExt;
@@ -162,7 +163,6 @@ use crate::type_config::alias::WatchReceiverOf;
 use crate::type_config::alias::WriteResponderOf;
 use crate::vote::Vote;
 use crate::vote::leader_id::raft_leader_id::RaftLeaderId;
-use crate::vote::leader_id::raft_leader_id::RaftLeaderIdExt;
 use crate::vote::non_committed::UncommittedVote;
 use crate::vote::raft_vote::RaftVote;
 use crate::vote::raft_vote::RaftVoteExt;
@@ -445,9 +445,8 @@ where
 /// This task reads IO completion results from a Watch channel and forwards them
 /// to the RaftCore notification channel, translating IOId and storage errors to notifications.
 ///
-/// To reduce wakeup overhead, notifications are batched: at most one notification
-/// is forwarded per `BATCH_INTERVAL`. When a change arrives, the forwarder waits
-/// until the interval expires before reading and forwarding the latest value.
+/// After each batching interval the forwarder sends the latest actual append and the latest
+/// other local I/O, in I/O order. The first storage error ends forwarding.
 ///
 /// The sleep and the task itself were measured for #2602 on the write-path rows of
 /// `benchmarks/minimal`, in the
@@ -460,12 +459,13 @@ where
 ///
 /// The diffs of both experiments are in that report's `results/`.
 async fn io_completion_forwarder<C>(
-    mut rx_io: WatchReceiverOf<C, Result<IOId<C>, StorageError<C>>>,
+    mut rx_io: IOCompletionReceiver<C>,
     weak_tx_notify: MpscWeakSenderOf<C, Notification<C>>,
 ) where
     C: RaftTypeConfig,
 {
     const BATCH_INTERVAL: Duration = Duration::from_micros(1);
+    let mut forwarded = IOCompletions::default();
 
     loop {
         let deadline = C::now() + BATCH_INTERVAL;
@@ -480,16 +480,10 @@ async fn io_completion_forwarder<C>(
         let now = C::now();
         if now < deadline {
             C::sleep_until(deadline).await;
-
-            // Drain all the changed events.
-            let _ = rx_io.changed().now_or_never();
         }
 
         // Read the latest value after batching interval
-        let result = {
-            let borrowed = rx_io.borrow_watched();
-            borrowed.clone()
-        };
+        let result = rx_io.borrow_and_update().clone();
 
         // Try to upgrade weak sender
         let Some(tx) = weak_tx_notify.upgrade() else {
@@ -497,17 +491,24 @@ async fn io_completion_forwarder<C>(
             break;
         };
 
-        // Forward the result to notification channel. The watch carries only the completions of
-        // log store appends.
-        let notification = match result {
-            Ok(io_id) => Notification::LocalIO { io_id, appended: true },
-            Err(storage_error) => Notification::StorageError { error: storage_error },
+        let completed = match result {
+            Ok(completed) => completed,
+            Err(error) => {
+                let _ = tx.send(Notification::StorageError { error }).await;
+                return;
+            }
         };
-
-        if let Err(e) = tx.send(notification).await {
-            tracing::warn!("failed to forward IO completion: {}", e.0);
-            break;
+        for (io_id, appended) in completed.since(&forwarded) {
+            let notification = Notification::LocalIO {
+                io_id: io_id.clone(),
+                appended,
+            };
+            if let Err(e) = tx.send(notification).await {
+                tracing::warn!("failed to forward IO completion: {}", e.0);
+                return;
+            }
         }
+        forwarded = completed;
     }
 }
 
@@ -631,11 +632,7 @@ where
         let (tx_lease_read_state, rx_lease_read_state) = C::watch_channel(None);
         let lease_read_state_publisher = LeaseReadStatePublisher::new(tx_lease_read_state);
 
-        // Watch channel for IO completion notifications from storage callbacks.
-        // Initial value is a dummy IOId with this node's ID.
-        let leader_id = C::LeaderId::new_with_default_term(id.clone());
-        let dummy_io_id = IOId::Vote(UncommittedVote::new(leader_id));
-        let (tx_io_completed, rx_io_completed) = C::watch_channel(Ok(dummy_io_id));
+        let (tx_io_completed, rx_io_completed) = IOCompletionSender::channel();
 
         // Create weak sender for forwarder before moving tx_notify into RaftCore
         let weak_tx_notify = tx_notify.downgrade();
@@ -697,6 +694,7 @@ where
                     state_machine,
                     log_reader,
                     tx_notify.clone(),
+                    tx_io_completed.clone(),
                     (sm_cmd_tx, sm_cmd_rx),
                     sm_span,
                 );

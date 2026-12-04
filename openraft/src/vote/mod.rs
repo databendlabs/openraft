@@ -32,7 +32,6 @@ pub(crate) mod raft_vote;
 pub(crate) mod ref_vote;
 #[allow(clippy::module_inception)]
 mod vote;
-pub(crate) mod vote_status;
 
 pub use leader_id::raft_committed_leader_id::RaftCommittedLeaderId;
 pub use leader_id::raft_leader_id::RaftLeaderId;

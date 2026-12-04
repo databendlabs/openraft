@@ -27,6 +27,8 @@
 
 mod callback;
 mod helper;
+mod io_completion_sender;
+mod io_completions;
 mod log_reader_ext;
 mod log_state;
 mod snapshot;
@@ -39,6 +41,9 @@ pub use self::callback::LogApplied;
 #[allow(deprecated)]
 pub use self::callback::LogFlushed;
 pub use self::helper::StorageHelper;
+pub(crate) use self::io_completion_sender::IOCompletionReceiver;
+pub(crate) use self::io_completion_sender::IOCompletionSender;
+pub(crate) use self::io_completions::IOCompletions;
 pub use self::log_reader_ext::RaftLogReaderExt;
 pub use self::log_state::LogState;
 pub use self::snapshot::Snapshot;

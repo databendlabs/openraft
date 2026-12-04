@@ -28,6 +28,7 @@ use crate::replication::inflight_append_queue::InflightAppendQueue;
 use crate::replication::payload::Payload;
 use crate::replication::replicate::Replicate;
 use crate::replication::replication_context::ReplicationContext;
+use crate::storage::IOCompletionSender;
 use crate::storage::IOFlushed;
 use crate::storage::LogState;
 use crate::storage::RaftLogStorage;
@@ -155,6 +156,7 @@ fn probe_stops_after_storage_limited_prefix() {
                 let state = StreamState::<UTConfig, PrefixStore> {
                     session_rx: ended_session(),
                     replication_context: ReplicationContext {
+                        io_completed: IOCompletionSender::channel().0,
                         id: 1,
                         target: 2,
                         leader_vote: vote,
@@ -251,6 +253,7 @@ fn stale_stream_does_not_mix_votes_and_later_commits() {
                 let state = StreamState::<UTConfig, PrefixStore> {
                     session_rx: ended_session(),
                     replication_context: ReplicationContext {
+                        io_completed: IOCompletionSender::channel().0,
                         id: 1,
                         target: 4,
                         leader_vote: old_vote.to_committed(),
@@ -374,6 +377,7 @@ fn new_stream(
     let state = StreamState::<UTConfig, PrefixStore> {
         session_rx: ended_session(),
         replication_context: ReplicationContext {
+            io_completed: IOCompletionSender::channel().0,
             id: 1,
             target: 2,
             leader_vote: vote,

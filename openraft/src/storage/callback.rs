@@ -5,11 +5,10 @@ use std::io;
 use crate::RaftTypeConfig;
 use crate::StorageError;
 use crate::raft_state::IOId;
+use crate::storage::IOCompletionSender;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::OneshotSenderOf;
-use crate::type_config::alias::WatchSenderOf;
 use crate::type_config::async_runtime::oneshot::OneshotSender;
-use crate::type_config::async_runtime::watch::WatchSender;
 
 /// Type alias for log flush callback (deprecated).
 #[deprecated(since = "0.10.0", note = "Use `IOFlushed` instead")]
@@ -51,7 +50,7 @@ where C: RaftTypeConfig
     io_id: IOId<C>,
 
     /// The channel to send the IO completion result through.
-    tx: WatchSenderOf<C, Result<IOId<C>, StorageError<C>>>,
+    tx: IOCompletionSender<C>,
 }
 
 impl<C> IOFlushed<C>
@@ -69,7 +68,7 @@ where C: RaftTypeConfig
         Self::Signal(tx)
     }
 
-    pub(crate) fn new(io_id: IOId<C>, tx: WatchSenderOf<C, Result<IOId<C>, StorageError<C>>>) -> Self {
+    pub(crate) fn new(io_id: IOId<C>, tx: IOCompletionSender<C>) -> Self {
         Self::Notify(IOFlushedNotify { io_id, tx })
     }
 
@@ -96,52 +95,16 @@ where C: RaftTypeConfig
             Self::Signal(tx) => {
                 tx.send(result).ok();
             }
-            Self::Notify(IOFlushedNotify { io_id, tx }) => {
-                let new_value = match result {
-                    Err(e) => {
-                        let sto_err = Self::make_storage_error(&io_id, e);
-                        Err(sto_err)
-                    }
-                    Ok(_) => {
-                        tracing::debug!("{}: IOFlushed completed: {}", func_name!(), io_id);
-                        Ok(io_id)
-                    }
-                };
-
-                // Use send_if_modified to ensure error permanence:
-                // once the value becomes Err, never change back to Ok
-                let modified = tx.send_if_modified(move |current| {
-                    if current.is_err() {
-                        // Already in error state, don't modify
-                        tracing::debug!("IO completion ignored: already in error state");
-                        return false;
-                    }
-
-                    // `RaftLogStorage::append()` may complete out of order: it is allowed to
-                    // flush on its own task, so two appends race and the older one may report
-                    // last. This value is a watermark that is only ever read as "the latest
-                    // completed IO", and the reader keeps no history, so letting an older
-                    // `IOId` overwrite a newer one silently discards the newer completion.
-                    if let (Ok(new_io_id), Ok(current_io_id)) = (&new_value, &*current)
-                        && new_io_id <= current_io_id
-                    {
-                        tracing::debug!(
-                            "IO completion ignored: {} is not newer than the flushed {}",
-                            new_io_id,
-                            current_io_id
-                        );
-                        return false;
-                    }
-
-                    // Update to new value
-                    *current = new_value;
-                    true
-                });
-
-                if !modified {
-                    tracing::debug!("IO completion not sent: channel state unchanged");
+            Self::Notify(IOFlushedNotify { io_id, tx }) => match result {
+                Ok(()) => {
+                    tracing::debug!("{}: IOFlushed completed: {}", func_name!(), io_id);
+                    tx.complete(io_id, true);
                 }
-            }
+                Err(e) => {
+                    let error = Self::make_storage_error(&io_id, e);
+                    tx.fail(error);
+                }
+            },
         }
     }
 
@@ -206,6 +169,7 @@ mod tests {
     use crate::async_runtime::watch::WatchReceiver;
     use crate::engine::testing::UTConfig;
     use crate::engine::testing::log_id;
+    use crate::storage::IOCompletions;
     use crate::type_config::TypeConfigExt;
     use crate::vote::raft_vote::RaftVoteExt;
 
@@ -266,14 +230,20 @@ mod tests {
             let term1 = IOId::<UTConfig>::new_log_io(Vote::new_committed(1, 1).to_committed(), Some(log_id(1, 1, 1)));
             let term2 = IOId::<UTConfig>::new_log_io(Vote::new_committed(2, 1).to_committed(), Some(log_id(2, 1, 2)));
 
-            let (tx, rx) = UTConfig::<()>::watch_channel(Ok(term1.clone()));
+            let (tx, rx) = IOCompletionSender::channel();
 
             IOFlushed::new(term2.clone(), tx.clone()).io_completed(Ok(()));
-            assert_eq!(Ok(term2.clone()), *rx.borrow_watched());
+            let expected = Ok(IOCompletions {
+                appended: Some(term2),
+                progress: None,
+            });
+            let observed = rx.borrow_watched().clone();
+            assert_eq!(expected, observed);
 
             // The term-1 append finishes last; it must not roll the watermark back.
             IOFlushed::new(term1, tx).io_completed(Ok(()));
-            assert_eq!(Ok(term2), *rx.borrow_watched());
+            let observed = rx.borrow_watched().clone();
+            assert_eq!(expected, observed);
         });
     }
 
@@ -286,7 +256,6 @@ mod tests {
     #[test]
     fn test_io_flushed_notify_keeps_the_error() {
         UTConfig::<()>::run(async {
-            let initial = IOId::<UTConfig>::new_log_io(Vote::new_committed(1, 1).to_committed(), None);
             let older = IOId::<UTConfig>::new_log_io(Vote::new_committed(1, 1).to_committed(), Some(log_id(1, 1, 1)));
             let newer = IOId::<UTConfig>::new_log_io(Vote::new_committed(2, 1).to_committed(), Some(log_id(2, 1, 2)));
             let later_ok =
@@ -294,12 +263,17 @@ mod tests {
             let later_err =
                 IOId::<UTConfig>::new_log_io(Vote::new_committed(3, 1).to_committed(), Some(log_id(3, 1, 4)));
 
-            let (tx, rx) = UTConfig::<()>::watch_channel(Ok(initial));
+            let (tx, rx) = IOCompletionSender::channel();
 
             tracing::info!(%newer, "the newer append completes first and publishes its IO id");
             {
                 IOFlushed::new(newer.clone(), tx.clone()).io_completed(Ok(()));
-                assert_eq!(Ok(newer.clone()), *rx.borrow_watched());
+                let expected = Ok(IOCompletions {
+                    appended: Some(newer.clone()),
+                    progress: None,
+                });
+                let observed = rx.borrow_watched().clone();
+                assert_eq!(expected, observed);
             }
 
             tracing::info!(%older, current = %newer, "the older append fails after the newer success");
