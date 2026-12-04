@@ -183,7 +183,7 @@ impl GroupRouter<C, u64> for Router {
             request: Some(rpc.into()),
         };
         let response = client.vote(request).await.map_err(rpc_error)?;
-        Ok(response.into_inner().into())
+        VoteResponse::try_from(response.into_inner()).map_err(|e| RPCError::Network(NetworkError::new(&e)))
     }
 
     async fn pre_vote(
@@ -203,7 +203,7 @@ impl GroupRouter<C, u64> for Router {
             request: Some(rpc.into()),
         };
         let response = client.pre_vote(request).await.map_err(rpc_error)?;
-        Ok(response.into_inner().into())
+        VoteResponse::try_from(response.into_inner()).map_err(|e| RPCError::Network(NetworkError::new(&e)))
     }
 
     async fn full_snapshot(
