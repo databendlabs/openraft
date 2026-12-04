@@ -1,7 +1,9 @@
 use std::backtrace::Backtrace;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::io::ErrorKind;
 use std::panic::PanicHookInfo;
+use std::rc::Rc;
 use std::time::Duration;
 
 use futures::SinkExt;
@@ -13,32 +15,41 @@ use maplit::btreemap;
 use maplit::btreeset;
 use openraft::BasicNode;
 use openraft::RaftNetworkFactory;
+use openraft::RaftSnapshotBuilder;
 use openraft::error::Infallible;
 use openraft::errors::RemoteError;
 use openraft::errors::ReplicationClosed;
 use openraft::errors::Unreachable;
 use openraft::network::RPCOption;
 use openraft::network::v2::RaftNetworkV2;
+use openraft::storage::RaftStateMachine;
 use openraft::type_config::TypeConfigExt;
+use openraft::vote::RaftLeaderId;
 use raft_kv_memstore_single_threaded::NodeId;
 use raft_kv_memstore_single_threaded::SnapshotData;
+use raft_kv_memstore_single_threaded::StateMachineStore;
 use raft_kv_memstore_single_threaded::TypeConfig;
 use raft_kv_memstore_single_threaded::encode;
 use raft_kv_memstore_single_threaded::router::Router;
 use raft_kv_memstore_single_threaded::start_raft;
 use raft_kv_memstore_single_threaded::store::Request;
+use raft_kv_memstore_single_threaded::store::StateMachineData;
 use raft_kv_memstore_single_threaded::typ::ClientWriteError;
 use raft_kv_memstore_single_threaded::typ::ClientWriteResponse;
 use raft_kv_memstore_single_threaded::typ::Fatal;
 use raft_kv_memstore_single_threaded::typ::ForwardToLeader;
 use raft_kv_memstore_single_threaded::typ::InitializeError;
+use raft_kv_memstore_single_threaded::typ::LeaderId;
 use raft_kv_memstore_single_threaded::typ::LinearizableReadError;
+use raft_kv_memstore_single_threaded::typ::LogId;
+use raft_kv_memstore_single_threaded::typ::Membership;
 use raft_kv_memstore_single_threaded::typ::RPCError;
 use raft_kv_memstore_single_threaded::typ::RaftError;
 use raft_kv_memstore_single_threaded::typ::RaftMetrics;
 use raft_kv_memstore_single_threaded::typ::Snapshot;
 use raft_kv_memstore_single_threaded::typ::SnapshotMeta;
 use raft_kv_memstore_single_threaded::typ::SnapshotResponse;
+use raft_kv_memstore_single_threaded::typ::StoredMembership;
 use raft_kv_memstore_single_threaded::typ::StreamingError;
 use raft_kv_memstore_single_threaded::typ::Vote;
 use tracing_subscriber::EnvFilter;
@@ -271,6 +282,76 @@ fn test_inbox_closed() {
 
             let res = TypeConfig::timeout(Duration::from_secs(10), node).await.unwrap().unwrap();
             res.unwrap();
+        }
+    });
+}
+
+/// A snapshot built by one store installs on another, but either metadata mismatch leaves both
+/// the target state machine and its current snapshot unchanged.
+#[test]
+fn test_install_snapshot_metadata() {
+    TypeConfig::run(async {
+        let mut source = Rc::<StateMachineStore>::default();
+        let mut target = Rc::<StateMachineStore>::default();
+        let leader_id = LeaderId::new(1, NodeId::new(1)).to_committed();
+        let state_at = |index, voter, value: &str| {
+            let log_id = LogId::new(leader_id, index);
+            let membership = Membership::new_with_defaults(vec![btreeset![NodeId::new(voter)]], []);
+            StateMachineData {
+                last_applied: Some(log_id),
+                last_membership: StoredMembership::new(Some(log_id), membership),
+                data: btreemap! {"key".to_string() => value.to_string()},
+            }
+        };
+
+        tracing::info!(index = 1, "--- build and install a snapshot with matching metadata");
+        let previous = {
+            *source.state_machine.borrow_mut() = state_at(1, 1, "old");
+            let snapshot = source.build_snapshot().await.unwrap();
+            target.install_snapshot(&snapshot.meta, snapshot.snapshot.clone()).await.unwrap();
+            assert_eq!(
+                (snapshot.meta.last_log_id, snapshot.meta.last_membership.clone()),
+                target.applied_state().await.unwrap()
+            );
+            assert_eq!("old", target.state_machine.borrow().data["key"]);
+            snapshot
+        };
+
+        tracing::info!(index = 2, "--- build a newer snapshot with different state and voters");
+        let incoming = {
+            *source.state_machine.borrow_mut() = state_at(2, 2, "new");
+            source.build_snapshot().await.unwrap()
+        };
+        let wrong_log_id = SnapshotMeta {
+            last_log_id: previous.meta.last_log_id,
+            ..incoming.meta.clone()
+        };
+        let wrong_membership = SnapshotMeta {
+            last_membership: StoredMembership::new(
+                incoming.meta.last_log_id,
+                previous.meta.last_membership.membership().clone(),
+            ),
+            ..incoming.meta.clone()
+        };
+
+        for (field, meta) in [("last_log_id", wrong_log_id), ("last_membership", wrong_membership)] {
+            tracing::info!(field, "--- reject the mismatch without changing state or snapshot");
+            {
+                let result = target.install_snapshot(&meta, incoming.snapshot.clone()).await;
+                assert_eq!(
+                    ErrorKind::InvalidData,
+                    result.expect_err(field).kind(),
+                    "mismatched {field}"
+                );
+                assert_eq!(
+                    (previous.meta.last_log_id, previous.meta.last_membership.clone()),
+                    target.applied_state().await.unwrap()
+                );
+                assert_eq!("old", target.state_machine.borrow().data["key"]);
+                let current = target.get_current_snapshot().await.unwrap().unwrap();
+                assert_eq!(previous.meta, current.meta);
+                assert_eq!(previous.snapshot.get_ref(), current.snapshot.get_ref());
+            }
         }
     });
 }
