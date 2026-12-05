@@ -1,3 +1,5 @@
+use smallvec::SmallVec;
+
 use crate::RaftTypeConfig;
 use crate::raft_state::IOId;
 use crate::storage::IOCompletionKind;
@@ -46,28 +48,26 @@ where C: RaftTypeConfig
         append_advanced || flushed_advanced
     }
 
-    /// Yield the new append first, then any newer flushed I/O. One append report covers both
-    /// fields when their IDs are equal.
-    pub(crate) fn since(&self, previous: &Self) -> impl Iterator<Item = (&IOId<C>, IOCompletionKind)> {
-        let append = Self::changed(&self.last_append_io_id, &previous.last_append_io_id, AppendEntries);
-        let progress = if self.flushed_io_id == self.last_append_io_id {
-            None
-        } else {
-            Self::changed(&self.flushed_io_id, &previous.flushed_io_id, UpdateIOProgress)
-        };
-        [append, progress].into_iter().flatten()
-    }
+    /// Return the local I/O reports due since the last forwarded watch value.
+    ///
+    /// A new append yields [`AppendEntries`] first, even if a newer vote was already forwarded.
+    /// This also reports flushed progress through the append's ID. A new flushed ID beyond the
+    /// last append therefore gets a separate [`UpdateIOProgress`] report.
+    pub(crate) fn reports_since(&self, forwarded: &Self) -> impl Iterator<Item = (&IOId<C>, IOCompletionKind)> {
+        let mut reports = SmallVec::<[_; 2]>::new();
 
-    fn changed<'a>(
-        current: &'a Option<IOId<C>>,
-        previous: &Option<IOId<C>>,
-        kind: IOCompletionKind,
-    ) -> Option<(&'a IOId<C>, IOCompletionKind)> {
-        if current == previous {
-            return None;
+        let append_advanced = self.last_append_io_id != forwarded.last_append_io_id;
+        if append_advanced && let Some(io_id) = &self.last_append_io_id {
+            reports.push((io_id, AppendEntries));
         }
-        let io_id = current.as_ref()?;
-        Some((io_id, kind))
+
+        let append_covers_flush = self.last_append_io_id == self.flushed_io_id;
+        let report_flush = !append_covers_flush && self.flushed_io_id != forwarded.flushed_io_id;
+        if report_flush && let Some(io_id) = &self.flushed_io_id {
+            reports.push((io_id, UpdateIOProgress));
+        }
+
+        reports.into_iter()
     }
 }
 
@@ -91,25 +91,28 @@ mod tests {
 
         completed.update(append.clone(), AppendEntries);
         completed.update(vote.clone(), UpdateIOProgress);
-        let reports: Vec<_> = completed.since(&empty).collect();
+        let reports: Vec<_> = completed.reports_since(&empty).collect();
         assert_eq!(vec![(&append, AppendEntries), (&vote, UpdateIOProgress)], reports);
 
         let forwarded = completed.clone();
+        let next_report = completed.reports_since(&forwarded).next();
+        assert_eq!(None, next_report);
+
         let leader = Vote::new_committed(1, 1).to_committed();
         let matching = IOId::new_log_io(leader.clone(), Some(membership_log));
         completed.update(matching.clone(), UpdateIOProgress);
-        let reports: Vec<_> = completed.since(&forwarded).collect();
+        let reports: Vec<_> = completed.reports_since(&forwarded).collect();
         assert_eq!(vec![(&matching, UpdateIOProgress)], reports);
 
         let blank_log = log_id(1, 1, 1);
         let blank = IOId::new_log_io(leader, Some(blank_log));
         completed.update(blank.clone(), AppendEntries);
-        let reports: Vec<_> = completed.since(&forwarded).collect();
+        let reports: Vec<_> = completed.reports_since(&forwarded).collect();
         assert_eq!(vec![(&blank, AppendEntries)], reports);
 
         let changed = completed.update(blank.clone(), UpdateIOProgress);
         assert!(!changed);
-        let reports: Vec<_> = completed.since(&forwarded).collect();
+        let reports: Vec<_> = completed.reports_since(&forwarded).collect();
         assert_eq!(vec![(&blank, AppendEntries)], reports);
     }
 
@@ -131,7 +134,7 @@ mod tests {
             last_append_io_id: Some(append.clone()),
         };
         assert_eq!(expected, completed);
-        let reports: Vec<_> = completed.since(&forwarded).collect();
+        let reports: Vec<_> = completed.reports_since(&forwarded).collect();
         assert_eq!(vec![(&append, AppendEntries)], reports);
     }
 }

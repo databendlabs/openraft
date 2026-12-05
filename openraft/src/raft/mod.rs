@@ -446,7 +446,7 @@ where
 /// to the RaftCore notification channel, translating IOId and storage errors to notifications.
 ///
 /// After each batching interval the forwarder sends the [`IOId`]s yielded by
-/// [`IOCompletions::since`] in I/O order. The first storage error ends forwarding.
+/// [`IOCompletions::reports_since`] in I/O order. The first storage error ends forwarding.
 ///
 /// The sleep and the task itself were measured for #2602 on the write-path rows of
 /// `benchmarks/minimal`, in the
@@ -498,7 +498,7 @@ async fn io_completion_forwarder<C>(
                 return;
             }
         };
-        for (io_id, kind) in completed.since(&forwarded) {
+        for (io_id, kind) in completed.reports_since(&forwarded) {
             let notification = Notification::LocalIO {
                 io_id: io_id.clone(),
                 kind,
