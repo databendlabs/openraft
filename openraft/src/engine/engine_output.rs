@@ -2,9 +2,9 @@ use std::collections::VecDeque;
 
 use crate::RaftTypeConfig;
 use crate::config::Config;
-use crate::core::notification::Notification;
 use crate::engine::Command;
 use crate::engine::Condition;
+use crate::engine::Respond;
 use crate::engine::command_scheduler::CommandScheduler;
 use crate::engine::pending_responds::PendingResponds;
 use crate::engine::respond_command::PendingRespond;
@@ -27,11 +27,8 @@ where
     /// depend on it running first (currently [`Command::PurgeLog`] with `can_postpone: true`).
     pub(crate) postponed_commands: VecDeque<Command<C, SM>>,
 
-    /// Pending responds waiting for IO conditions to be met before sending.
+    /// Replies and notifications waiting for IO conditions to be met before sending.
     pub(crate) pending_responds: PendingResponds<C>,
-
-    /// Notifications waiting for their individual conditions.
-    pub(crate) pending_notifications: Vec<(Condition<C>, Notification<C>)>,
 }
 
 impl<C, SM> Default for EngineOutput<C, SM>
@@ -46,7 +43,6 @@ where
             commands: VecDeque::new(),
             postponed_commands: VecDeque::new(),
             pending_responds: PendingResponds::default(),
-            pending_notifications: Vec::new(),
         }
     }
 }
@@ -80,45 +76,42 @@ where
     pub(crate) fn postpone_command(&mut self, cmd: Command<C, SM>) -> Result<(), &'static str> {
         tracing::debug!("postpone command: {:?}", cmd);
 
-        match cmd {
-            Command::Respond { when, resp } => {
-                let pending_responds = &mut self.pending_responds;
-                match when {
-                    None => {
-                        unreachable!("Respond command to postpone must have a condition");
-                    }
-                    Some(Condition::IOFlushed { io_id }) => {
-                        pending_responds.on_log_io.push_back(PendingRespond::new(io_id, resp));
-                    }
-                    Some(Condition::LogFlushed { log_id }) => {
-                        pending_responds.on_log_flush.push_back(PendingRespond::new(log_id, resp));
-                    }
-                    Some(Condition::Applied { log_id }) => {
-                        pending_responds.on_apply.push_back(PendingRespond::new(log_id, resp));
-                    }
-                    Some(Condition::Snapshot { log_id }) => {
-                        pending_responds.on_snapshot.push_back(PendingRespond::new(log_id, resp));
-                    }
-                }
-                Ok(())
-            }
+        let (when, respond) = match cmd {
+            Command::Respond { when, resp } => (when, resp),
 
             Command::PurgeLog { can_postpone: true, .. } => {
                 self.postponed_commands.push_back(cmd);
-                Ok(())
+                return Ok(());
             }
 
             Command::SendNotification { when, notification } => {
-                let when = when.expect("SendNotification command to postpone must have a condition");
-                self.pending_notifications.push((when, notification));
-                Ok(())
+                let respond = Respond::Notification(Box::new(notification));
+                (when, respond)
             }
 
             _ => {
                 self.commands.push_front(cmd);
-                Err("Put back to the front of command queue")
+                return Err("Put back to the front of command queue");
+            }
+        };
+
+        let when = when.expect("postponed reply or notification must have a condition");
+        let pending_responds = &mut self.pending_responds;
+        match when {
+            Condition::IOFlushed { io_id } => {
+                pending_responds.on_log_io.push_back(PendingRespond::new(io_id, respond));
+            }
+            Condition::LogFlushed { log_id } => {
+                pending_responds.on_log_flush.push_back(PendingRespond::new(log_id, respond));
+            }
+            Condition::Applied { log_id } => {
+                pending_responds.on_apply.push_back(PendingRespond::new(log_id, respond));
+            }
+            Condition::Snapshot { log_id } => {
+                pending_responds.on_snapshot.push_back(PendingRespond::new(log_id, respond));
             }
         }
+        Ok(())
     }
 
     /// Pop the first command from `queue`, resetting its head to slot 0 once empty.
@@ -230,9 +223,8 @@ mod tests {
             pending.on_log_flush.capacity(),
             pending.on_apply.capacity(),
             pending.on_snapshot.capacity(),
-            output.pending_notifications.capacity(),
         ];
-        assert_eq!([0; 7], capacities);
+        assert_eq!([0; 6], capacities);
     }
 
     #[test]

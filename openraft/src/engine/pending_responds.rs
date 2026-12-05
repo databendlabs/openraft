@@ -33,7 +33,7 @@ where C: RaftTypeConfig
     ///
     /// Returns an iterator that yields, queue by queue, the responds at the front whose conditions
     /// the IO state satisfies, and removes each one as it yields it. A queue keeps its responds in
-    /// the order their requests arrived, and its drain stops at the first respond that is not
+    /// the order they were queued, and its drain stops at the first respond that is not
     /// satisfied: a satisfied respond behind it waits until every respond before it is satisfied.
     ///
     /// Steady-state replication queues conditions in increasing order: the leader sends appends in

@@ -1358,8 +1358,7 @@ where
         }
 
         self.publish_lease_read_state();
-        self.send_satisfied_responds();
-        self.send_satisfied_notifications().await?;
+        self.send_satisfied_responds().await?;
 
         loop {
             // Batch commands for better I/O performance (e.g., merge consecutive AppendEntries)
@@ -1445,14 +1444,14 @@ where
         Ok(())
     }
 
-    /// Send responds whose waiting conditions are satisfied.
+    /// Send replies and notifications whose waiting conditions are satisfied.
     ///
     /// Responds are queued when their waiting conditions (log flushed, applied, snapshot built)
     /// are not yet met. This method sends the satisfied responds at the front of each queue; see
     /// [`PendingResponds::drain_satisfied()`].
     ///
     /// [`PendingResponds::drain_satisfied()`]: crate::engine::pending_responds::PendingResponds::drain_satisfied
-    pub(crate) fn send_satisfied_responds(&mut self) {
+    async fn send_satisfied_responds(&mut self) -> Result<(), Fatal<C>> {
         let io_state = self.engine.state.io_state();
 
         tracing::debug!(
@@ -1470,18 +1469,10 @@ where
                 phase,
                 respond
             );
-            respond.send();
-        }
-    }
-
-    /// Send pending notifications whose conditions are satisfied.
-    async fn send_satisfied_notifications(&mut self) -> Result<(), Fatal<C>> {
-        let io_state = self.engine.state.io_state();
-        let pending_notifications = &mut self.engine.output.pending_notifications;
-        let ready_notifications = pending_notifications.extract_if(.., |(when, _)| when.is_met(io_state));
-        for (_, notification) in ready_notifications {
-            self.runtime_stats.record_command(CommandName::SendNotification);
-            self.notifications.enqueue(notification);
+            respond.send(|notification| {
+                self.runtime_stats.record_command(CommandName::SendNotification);
+                self.notifications.enqueue(notification);
+            });
         }
         self.flush_notifications().await
     }
@@ -3166,7 +3157,7 @@ where
                 self.run_rebuild_replication_streams(leader_vote, targets, close_old_streams).await;
             }
             Command::StateMachine { command } => self.run_state_machine(command).await?,
-            Command::Respond { resp, .. } => resp.send(),
+            Command::Respond { resp, .. } => resp.send(|notification| self.notifications.enqueue(notification)),
             Command::SendNotification { notification, .. } => self.notifications.enqueue(notification),
         }
 

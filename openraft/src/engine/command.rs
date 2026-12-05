@@ -221,6 +221,8 @@ where
     },
 
     /// Enqueue a notification for RaftCore once its condition is met.
+    ///
+    /// A postponed notification shares the FIFO response queue for its condition.
     SendNotification {
         when: Option<Condition<C>>,
         notification: Notification<C>,
@@ -569,7 +571,7 @@ where C: RaftTypeConfig
     }
 }
 
-/// A command to send return value to the caller via a `oneshot::Sender`.
+/// A reply to a caller or a postponed notification for RaftCore.
 #[derive(Debug, PartialEq, Eq)]
 #[derive(derive_more::From)]
 pub(crate) enum Respond<C>
@@ -579,6 +581,8 @@ where C: RaftTypeConfig
     AppendEntries(ValueSender<C, AppendResult<C>>),
     InstallFullSnapshot(ValueSender<C, SnapshotResponse<C>>),
     Initialize(ValueSender<C, Result<(), InitializeError<C>>>),
+    #[from(skip)]
+    Notification(Box<Notification<C>>),
 }
 
 impl<C> fmt::Display for Respond<C>
@@ -593,6 +597,7 @@ where C: RaftTypeConfig
             },
             Respond::InstallFullSnapshot(vs) => write!(f, "InstallFullSnapshot {}", vs.value()),
             Respond::Initialize(vs) => write!(f, "Initialize {}", vs.value().as_ref().map(|_x| "()").display()),
+            Respond::Notification(notification) => write!(f, "{}", notification),
         }
     }
 }
@@ -608,12 +613,13 @@ where C: RaftTypeConfig
         Respond::from(ValueSender::new(res, tx))
     }
 
-    pub(crate) fn send(self) {
+    pub(crate) fn send(self, enqueue: impl FnOnce(Notification<C>)) {
         match self {
             Respond::Vote(x) => x.send(),
             Respond::AppendEntries(x) => x.send(),
             Respond::InstallFullSnapshot(x) => x.send(),
             Respond::Initialize(x) => x.send(),
+            Respond::Notification(notification) => enqueue(*notification),
         }
     }
 }
