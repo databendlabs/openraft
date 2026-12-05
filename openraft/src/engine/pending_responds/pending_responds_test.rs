@@ -235,7 +235,7 @@ fn test_drain_satisfied_partial_satisfaction() {
     assert_eq!(vec![log_id(1, 1, 7)], waiting(&pending.on_log_flush));
 
     for (_phase, respond) in collected {
-        respond.send();
+        respond.send(|notification| panic!("unexpected notification: {notification}"));
     }
     assert_eq!(Some(reply(3)), (&mut rx3).now_or_never().and_then(Result::ok));
     assert_eq!(Some(reply(5)), (&mut rx5).now_or_never().and_then(Result::ok));

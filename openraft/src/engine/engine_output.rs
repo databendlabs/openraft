@@ -4,6 +4,7 @@ use crate::RaftTypeConfig;
 use crate::config::Config;
 use crate::engine::Command;
 use crate::engine::Condition;
+use crate::engine::Respond;
 use crate::engine::command_scheduler::CommandScheduler;
 use crate::engine::pending_responds::PendingResponds;
 use crate::engine::respond_command::PendingRespond;
@@ -26,7 +27,7 @@ where
     /// depend on it running first (currently [`Command::PurgeLog`] with `can_postpone: true`).
     pub(crate) postponed_commands: VecDeque<Command<C, SM>>,
 
-    /// Pending responds waiting for IO conditions to be met before sending.
+    /// Replies and notifications waiting for IO conditions to be met before sending.
     pub(crate) pending_responds: PendingResponds<C>,
 }
 
@@ -69,46 +70,48 @@ where
     /// Put a command that is not yet ready either into a side queue or back at the front of
     /// [`Self::commands`].
     ///
-    /// Returns `Ok(())` if `cmd` was moved aside (`pending_responds` for [`Command::Respond`], or
-    /// `postponed_commands` for a postponable [`Command::PurgeLog`]), allowing the caller to keep
+    /// Returns `Ok(())` if `cmd` was moved to a side queue, allowing the caller to keep
     /// running later commands. Returns `Err` if `cmd` was put back at the front of
     /// [`Self::commands`] and must run before later commands.
     pub(crate) fn postpone_command(&mut self, cmd: Command<C, SM>) -> Result<(), &'static str> {
         tracing::debug!("postpone command: {:?}", cmd);
 
-        match cmd {
-            Command::Respond { when, resp } => {
-                let pending_responds = &mut self.pending_responds;
-                match when {
-                    None => {
-                        unreachable!("Respond command to postpone must have a condition");
-                    }
-                    Some(Condition::IOFlushed { io_id }) => {
-                        pending_responds.on_log_io.push_back(PendingRespond::new(io_id, resp));
-                    }
-                    Some(Condition::LogFlushed { log_id }) => {
-                        pending_responds.on_log_flush.push_back(PendingRespond::new(log_id, resp));
-                    }
-                    Some(Condition::Applied { log_id }) => {
-                        pending_responds.on_apply.push_back(PendingRespond::new(log_id, resp));
-                    }
-                    Some(Condition::Snapshot { log_id }) => {
-                        pending_responds.on_snapshot.push_back(PendingRespond::new(log_id, resp));
-                    }
-                }
-                Ok(())
-            }
+        let (when, respond) = match cmd {
+            Command::Respond { when, resp } => (when, resp),
 
             Command::PurgeLog { can_postpone: true, .. } => {
                 self.postponed_commands.push_back(cmd);
-                Ok(())
+                return Ok(());
+            }
+
+            Command::SendNotification { when, notification } => {
+                let respond = Respond::Notification(Box::new(notification));
+                (when, respond)
             }
 
             _ => {
                 self.commands.push_front(cmd);
-                Err("Put back to the front of command queue")
+                return Err("Put back to the front of command queue");
+            }
+        };
+
+        let when = when.expect("postponed reply or notification must have a condition");
+        let pending_responds = &mut self.pending_responds;
+        match when {
+            Condition::IOFlushed { io_id } => {
+                pending_responds.on_log_io.push_back(PendingRespond::new(io_id, respond));
+            }
+            Condition::LogFlushed { log_id } => {
+                pending_responds.on_log_flush.push_back(PendingRespond::new(log_id, respond));
+            }
+            Condition::Applied { log_id } => {
+                pending_responds.on_apply.push_back(PendingRespond::new(log_id, respond));
+            }
+            Condition::Snapshot { log_id } => {
+                pending_responds.on_snapshot.push_back(PendingRespond::new(log_id, respond));
             }
         }
+        Ok(())
     }
 
     /// Pop the first command from `queue`, resetting its head to slot 0 once empty.

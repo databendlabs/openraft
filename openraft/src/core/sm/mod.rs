@@ -9,8 +9,8 @@
 //! build may overlap the commands that follow.
 //!
 //! It tells RaftCore through notifications when it has applied entries, installed a snapshot, or
-//! finished or deferred a build. Other commands, such as reading the current snapshot, answer
-//! their caller directly.
+//! finished or deferred a build. It records storage failures on the local I/O completion watch.
+//! Other commands, such as reading the current snapshot, answer their caller directly.
 
 pub(crate) mod apply_batch;
 pub(crate) mod command;
@@ -20,5 +20,4 @@ pub(crate) mod response;
 pub(crate) mod worker;
 
 pub(crate) use command::Command;
-pub(crate) use response::CommandResult;
 pub(crate) use response::Response;

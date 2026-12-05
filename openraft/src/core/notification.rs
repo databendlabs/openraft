@@ -12,6 +12,7 @@ use crate::proposer::SendStamp;
 use crate::raft::VoteResponse;
 use crate::raft_state::IOId;
 use crate::replication;
+use crate::storage::IOCompletionKind;
 use crate::type_config::alias::CommittedVoteOf;
 use crate::type_config::alias::InstantOf;
 use crate::type_config::alias::LogIdOf;
@@ -19,6 +20,7 @@ use crate::type_config::alias::UncommittedVoteOf;
 use crate::type_config::alias::VoteOf;
 
 /// A message coming from the internal components.
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Notification<C>
 where C: RaftTypeConfig
 {
@@ -61,18 +63,12 @@ where C: RaftTypeConfig
         leader_vote: CommittedVoteOf<C>,
     },
 
-    /// [`StorageError`] error has taken place locally(not on remote node),
-    /// and [`RaftCore`](`crate::core::RaftCore`) needs to shutdown.
+    /// The completion watch's forwarder delivers the first fatal local storage error to
+    /// [`RaftCore`](crate::core::RaftCore).
     StorageError { error: StorageError<C> },
 
     /// Completion of an IO operation to local store.
-    LocalIO {
-        io_id: IOId<C>,
-
-        /// Whether this IO appended the logs up to `io_id` to the log store. It is `false` for a
-        /// vote write, and for an IO progress update of logs already stored, which writes no log.
-        appended: bool,
-    },
+    LocalIO { io_id: IOId<C>, kind: IOCompletionKind },
 
     /// Completion of purging log entries from storage.
     LogPurged { upto: LogIdOf<C> },
@@ -131,8 +127,8 @@ where C: RaftTypeConfig
     /// [`RaftCore::lingering_replications`]: crate::core::RaftCore::lingering_replications
     ReplicationStopped { stream_id: StreamId, target: C::NodeId },
 
-    /// Result of executing a command sent from a state machine worker.
-    StateMachine { command_result: sm::CommandResult<C> },
+    /// A successful command response from the state machine worker.
+    StateMachine { response: sm::Response<C> },
 
     /// A leader's heartbeat timer reached the next heartbeat, waking RaftCore to send it.
     Tick {
@@ -150,8 +146,8 @@ where C: RaftTypeConfig
 impl<C> Notification<C>
 where C: RaftTypeConfig
 {
-    pub(crate) fn sm(command_result: sm::CommandResult<C>) -> Self {
-        Self::StateMachine { command_result }
+    pub(crate) fn sm(response: sm::Response<C>) -> Self {
+        Self::StateMachine { response }
     }
 
     /// Returns the name of this notification variant.
@@ -214,7 +210,7 @@ where C: RaftTypeConfig
                 )
             }
             Self::StorageError { error } => write!(f, "StorageError: {}", error),
-            Self::LocalIO { io_id, appended } => write!(f, "IOFlushed: {}, appended: {}", io_id, appended),
+            Self::LocalIO { io_id, kind } => write!(f, "IOFlushed: {}, kind: {:?}", io_id, kind),
             Self::LogPurged { upto } => write!(f, "LogPurged: {}", upto),
             Self::ReplicationProgress {
                 stream_id,
@@ -254,8 +250,8 @@ where C: RaftTypeConfig
             Self::ReplicationStopped { stream_id, target } => {
                 write!(f, "ReplicationStopped: target={}, stream_id: {}", target, stream_id)
             }
-            Self::StateMachine { command_result } => {
-                write!(f, "{}", command_result)
+            Self::StateMachine { response } => {
+                write!(f, "{}", response)
             }
             Self::Tick { i } => {
                 write!(f, "Tick {}", i)
