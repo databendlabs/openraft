@@ -17,50 +17,45 @@ use crate::storage::IOCompletionKind::UpdateIOProgress;
 pub(crate) struct IOCompletions<C>
 where C: RaftTypeConfig
 {
+    /// The latest [`IOId`] across log appends, saved votes, matching-log updates, and snapshot
+    /// installations. RaftCore advances its flushed I/O position to this ID.
+    pub(crate) flushed_io_id: Option<IOId<C>>,
     /// The [`IOId`] of the latest [`AppendEntries`](crate::engine::Command::AppendEntries)
     /// batch that storage confirmed through [`IOFlushed::io_completed`]. It holds the leader's
-    /// committed vote and the last log ID in the batch.
+    /// committed vote and the last log ID in the batch. It is always at or below
+    /// [`Self::flushed_io_id`] in I/O order.
     ///
     /// [`IOFlushed::io_completed`]: crate::storage::IOFlushed::io_completed
-    pub(crate) append_entries: Option<IOId<C>>,
-    /// The latest [`IOId`] reported without appending log entries. [`SaveVote`] reports the
-    /// saved vote. [`UpdateIOProgress`] confirms the existing log under the leader's vote.
-    /// [`InstallFullSnapshot`] reports the installing leader's vote and the snapshot's last log ID.
-    ///
-    /// [`SaveVote`]: crate::engine::Command::SaveVote
-    /// [`UpdateIOProgress`]: crate::engine::Command::UpdateIOProgress
-    /// [`InstallFullSnapshot`]: crate::core::sm::Command::InstallFullSnapshot
-    pub(crate) update_io_progress: Option<IOId<C>>,
+    pub(crate) last_append_io_id: Option<IOId<C>>,
 }
 
 impl<C> IOCompletions<C>
 where C: RaftTypeConfig
 {
     pub(crate) fn update(&mut self, io_id: IOId<C>, kind: IOCompletionKind) -> bool {
-        let last = match kind {
-            AppendEntries => &mut self.append_entries,
-            UpdateIOProgress => &mut self.update_io_progress,
-        };
-        if let Some(previous) = last
-            && io_id <= *previous
-        {
-            return false;
+        let reported = Some(&io_id);
+        let flushed_advanced = self.flushed_io_id.as_ref() < reported;
+        let append_advanced = kind == AppendEntries && self.last_append_io_id.as_ref() < reported;
+
+        if append_advanced {
+            self.last_append_io_id = Some(io_id.clone());
         }
-        *last = Some(io_id);
-        true
+        if flushed_advanced {
+            self.flushed_io_id = Some(io_id);
+        }
+        append_advanced || flushed_advanced
     }
 
-    /// Yield each changed boundary in I/O order, with the log append first on a tie.
+    /// Yield the new append first, then any newer flushed I/O. One append report covers both
+    /// fields when their IDs are equal.
     pub(crate) fn since(&self, previous: &Self) -> impl Iterator<Item = (&IOId<C>, IOCompletionKind)> {
-        let append_entries = Self::changed(&self.append_entries, &previous.append_entries, AppendEntries);
-        let update_io_progress =
-            Self::changed(&self.update_io_progress, &previous.update_io_progress, UpdateIOProgress);
-        let updates = if self.update_io_progress < self.append_entries {
-            [update_io_progress, append_entries]
+        let append = Self::changed(&self.last_append_io_id, &previous.last_append_io_id, AppendEntries);
+        let progress = if self.flushed_io_id == self.last_append_io_id {
+            None
         } else {
-            [append_entries, update_io_progress]
+            Self::changed(&self.flushed_io_id, &previous.flushed_io_id, UpdateIOProgress)
         };
-        updates.into_iter().flatten()
+        [append, progress].into_iter().flatten()
     }
 
     fn changed<'a>(
@@ -110,10 +105,33 @@ mod tests {
         let blank = IOId::new_log_io(leader, Some(blank_log));
         completed.update(blank.clone(), AppendEntries);
         let reports: Vec<_> = completed.since(&forwarded).collect();
-        assert_eq!(vec![(&matching, UpdateIOProgress), (&blank, AppendEntries)], reports);
+        assert_eq!(vec![(&blank, AppendEntries)], reports);
 
-        completed.update(blank.clone(), UpdateIOProgress);
+        let changed = completed.update(blank.clone(), UpdateIOProgress);
+        assert!(!changed);
         let reports: Vec<_> = completed.since(&forwarded).collect();
-        assert_eq!(vec![(&blank, AppendEntries), (&blank, UpdateIOProgress)], reports);
+        assert_eq!(vec![(&blank, AppendEntries)], reports);
+    }
+
+    #[test]
+    fn late_append_is_forwarded_after_a_newer_vote() {
+        let mut completed = IOCompletions::<UTConfig>::default();
+        let candidate_vote = Vote::new(1, 1);
+        let vote = IOId::new(&candidate_vote);
+        completed.update(vote.clone(), UpdateIOProgress);
+        let forwarded = completed.clone();
+
+        let membership_log = log_id(0, 1, 0);
+        let bootstrap = Vote::new_committed(0, 1).to_committed();
+        let append = IOId::new_log_io(bootstrap, Some(membership_log));
+        let changed = completed.update(append.clone(), AppendEntries);
+        assert!(changed);
+        let expected = IOCompletions {
+            flushed_io_id: Some(vote),
+            last_append_io_id: Some(append.clone()),
+        };
+        assert_eq!(expected, completed);
+        let reports: Vec<_> = completed.since(&forwarded).collect();
+        assert_eq!(vec![(&append, AppendEntries)], reports);
     }
 }

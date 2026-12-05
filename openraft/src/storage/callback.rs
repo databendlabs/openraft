@@ -242,8 +242,8 @@ mod tests {
             newer.io_completed(Ok(()));
             let io_id = IOId::new_log_io(term2, Some(last_log));
             let expected = Ok(IOCompletions {
-                append_entries: Some(io_id),
-                update_io_progress: None,
+                flushed_io_id: Some(io_id.clone()),
+                last_append_io_id: Some(io_id),
             });
             let observed = rx.borrow_watched().clone();
             assert_eq!(expected, observed);
@@ -280,8 +280,8 @@ mod tests {
                 newer_append.io_completed(Ok(()));
                 let io_id = IOId::new_log_io(term2, Some(newer));
                 let expected = Ok(IOCompletions {
-                    append_entries: Some(io_id),
-                    update_io_progress: None,
+                    flushed_io_id: Some(io_id.clone()),
+                    last_append_io_id: Some(io_id),
                 });
                 let observed = rx.borrow_watched().clone();
                 assert_eq!(expected, observed);
