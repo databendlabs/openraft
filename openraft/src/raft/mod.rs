@@ -632,7 +632,7 @@ where
         let (tx_lease_read_state, rx_lease_read_state) = C::watch_channel(None);
         let lease_read_state_publisher = LeaseReadStatePublisher::new(tx_lease_read_state);
 
-        let (tx_io_completed, rx_io_completed) = IOCompletionSender::channel();
+        let (local_io_completion_tx, local_io_completion_rx) = IOCompletionSender::channel();
 
         // Create weak sender for forwarder before moving tx_notify into RaftCore
         let weak_tx_notify = tx_notify.downgrade();
@@ -694,7 +694,7 @@ where
                     state_machine,
                     log_reader,
                     tx_notify.clone(),
-                    tx_io_completed.clone(),
+                    local_io_completion_tx.clone(),
                     (sm_cmd_tx, sm_cmd_rx),
                     sm_span,
                 );
@@ -741,8 +741,8 @@ where
 
                     notifications: NotificationChannel::new(tx_notify, rx_notify),
 
+                    local_io_completion_tx,
                     io_broadcast: IoBroadcast {
-                        completed: tx_io_completed,
                         accepted: io_accepted_tx,
                         submitted: io_submitted_tx,
                         committed: committed_tx,
@@ -765,7 +765,7 @@ where
                 };
 
                 // Spawn forwarder task to bridge Watch channel to notification channel
-                let _forwarder_handle = C::spawn(io_completion_forwarder::<C>(rx_io_completed, weak_tx_notify));
+                let _forwarder_handle = C::spawn(io_completion_forwarder::<C>(local_io_completion_rx, weak_tx_notify));
 
                 StepDownWatcher::<C>::spawn(
                     rx_server_metrics.clone(),

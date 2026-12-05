@@ -126,6 +126,7 @@ use crate::replication::replication_handle::ReplicationHandle;
 use crate::replication::snapshot_transmitter::SnapshotTransmitter;
 use crate::runtime::RaftRuntime;
 use crate::storage::IOCompletionKind;
+use crate::storage::IOCompletionSender;
 use crate::storage::IOFlushed;
 use crate::storage::RaftLogStorage;
 use crate::storage::RaftStateMachine;
@@ -298,7 +299,12 @@ where
     /// Shared notification channel and buffered self-notifications.
     pub(crate) notifications: NotificationChannel<C>,
 
-    /// The watch channels that broadcast local IO progress to storage callbacks and replication.
+    /// Sender for local I/O completions and the first storage error.
+    ///
+    /// The completion forwarder reads this watch and delivers the reports to RaftCore.
+    pub(crate) local_io_completion_tx: IOCompletionSender<C>,
+
+    /// The watch channels that broadcast I/O and commit progress to replication tasks.
     pub(crate) io_broadcast: IoBroadcast<C>,
 
     /// Publishes the Leader's quorum-loss quiet periods to the replication tasks, which keep them
@@ -369,7 +375,7 @@ where
         let span = tracing::span!(parent: &self.span, Level::DEBUG, "main");
         let res = self.do_main().instrument(span).await;
         let err = match res.unwrap_err() {
-            Fatal::StorageError(error) => Fatal::StorageError(self.io_broadcast.completed.fail(error)),
+            Fatal::StorageError(error) => Fatal::StorageError(self.local_io_completion_tx.fail(error)),
             other => other,
         };
 
@@ -2661,7 +2667,7 @@ where
             stream_id,
             config: self.config.clone(),
             tx_notify: self.notifications.sender(),
-            io_completed: self.io_broadcast.completed.clone(),
+            io_completed: self.local_io_completion_tx.clone(),
             cancel_rx,
             backoff_reset_tx,
             replicate_batch: self.shared_replicate_batch.clone(),
@@ -2705,7 +2711,7 @@ where
     /// Run [`Command::UpdateIOProgress`].
     fn run_update_io_progress(&mut self, io_id: IOId<C>) {
         self.record_io_submission(&io_id);
-        self.io_broadcast.completed.complete(io_id, IOCompletionKind::UpdateIOProgress);
+        self.local_io_completion_tx.complete(io_id, IOCompletionKind::UpdateIOProgress);
     }
 
     /// Run [`Command::AppendEntries`].
@@ -2729,7 +2735,7 @@ where
         }
 
         let io_id = IOId::new_log_io(committed_vote.clone(), Some(last_log_id.clone()));
-        let callback = IOFlushed::for_append(committed_vote, last_log_id, self.io_broadcast.completed.clone());
+        let callback = IOFlushed::for_append(committed_vote, last_log_id, self.local_io_completion_tx.clone());
         self.record_io_submission(&io_id);
         self.runtime_stats.record_log_stage_now(Stage::Submitted, last_log_index + 1);
 
@@ -2748,7 +2754,7 @@ where
         let io_id = IOId::new(&vote);
         self.record_io_submission(&io_id);
         self.log_store.save_vote(&vote).await.sto_write_vote()?;
-        self.io_broadcast.completed.complete(io_id, IOCompletionKind::UpdateIOProgress);
+        self.local_io_completion_tx.complete(io_id, IOCompletionKind::UpdateIOProgress);
 
         Ok(())
     }
@@ -3020,7 +3026,7 @@ where
                 // The worker records a storage failure before closing its command receiver.
                 // Its forwarded notification can still be waiting for queue capacity.
                 Select3::Second(Err(_)) => {
-                    if let Some(error) = self.io_broadcast.completed.first_error() {
+                    if let Some(error) = self.local_io_completion_tx.first_error() {
                         return Err(Fatal::StorageError(error));
                     }
                     tracing::error!("the state machine worker stopped, RaftCore stops");
