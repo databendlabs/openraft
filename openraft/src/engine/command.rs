@@ -8,6 +8,7 @@ use display_more::DisplaySliceExt;
 use crate::OptionalSend;
 use crate::RaftTypeConfig;
 use crate::async_runtime::OneshotSender;
+use crate::core::notification::Notification;
 use crate::core::sm;
 use crate::engine::CommandKind;
 use crate::engine::CommandName;
@@ -159,7 +160,8 @@ where
     /// Save vote to storage
     SaveVote { vote: VoteOf<C> },
 
-    /// Once the candidate's vote is flushed, count its own grant and request votes from its peers.
+    /// Request peer votes and schedule the candidate's own grant for delivery after its vote I/O
+    /// has flushed.
     SendVote { vote_req: VoteRequest<C> },
 
     /// Send a Pre-Vote request to all other members.
@@ -216,6 +218,12 @@ where
     Respond {
         when: Option<Condition<C>>,
         resp: Respond<C>,
+    },
+
+    /// Enqueue a notification for RaftCore once its condition is met.
+    SendNotification {
+        when: Option<Condition<C>>,
+        notification: Notification<C>,
     },
 }
 
@@ -309,6 +317,9 @@ where
             Command::TruncateLog { after } => write!(f, "TruncateLog: after: {}", after.display()),
             Command::StateMachine { command } => write!(f, "StateMachine: command: {}", command),
             Command::Respond { when, resp } => write!(f, "Respond: when: {}, resp: {}", when.display(), resp),
+            Command::SendNotification { when, notification } => {
+                write!(f, "SendNotification: when: {}, {}", when.display(), notification)
+            }
         }
     }
 }
@@ -353,6 +364,7 @@ where
             (Command::CloseReplicationStreams,                 Command::CloseReplicationStreams)                                     => true,
             (Command::FailPendingReads,                        Command::FailPendingReads)                                            => true,
             (Command::ReplicateSnapshot { leader_vote, target, inflight_id }, Command::ReplicateSnapshot { leader_vote: lb, target: tb, inflight_id: ib }) => leader_vote == lb && target == tb && inflight_id == ib,
+            (Command::SendNotification { when, notification }, Command::SendNotification { when: b_when, notification: b }) => when == b_when && notification == b,
 
             // Two different commands are never equal. These arms are spelled out per variant
             // instead of one `_ => false`, so that a newly added variant leaves the match
@@ -377,6 +389,7 @@ where
             (Command::TruncateLog { .. },               _) => false,
             (Command::StateMachine { .. },              _) => false,
             (Command::Respond { .. },                   _) => false,
+            (Command::SendNotification { .. },          _) => false,
         }
     }
 }
@@ -409,6 +422,7 @@ where
             Command::TruncateLog { .. }               => CommandName::TruncateLog,
             Command::StateMachine { command }          => CommandName::StateMachine(command.name()),
             Command::Respond { .. }                   => CommandName::Respond,
+            Command::SendNotification { .. }          => CommandName::SendNotification,
         }
     }
 
@@ -419,6 +433,7 @@ where
             Command::CloseReplicationStreams          => CommandKind::Main,
             Command::FailPendingReads                 => CommandKind::Main,
             Command::RebuildReplicationStreams { .. } => CommandKind::Main,
+            Command::SendNotification { .. }          => CommandKind::Main,
             Command::Respond { .. }                   => CommandKind::Respond,
             // Apply is firstly handled by RaftCore, then forwarded to state machine worker.
 
@@ -465,7 +480,7 @@ where
             Command::ClearReplicate { .. }            => None,
             Command::ReplicateSnapshot { .. }         => None,
             Command::BroadcastTransferLeader { .. }   => None,
-            Command::SendVote { vote_req }            => Some(Condition::IOFlushed { io_id: IOId::new(&vote_req.vote) }),
+            Command::SendVote { .. }                  => None,
             Command::SendPreVote { .. }               => None,
 
             Command::SaveCommittedAndApply { .. }     => None,
@@ -474,6 +489,7 @@ where
                 Some(Condition::IOFlushed { io_id: IOId::new_log_io(log_io_id.committed_vote().clone(), None) })
             }
             Command::StateMachine { .. }              => None,
+            Command::SendNotification { when, .. }    => when.clone(),
         }
     }
 }

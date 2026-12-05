@@ -8,7 +8,7 @@ use crate::core::ApplyResult;
 use crate::type_config::alias::SnapshotMetaOf;
 
 /// The result of a successful state machine command.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Response<C>
 where C: RaftTypeConfig
 {

@@ -60,6 +60,7 @@ use crate::core::sm;
 use crate::core::stage::Stage;
 use crate::display_ext::DisplayInstantExt;
 use crate::engine::Command;
+use crate::engine::CommandName;
 use crate::engine::Condition;
 use crate::engine::Engine;
 use crate::engine::Respond;
@@ -153,6 +154,7 @@ use crate::vote::RaftVote;
 use crate::vote::raft_vote::RaftVoteExt;
 
 /// The result of applying log entries to state machine.
+#[derive(PartialEq, Eq)]
 pub(crate) struct ApplyResult<C: RaftTypeConfig> {
     pub(crate) since: u64,
     pub(crate) end: u64,
@@ -1357,6 +1359,7 @@ where
 
         self.publish_lease_read_state();
         self.send_satisfied_responds();
+        self.send_satisfied_notifications().await?;
 
         loop {
             // Batch commands for better I/O performance (e.g., merge consecutive AppendEntries)
@@ -1469,6 +1472,18 @@ where
             );
             respond.send();
         }
+    }
+
+    /// Send pending notifications whose conditions are satisfied.
+    async fn send_satisfied_notifications(&mut self) -> Result<(), Fatal<C>> {
+        let io_state = self.engine.state.io_state();
+        let pending_notifications = &mut self.engine.output.pending_notifications;
+        let ready_notifications = pending_notifications.extract_if(.., |(when, _)| when.is_met(io_state));
+        for (_, notification) in ready_notifications {
+            self.runtime_stats.record_command(CommandName::SendNotification);
+            self.notifications.enqueue(notification);
+        }
+        self.flush_notifications().await
     }
 
     /// Run an event handling loop
@@ -3095,11 +3110,18 @@ where
             Command::SendVote { vote_req } => {
                 let resp = VoteResponse::new(&vote_req.vote, None, true);
                 let candidate_vote = vote_req.vote.to_non_committed();
-                self.notifications.enqueue(Notification::VoteResponse {
+                let notification = Notification::VoteResponse {
                     target: self.id.clone(),
                     resp,
                     candidate_vote,
-                });
+                };
+                let io_id = IOId::new(&vote_req.vote);
+                let send_notification = Command::SendNotification {
+                    when: Some(Condition::IOFlushed { io_id }),
+                    notification,
+                };
+                self.engine.output.prepend_command(send_notification);
+
                 self.spawn_parallel_vote_requests(&vote_req, VoteRequestKind::Vote).await;
             }
             Command::SendPreVote { vote_req } => {
@@ -3145,6 +3167,7 @@ where
             }
             Command::StateMachine { command } => self.run_state_machine(command).await?,
             Command::Respond { resp, .. } => resp.send(),
+            Command::SendNotification { notification, .. } => self.notifications.enqueue(notification),
         }
 
         Ok(None)

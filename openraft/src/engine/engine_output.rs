@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 
 use crate::RaftTypeConfig;
 use crate::config::Config;
+use crate::core::notification::Notification;
 use crate::engine::Command;
 use crate::engine::Condition;
 use crate::engine::command_scheduler::CommandScheduler;
@@ -28,6 +29,9 @@ where
 
     /// Pending responds waiting for IO conditions to be met before sending.
     pub(crate) pending_responds: PendingResponds<C>,
+
+    /// Notifications waiting for their individual conditions.
+    pub(crate) pending_notifications: Vec<(Condition<C>, Notification<C>)>,
 }
 
 impl<C, SM> Default for EngineOutput<C, SM>
@@ -42,6 +46,7 @@ where
             commands: VecDeque::new(),
             postponed_commands: VecDeque::new(),
             pending_responds: PendingResponds::default(),
+            pending_notifications: Vec::new(),
         }
     }
 }
@@ -69,8 +74,7 @@ where
     /// Put a command that is not yet ready either into a side queue or back at the front of
     /// [`Self::commands`].
     ///
-    /// Returns `Ok(())` if `cmd` was moved aside (`pending_responds` for [`Command::Respond`], or
-    /// `postponed_commands` for a postponable [`Command::PurgeLog`]), allowing the caller to keep
+    /// Returns `Ok(())` if `cmd` was moved to a side queue, allowing the caller to keep
     /// running later commands. Returns `Err` if `cmd` was put back at the front of
     /// [`Self::commands`] and must run before later commands.
     pub(crate) fn postpone_command(&mut self, cmd: Command<C, SM>) -> Result<(), &'static str> {
@@ -101,6 +105,12 @@ where
 
             Command::PurgeLog { can_postpone: true, .. } => {
                 self.postponed_commands.push_back(cmd);
+                Ok(())
+            }
+
+            Command::SendNotification { when, notification } => {
+                let when = when.expect("SendNotification command to postpone must have a condition");
+                self.pending_notifications.push((when, notification));
                 Ok(())
             }
 
@@ -220,8 +230,9 @@ mod tests {
             pending.on_log_flush.capacity(),
             pending.on_apply.capacity(),
             pending.on_snapshot.capacity(),
+            output.pending_notifications.capacity(),
         ];
-        assert_eq!([0; 6], capacities);
+        assert_eq!([0; 7], capacities);
     }
 
     #[test]

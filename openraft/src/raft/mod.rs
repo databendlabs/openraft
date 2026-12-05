@@ -928,14 +928,14 @@ where
     ///
     /// Returns [`Leader`], containing the leader ID and health metadata, if the latest
     /// [`RaftMetrics`] report shows this node running as [`ServerState::Leader`], with a committed
-    /// [`vote`](RaftMetrics::vote) that names this node. A leader that the membership keeps only
-    /// as a learner qualifies.
+    /// [`vote`](RaftMetrics::vote) that names this node in the current term. A leader that the
+    /// membership keeps only as a learner qualifies.
     ///
     /// Otherwise it returns [`ForwardToLeader`]. If the committed vote names another node, the
     /// error holds that node's ID and, if the effective membership has the node, its node
     /// information. The error holds no leader if the vote is not committed, or if the vote names
-    /// this node but this node does not run as leader. The metrics still report this node's
-    /// committed vote after it restarts, shuts down, or steps down as a removed leader.
+    /// this node but this node does not run as leader in that term. The metrics still report
+    /// this node's committed vote after it restarts, shuts down, or steps down as a removed leader.
     ///
     /// # Example
     ///
@@ -971,7 +971,8 @@ where
             // After a restart, a shutdown, or a step down, the committed vote still names this
             // node, so the vote alone does not show that this node leads.
             let runs_as_leader = metrics.running_state.is_ok() && metrics.state.is_leader();
-            if !runs_as_leader {
+            let is_current_term = leader_id.term() == metrics.current_term;
+            if !runs_as_leader || !is_current_term {
                 return Err(ForwardToLeader::empty());
             }
 
@@ -2449,7 +2450,8 @@ where
     ///
     /// The callbacks follow the [`RaftMetrics`] of this node. The metrics show this node leading
     /// when they show it running as [`ServerState::Leader`] with a committed
-    /// [`vote`](RaftMetrics::vote) that names it, as [`as_leader()`](Self::as_leader) requires.
+    /// [`vote`](RaftMetrics::vote) that names it in the current term, as
+    /// [`as_leader()`](Self::as_leader) requires.
     /// The vote alone does not show it: the metrics keep the committed vote of this node after it
     /// restarts, steps down as a removed leader, or shuts down.
     ///
@@ -2555,7 +2557,8 @@ where
                     let vote = &metrics.vote;
                     let leads = metrics.running_state.is_ok() && metrics.state.is_leader() && vote.is_committed();
                     let leader_id = vote.leader_id();
-                    (leads && leader_id.node_id() == &my_node_id).then(|| leader_id.clone())
+                    let is_current_term = leader_id.term() == metrics.current_term;
+                    (leads && is_current_term && leader_id.node_id() == &my_node_id).then(|| leader_id.clone())
                 };
 
                 if leader_id != prev_leader_id {
