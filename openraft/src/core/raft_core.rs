@@ -3029,8 +3029,14 @@ where
                 Select3::First(Ok(())) => {}
                 Select3::First(Err(_)) | Select3::Third(None) => return Err(Fatal::Stopped),
                 Select3::Second(Ok(())) => return Ok(()),
-                // The worker records a storage failure before closing its command receiver.
-                // Its forwarded notification can still be waiting for queue capacity.
+                // RaftCore sends `sm::Command` messages over a channel to the state machine task,
+                // which applies log entries and installs snapshots. If a storage operation fails,
+                // the task records the error on the local I/O completion watch before dropping
+                // the receiving end of that command channel.
+                //
+                // RaftCore's command send can fail before it receives `Notification::StorageError`
+                // from `io_completion_forwarder`. The forwarder may still be waiting for space on
+                // RaftCore's bounded notification channel. Read the error directly from the watch.
                 Select3::Second(Err(_)) => {
                     if let Some(error) = self.local_io_completion_tx.first_error() {
                         return Err(Fatal::StorageError(error));
@@ -3049,6 +3055,23 @@ where
     fn record_io_submission(&mut self, io_id: &IOId<C>) {
         self.io_broadcast.accepted.send_if_greater(io_id.clone());
         self.engine.state.log_progress_mut().submit(io_id.clone());
+    }
+
+    /// Schedule the candidate's own grant for delivery after its vote I/O is flushed.
+    fn schedule_self_vote_response(&mut self, vote: &VoteOf<C>) {
+        let resp = VoteResponse::new(vote, None, true);
+        let candidate_vote = vote.to_non_committed();
+        let notification = Notification::VoteResponse {
+            target: self.id.clone(),
+            resp,
+            candidate_vote,
+        };
+        let io_id = IOId::new(vote);
+        let send_notification = Command::SendNotification {
+            when: Some(Condition::IOFlushed { io_id }),
+            notification,
+        };
+        self.engine.output.prepend_command(send_notification);
     }
 }
 
@@ -3099,20 +3122,7 @@ where
             Command::PurgeLog { upto, .. } => self.run_purge_log(upto).await?,
             Command::TruncateLog { after } => self.run_truncate_log(after).await?,
             Command::SendVote { vote_req } => {
-                let resp = VoteResponse::new(&vote_req.vote, None, true);
-                let candidate_vote = vote_req.vote.to_non_committed();
-                let notification = Notification::VoteResponse {
-                    target: self.id.clone(),
-                    resp,
-                    candidate_vote,
-                };
-                let io_id = IOId::new(&vote_req.vote);
-                let send_notification = Command::SendNotification {
-                    when: Some(Condition::IOFlushed { io_id }),
-                    notification,
-                };
-                self.engine.output.prepend_command(send_notification);
-
+                self.schedule_self_vote_response(&vote_req.vote);
                 self.spawn_parallel_vote_requests(&vote_req, VoteRequestKind::Vote).await;
             }
             Command::SendPreVote { vote_req } => {
