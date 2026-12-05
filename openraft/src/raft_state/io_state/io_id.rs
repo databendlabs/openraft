@@ -1,8 +1,6 @@
 use std::cmp::Ordering;
 use std::fmt;
 
-use crate::ErrorSubject;
-use crate::ErrorVerb;
 use crate::RaftTypeConfig;
 use crate::Vote;
 use crate::raft_state::io_state::log_io_id::LogIOId;
@@ -151,24 +149,5 @@ where C: RaftTypeConfig
             Self::Vote(_) => None,
             Self::Log(log_io_id) => log_io_id.log_id.as_ref(),
         }
-    }
-
-    /// Return the `subject` of this io operation, such as `Log` or `Vote`.
-    pub(crate) fn subject(&self) -> ErrorSubject<C> {
-        match self {
-            Self::Vote(_vote) => ErrorSubject::Vote,
-            Self::Log(log_io_id) => {
-                if let Some(log_id) = &log_io_id.log_id {
-                    ErrorSubject::Log(log_id.clone())
-                } else {
-                    ErrorSubject::Logs
-                }
-            }
-        }
-    }
-
-    /// Return the `verb` of this io operation, such as `Write` or `Read`.
-    pub(crate) fn verb(&self) -> ErrorVerb {
-        ErrorVerb::Write
     }
 }

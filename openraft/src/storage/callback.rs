@@ -7,6 +7,8 @@ use crate::StorageError;
 use crate::raft_state::IOId;
 use crate::storage::IOCompletionKind;
 use crate::storage::IOCompletionSender;
+use crate::type_config::TypeConfigExt;
+use crate::type_config::alias::CommittedVoteOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::OneshotSenderOf;
 use crate::type_config::async_runtime::oneshot::OneshotSender;
@@ -31,7 +33,7 @@ where C: RaftTypeConfig
     /// Use this when an IO operation completes but no callback is expected.
     Noop,
 
-    /// A callback that sends a notification through a channel when IO completes.
+    /// Reports the result of a log append on the local I/O completion watch.
     Notify(IOFlushedNotify<C>),
 
     /// A simple signal that notifies completion with just the result status.
@@ -47,10 +49,8 @@ where C: RaftTypeConfig
 pub struct IOFlushedNotify<C>
 where C: RaftTypeConfig
 {
-    /// The IO ID to send when the IO completes.
-    io_id: IOId<C>,
-
-    /// The channel to send the IO completion result through.
+    committed_vote: CommittedVoteOf<C>,
+    last_log_id: LogIdOf<C>,
     tx: IOCompletionSender<C>,
 }
 
@@ -69,8 +69,16 @@ where C: RaftTypeConfig
         Self::Signal(tx)
     }
 
-    pub(crate) fn new(io_id: IOId<C>, tx: IOCompletionSender<C>) -> Self {
-        Self::Notify(IOFlushedNotify { io_id, tx })
+    pub(crate) fn for_append(
+        committed_vote: CommittedVoteOf<C>,
+        last_log_id: LogIdOf<C>,
+        tx: IOCompletionSender<C>,
+    ) -> Self {
+        Self::Notify(IOFlushedNotify {
+            committed_vote,
+            last_log_id,
+            tx,
+        })
     }
 
     /// Report log io completion event (deprecated); see [`io_completed`](Self::io_completed).
@@ -96,26 +104,25 @@ where C: RaftTypeConfig
             Self::Signal(tx) => {
                 tx.send(result).ok();
             }
-            Self::Notify(IOFlushedNotify { io_id, tx }) => match result {
+            Self::Notify(append) => match result {
                 Ok(()) => {
+                    let io_id = IOId::new_log_io(append.committed_vote, Some(append.last_log_id));
                     tracing::debug!("{}: IOFlushed completed: {}", func_name!(), io_id);
-                    tx.complete(io_id, IOCompletionKind::LogAppend);
+                    append.tx.complete(io_id, IOCompletionKind::AppendEntries);
                 }
-                Err(e) => {
-                    let error = Self::make_storage_error(&io_id, e);
-                    tx.fail(error);
+                Err(cause) => {
+                    tracing::error!(
+                        %cause,
+                        vote = %append.committed_vote,
+                        last_log_id = %append.last_log_id,
+                        "log append flush failed"
+                    );
+                    let source = C::err_from_error(&cause);
+                    let error = StorageError::write_log_entry(append.last_log_id, source);
+                    append.tx.fail(error);
                 }
             },
         }
-    }
-
-    /// Figure out the error subject and verb from the IO ID.
-    fn make_storage_error(io_id: &IOId<C>, e: io::Error) -> StorageError<C> {
-        tracing::error!("io_completed: IOFlushed error: {}, while flushing IO: {}", e, io_id);
-
-        let subject = io_id.subject();
-        let verb = io_id.verb();
-        StorageError::from_io_error(subject, verb, e)
     }
 }
 
@@ -164,14 +171,11 @@ where C: RaftTypeConfig
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ErrorSubject;
-    use crate::ErrorVerb;
     use crate::Vote;
     use crate::async_runtime::watch::WatchReceiver;
     use crate::engine::testing::UTConfig;
     use crate::engine::testing::log_id;
     use crate::storage::IOCompletions;
-    use crate::type_config::TypeConfigExt;
     use crate::vote::raft_vote::RaftVoteExt;
 
     #[test]
@@ -228,21 +232,24 @@ mod tests {
     #[test]
     fn test_io_flushed_notify_keeps_the_newest_io_id() {
         UTConfig::<()>::run(async {
-            let term1 = IOId::<UTConfig>::new_log_io(Vote::new_committed(1, 1).to_committed(), Some(log_id(1, 1, 1)));
-            let term2 = IOId::<UTConfig>::new_log_io(Vote::new_committed(2, 1).to_committed(), Some(log_id(2, 1, 2)));
+            let (tx, rx) = IOCompletionSender::<UTConfig>::channel();
+            let term1 = Vote::new_committed(1, 1).to_committed();
+            let term2 = Vote::new_committed(2, 1).to_committed();
+            let last_log = log_id(1, 1, 2);
+            let older = IOFlushed::for_append(term1, log_id(1, 1, 1), tx.clone());
+            let newer = IOFlushed::for_append(term2.clone(), last_log, tx);
 
-            let (tx, rx) = IOCompletionSender::channel();
-
-            IOFlushed::new(term2.clone(), tx.clone()).io_completed(Ok(()));
+            newer.io_completed(Ok(()));
+            let io_id = IOId::new_log_io(term2, Some(last_log));
             let expected = Ok(IOCompletions {
-                appended: Some(term2),
-                progress: None,
+                append_entries: Some(io_id),
+                update_io_progress: None,
             });
             let observed = rx.borrow_watched().clone();
             assert_eq!(expected, observed);
 
             // The term-1 append finishes last; it must not roll the watermark back.
-            IOFlushed::new(term1, tx).io_completed(Ok(()));
+            older.io_completed(Ok(()));
             let observed = rx.borrow_watched().clone();
             assert_eq!(expected, observed);
         });
@@ -257,61 +264,55 @@ mod tests {
     #[test]
     fn test_io_flushed_notify_keeps_the_error() {
         UTConfig::<()>::run(async {
-            let older = IOId::<UTConfig>::new_log_io(Vote::new_committed(1, 1).to_committed(), Some(log_id(1, 1, 1)));
-            let newer = IOId::<UTConfig>::new_log_io(Vote::new_committed(2, 1).to_committed(), Some(log_id(2, 1, 2)));
-            let later_ok =
-                IOId::<UTConfig>::new_log_io(Vote::new_committed(3, 1).to_committed(), Some(log_id(3, 1, 3)));
-            let later_err =
-                IOId::<UTConfig>::new_log_io(Vote::new_committed(3, 1).to_committed(), Some(log_id(3, 1, 4)));
-
-            let (tx, rx) = IOCompletionSender::channel();
+            let older = log_id(0, 2, 1);
+            let newer = log_id(2, 1, 2);
+            let later_ok = log_id(3, 1, 3);
+            let later_err = log_id(3, 1, 4);
+            let term1 = Vote::new_committed(1, 1).to_committed();
+            let term2 = Vote::new_committed(2, 1).to_committed();
+            let term3 = Vote::new_committed(3, 1).to_committed();
+            let (tx, rx) = IOCompletionSender::<UTConfig>::channel();
+            let older_append = IOFlushed::for_append(term1, older, tx.clone());
+            let newer_append = IOFlushed::for_append(term2.clone(), newer, tx.clone());
 
             tracing::info!(%newer, "the newer append completes first and publishes its IO id");
             {
-                IOFlushed::new(newer.clone(), tx.clone()).io_completed(Ok(()));
+                newer_append.io_completed(Ok(()));
+                let io_id = IOId::new_log_io(term2, Some(newer));
                 let expected = Ok(IOCompletions {
-                    appended: Some(newer.clone()),
-                    progress: None,
+                    append_entries: Some(io_id),
+                    update_io_progress: None,
                 });
                 let observed = rx.borrow_watched().clone();
                 assert_eq!(expected, observed);
             }
 
             tracing::info!(%older, current = %newer, "the older append fails after the newer success");
-            let first_error = {
-                IOFlushed::new(older, tx.clone()).io_completed(Err(io::Error::other("older append failed")));
-
+            let expected_failure = {
+                let cause = io::Error::other("older append failed");
+                let source = UTConfig::<()>::err_from_error(&cause);
+                let expected = Err(StorageError::write_log_entry(older, source));
+                older_append.io_completed(Err(cause));
                 let observed = rx.borrow_watched().clone();
-                let err = observed.expect_err("the older failure must replace the newer success");
-
-                let msg = err.to_string();
-                let want_prefix = format!(
-                    "when {:?} {:?}: ",
-                    ErrorVerb::Write,
-                    ErrorSubject::<UTConfig>::Log(log_id(1, 1, 1))
-                );
-                assert!(
-                    msg.starts_with(&want_prefix),
-                    "the error must name the write of the older log id: {msg}"
-                );
-                assert!(
-                    msg.ends_with("older append failed"),
-                    "the error must keep the I/O error message: {msg}"
-                );
-
-                err
+                assert_eq!(expected, observed);
+                expected
             };
 
             tracing::info!(%later_ok, "a later success must not clear the first error");
             {
-                IOFlushed::new(later_ok, tx.clone()).io_completed(Ok(()));
-                assert_eq!(Err(first_error.clone()), *rx.borrow_watched());
+                let append = IOFlushed::for_append(term3.clone(), later_ok, tx.clone());
+                append.io_completed(Ok(()));
+                let observed = rx.borrow_watched().clone();
+                assert_eq!(expected_failure, observed);
             }
 
             tracing::info!(%later_err, "a later, different failure must not replace the first error");
             {
-                IOFlushed::new(later_err, tx).io_completed(Err(io::Error::other("later append failed")));
-                assert_eq!(Err(first_error), *rx.borrow_watched());
+                let append = IOFlushed::for_append(term3, later_err, tx);
+                let cause = io::Error::other("later append failed");
+                append.io_completed(Err(cause));
+                let observed = rx.borrow_watched().clone();
+                assert_eq!(expected_failure, observed);
             }
         });
     }

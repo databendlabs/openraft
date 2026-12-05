@@ -1,8 +1,8 @@
-/// The operation that reported local vote or log I/O progress.
+/// How RaftCore handles a successful [`Notification::LocalIO`](crate::core::notification::Notification::LocalIO).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IOCompletionKind {
-    /// Storage flushed newly appended log entries.
-    LogAppend,
-    /// A vote write, snapshot installation, or confirmation of logs already stored.
-    Progress,
+    /// A log-store append completed. RaftCore can record the entries' persistence time.
+    AppendEntries,
+    /// A saved vote, matching log, or installed snapshot can advance the flushed I/O position.
+    UpdateIOProgress,
 }

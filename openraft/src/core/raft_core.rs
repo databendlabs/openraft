@@ -2469,7 +2469,7 @@ where
         // A matching-log update covers entries timed by an earlier append.
         // A late flush for truncated entries must not set the replacement entries' persistence
         // time.
-        if kind == IOCompletionKind::LogAppend
+        if kind == IOCompletionKind::AppendEntries
             && let Some(log_id) = &log_io_id.log_id
             && self.engine.state.has_log_id(log_id.clone())
         {
@@ -2704,12 +2704,8 @@ where
 
     /// Run [`Command::UpdateIOProgress`].
     fn run_update_io_progress(&mut self, io_id: IOId<C>) {
-        // Notify that I/O is about to be submitted.
-        self.io_broadcast.accepted.send_if_greater(io_id.clone());
-
-        self.engine.state.log_progress_mut().submit(io_id.clone());
-
-        self.io_broadcast.completed.complete(io_id, IOCompletionKind::Progress);
+        self.record_io_submission(&io_id);
+        self.io_broadcast.completed.complete(io_id, IOCompletionKind::UpdateIOProgress);
     }
 
     /// Run [`Command::AppendEntries`].
@@ -2732,22 +2728,9 @@ where
             r.record_append_batch(entry_count);
         }
 
-        let io_id = IOId::new_log_io(committed_vote, Some(last_log_id));
-        let callback = IOFlushed::new(io_id.clone(), self.io_broadcast.completed.clone());
-
-        // Notify that I/O is about to be submitted.
-        self.io_broadcast.accepted.send_if_greater(io_id.clone());
-
-        // Mark this IO request as submitted,
-        // other commands relying on it can then be processed.
-        // For example,
-        // `Replicate` command cannot run until this IO request is submitted(no need to be flushed),
-        // because it needs to read the log entry from the log store.
-        //
-        // The `submit` state must be updated before calling `append()`,
-        // because `append()` may call the callback before returning.
-        self.engine.state.log_progress_mut().submit(io_id.clone());
-
+        let io_id = IOId::new_log_io(committed_vote.clone(), Some(last_log_id.clone()));
+        let callback = IOFlushed::for_append(committed_vote, last_log_id, self.io_broadcast.completed.clone());
+        self.record_io_submission(&io_id);
         self.runtime_stats.record_log_stage_now(Stage::Submitted, last_log_index + 1);
 
         // Submit IO request, do not wait for the response.
@@ -2763,13 +2746,9 @@ where
     /// Run [`Command::SaveVote`].
     async fn run_save_vote(&mut self, vote: VoteOf<C>) -> Result<(), StorageError<C>> {
         let io_id = IOId::new(&vote);
-
-        // Notify that vote I/O is about to be submitted.
-        self.io_broadcast.accepted.send_if_greater(io_id.clone());
-
-        self.engine.state.log_progress_mut().submit(io_id.clone());
+        self.record_io_submission(&io_id);
         self.log_store.save_vote(&vote).await.sto_write_vote()?;
-        self.io_broadcast.completed.complete(io_id, IOCompletionKind::Progress);
+        self.io_broadcast.completed.complete(io_id, IOCompletionKind::UpdateIOProgress);
 
         Ok(())
     }
@@ -3050,6 +3029,14 @@ where
                 Select3::Third(Some(notify)) => self.handle_notification(notify)?,
             }
         }
+    }
+
+    /// Announce the accepted I/O to replication and mark it submitted in the engine.
+    /// Record submission before calling storage because `append()` can run its flush callback
+    /// inline.
+    fn record_io_submission(&mut self, io_id: &IOId<C>) {
+        self.io_broadcast.accepted.send_if_greater(io_id.clone());
+        self.engine.state.log_progress_mut().submit(io_id.clone());
     }
 }
 

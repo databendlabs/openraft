@@ -445,8 +445,8 @@ where
 /// This task reads IO completion results from a Watch channel and forwards them
 /// to the RaftCore notification channel, translating IOId and storage errors to notifications.
 ///
-/// After each batching interval the forwarder sends the latest actual append and the latest
-/// other local I/O, in I/O order. The first storage error ends forwarding.
+/// After each batching interval the forwarder sends the [`IOId`]s yielded by
+/// [`IOCompletions::since`] in I/O order. The first storage error ends forwarding.
 ///
 /// The sleep and the task itself were measured for #2602 on the write-path rows of
 /// `benchmarks/minimal`, in the

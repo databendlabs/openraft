@@ -146,7 +146,7 @@ where
                     .install_snapshot(&meta, snapshot.snapshot)
                     .await
                     .sto_write_snapshot(Some(meta.signature()))?;
-                self.io_completed.complete(IOId::Log(io_id), IOCompletionKind::Progress);
+                self.io_completed.complete(IOId::Log(io_id), IOCompletionKind::UpdateIOProgress);
 
                 tracing::info!("Done install complete snapshot, meta: {}", meta);
 

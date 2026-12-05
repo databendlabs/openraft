@@ -381,13 +381,14 @@ fn new_stream(
     let (backoff_reset_tx, backoff_reset_rx) = UTConfig::<()>::watch_channel(());
     let (probe_tx, quorum_loss_probe_rx) = UTConfig::<()>::watch_channel(None);
     let (tx_notify, rx_notify) = UTConfig::<()>::mpsc(1);
+    let (io_completed, completed_rx) = IOCompletionSender::channel();
     let backoff_state = BackoffState::<UTConfig>::new(backoff_reset_tx.clone());
     let backoff_consumer = backoff_state.consumer(backoff_reset_rx, cancel_rx.clone());
 
     let state = StreamState::<UTConfig, PrefixStore> {
         session_rx: ended_session(),
         replication_context: ReplicationContext {
-            io_completed: IOCompletionSender::channel().0,
+            io_completed,
             id: 1,
             target: 2,
             leader_vote: vote,
@@ -420,7 +421,7 @@ fn new_stream(
         after_leader_check: None,
     };
 
-    let channels = (committed_tx, io_tx, backoff_state, probe_tx, rx_notify);
+    let channels = (committed_tx, io_tx, backoff_state, probe_tx, rx_notify, completed_rx);
     (state, replicate_tx, cancel_tx, channels)
 }
 
@@ -702,10 +703,7 @@ fn read_log_entries_caps_the_end_without_overflow() {
 
 #[test]
 fn log_read_error_survives_a_dropped_stream_and_a_later_vote() {
-    use futures_util::FutureExt;
     use futures_util::StreamExt;
-
-    use crate::async_runtime::WatchReceiver;
 
     UTConfig::<()>::run(async {
         let range = LogIdRange::new(Some(log_id(1, 1, 5)), Some(log_id(1, 1, 6)));
@@ -717,33 +715,38 @@ fn log_read_error_survives_a_dropped_stream_and_a_later_vote() {
         tracing::info!("--- fill the notification queue before node 1 reads log (1, 1, 6) for node 2");
         let tick = Notification::Tick { i: 1 };
         state.replication_context.tx_notify.send(tick).await.unwrap();
-        let (completed, rx) = IOCompletionSender::channel();
-        state.replication_context.io_completed = completed.clone();
+        let completed = state.replication_context.io_completed.clone();
         let failure = io::Error::other("replication read failed");
         let source = UTConfig::<()>::err_from_error(&failure);
         let reader = state.log_reader.clone();
         reader.lock().await.read_error = Some(failure);
 
-        tracing::info!("--- drop the request stream after its failed read, with the queue still full");
+        tracing::info!("--- drop the stream after the read fails, while it waits to record its close reason");
         {
+            let close_reason = state.fatal_error.clone();
+            let _held = close_reason.lock().await;
             let mut input = state.into_request_stream();
-            let polled = input.next().now_or_never();
-            let request = polled.flatten();
-            assert!(request.is_none(), "a failed read produced {request:?}");
+            let next = input.next();
+            let polled = futures_util::poll!(next);
+            assert!(
+                polled.is_pending(),
+                "the stream must still be waiting to record its close reason"
+            );
+            drop(input);
         }
         let reads = reader.lock().await.reads.clone();
         assert_eq!(vec![(6, 7)], reads);
 
-        let expected = Err(StorageError::read_logs(source));
-        let reported = rx.borrow_watched().clone();
+        let expected = Some(StorageError::read_logs(source));
+        let reported = completed.first_error();
         assert_eq!(expected, reported);
 
         tracing::info!("--- node 1 saves its term-2 vote before RaftCore drains the queue");
         {
             let vote = VoteOf::<UTConfig>::new(2, 1);
             let io_id = IOId::new(&vote);
-            completed.complete(io_id, IOCompletionKind::Progress);
-            let reported = rx.borrow_watched().clone();
+            completed.complete(io_id, IOCompletionKind::UpdateIOProgress);
+            let reported = completed.first_error();
             assert_eq!(expected, reported);
         }
     });
