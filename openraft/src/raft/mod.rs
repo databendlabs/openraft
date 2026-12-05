@@ -498,10 +498,10 @@ async fn io_completion_forwarder<C>(
                 return;
             }
         };
-        for (io_id, appended) in completed.since(&forwarded) {
+        for (io_id, kind) in completed.since(&forwarded) {
             let notification = Notification::LocalIO {
                 io_id: io_id.clone(),
-                appended,
+                kind,
             };
             if let Err(e) = tx.send(notification).await {
                 tracing::warn!("failed to forward IO completion: {}", e.0);

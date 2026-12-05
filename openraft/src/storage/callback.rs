@@ -5,6 +5,7 @@ use std::io;
 use crate::RaftTypeConfig;
 use crate::StorageError;
 use crate::raft_state::IOId;
+use crate::storage::IOCompletionKind;
 use crate::storage::IOCompletionSender;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::OneshotSenderOf;
@@ -98,7 +99,7 @@ where C: RaftTypeConfig
             Self::Notify(IOFlushedNotify { io_id, tx }) => match result {
                 Ok(()) => {
                     tracing::debug!("{}: IOFlushed completed: {}", func_name!(), io_id);
-                    tx.complete(io_id, true);
+                    tx.complete(io_id, IOCompletionKind::LogAppend);
                 }
                 Err(e) => {
                     let error = Self::make_storage_error(&io_id, e);

@@ -125,6 +125,7 @@ use crate::replication::replication_context::ReplicationContext;
 use crate::replication::replication_handle::ReplicationHandle;
 use crate::replication::snapshot_transmitter::SnapshotTransmitter;
 use crate::runtime::RaftRuntime;
+use crate::storage::IOCompletionKind;
 use crate::storage::IOFlushed;
 use crate::storage::RaftLogStorage;
 use crate::storage::RaftStateMachine;
@@ -1307,44 +1308,19 @@ where
         prog: &TargetProgress<C>,
         replicate_tx: WatchSenderOf<C, Option<Replicate<C>>>,
     ) -> (ReplicationHandle<C>, ReplicationContext<C>) {
-        let (cancel_tx, cancel_rx) = C::watch_channel(());
-        let (backoff_reset_tx, _) = C::watch_channel(());
-
-        let context = self.new_replication_context(leader_vote, prog, cancel_rx, backoff_reset_tx.clone());
+        let stream_id = prog.progress.data.stream_id;
+        let target = prog.progress.id.clone();
+        let (context, cancel_tx) = self.new_replication_context(leader_vote, stream_id, target);
 
         let handle = ReplicationHandle::new(
-            prog.progress.data.stream_id,
+            stream_id,
             prog.target_node.clone(),
             replicate_tx,
             cancel_tx,
-            backoff_reset_tx,
+            context.backoff_reset_tx.clone(),
         );
 
         (handle, context)
-    }
-
-    fn new_replication_context(
-        &self,
-        leader_vote: CommittedVoteOf<C>,
-        prog: &TargetProgress<C>,
-        cancel_rx: WatchReceiverOf<C, ()>,
-        backoff_reset_tx: WatchSenderOf<C, ()>,
-    ) -> ReplicationContext<C> {
-        let id = self.id.clone();
-
-        ReplicationContext {
-            id,
-            target: prog.progress.id.clone(),
-            leader_vote,
-            stream_id: prog.progress.data.stream_id,
-            config: self.config.clone(),
-            tx_notify: self.notifications.sender(),
-            io_completed: self.io_broadcast.completed.clone(),
-            cancel_rx,
-            backoff_reset_tx,
-            replicate_batch: self.shared_replicate_batch.clone(),
-            quorum_loss_probe_rx: self.quorum_loss_probe_tx.subscribe(),
-        }
     }
 
     fn new_event_watcher(&self, replicate_rx: WatchReceiverOf<C, Option<Replicate<C>>>) -> EventWatcher<C> {
@@ -2323,7 +2299,7 @@ where
                 return Err(Fatal::StorageError(error));
             }
 
-            Notification::LocalIO { io_id, appended } => self.handle_local_io(io_id, appended),
+            Notification::LocalIO { io_id, kind } => self.handle_local_io(io_id, kind),
             Notification::LogPurged { upto } => {
                 self.engine.state.purge_progress_mut().flush(upto);
             }
@@ -2368,7 +2344,7 @@ where
                 }
             }
 
-            Notification::StateMachine { command_result } => self.handle_state_machine_result(command_result)?,
+            Notification::StateMachine { response } => self.handle_state_machine_response(response),
             Notification::PendingReadDeadlineReached => self.process_pending_reads(),
             Notification::ElectionDeadlineReached => self.elect_if_due(),
         };
@@ -2485,49 +2461,33 @@ where
 
     /// Advance local I/O for an append, a vote, a snapshot install, or a matching-log update.
     /// Only an actual append records the persisted log stage.
-    fn handle_local_io(&mut self, io_id: IOId<C>, appended: bool) {
+    fn handle_local_io(&mut self, io_id: IOId<C>, kind: IOCompletionKind) {
         self.engine.state.log_progress_mut().try_flush(io_id.clone());
 
-        match io_id {
-            IOId::Log(log_io_id) => {
-                // Only an append persists logs. An IO progress update, such as for a new leader's
-                // empty append, covers logs that an earlier append persisted and recorded:
-                // recording them again would move their persisted time past their apply, or drop
-                // the records of the logs after them.
-                //
-                // A flush of logs that a truncation discarded meanwhile records nothing: it would
-                // give their timestamps to the logs that replace them.
-                if appended
-                    && let Some(ref log_id) = log_io_id.log_id
-                    && self.engine.state.has_log_id(log_id.clone())
-                {
-                    self.runtime_stats.record_log_stage_now(Stage::Persisted, log_id.index() + 1);
-                }
+        let IOId::Log(log_io_id) = io_id else { return };
 
-                // No need to check against membership change,
-                // because not like removing-then-adding a remote node,
-                // local log wont revert when membership changes.
-                #[allow(clippy::collapsible_if)]
-                if self.engine.leader.is_some() {
-                    let my_vote = self.engine.leader.as_ref().map(|x| &x.committed_vote);
-                    if Self::does_vote_match("Leader", &log_io_id.committed_vote, my_vote, "LocalIO Notification") {
-                        self.engine.replication_handler().update_local_progress(log_io_id.log_id);
-                    }
-                }
-            }
-            IOId::Vote(_vote) => {
-                // nothing to do
-            }
+        // A matching-log update covers entries timed by an earlier append.
+        // A late flush for truncated entries must not set the replacement entries' persistence
+        // time.
+        if kind == IOCompletionKind::LogAppend
+            && let Some(log_id) = &log_io_id.log_id
+            && self.engine.state.has_log_id(log_id.clone())
+        {
+            self.runtime_stats.record_log_stage_now(Stage::Persisted, log_id.index() + 1);
+        }
+
+        let Some(leader) = self.engine.leader_ref() else { return };
+        let my_vote = Some(&leader.committed_vote);
+        if Self::does_vote_match("Leader", &log_io_id.committed_vote, my_vote, "LocalIO Notification") {
+            self.engine.replication_handler().update_local_progress(log_io_id.log_id);
         }
     }
 
     /// Handle [`Notification::StateMachine`]: the state machine worker finished a command.
-    fn handle_state_machine_result(&mut self, command_result: sm::CommandResult<C>) -> Result<(), Fatal<C>> {
-        tracing::debug!("sm::StateMachine command result: {:?}", command_result);
+    fn handle_state_machine_response(&mut self, response: sm::Response<C>) {
+        tracing::debug!("sm::StateMachine command response: {:?}", response);
 
-        let res = command_result.result?;
-
-        match res {
+        match response {
             sm::Response::BuildSnapshotDone(meta) => {
                 tracing::info!(
                     "sm::StateMachine command done: BuildSnapshotDone: {}: {}",
@@ -2569,8 +2529,6 @@ where
                 self.broadcast_applied_bound();
             }
         }
-
-        Ok(())
     }
 
     /// With relaxed reads, announces a leader's new applied log ID to followers.
@@ -2688,7 +2646,7 @@ where
     ///
     /// Returns the context for the replication task and the sender half of the
     /// cancellation channel. Dropping the sender signals the task to stop.
-    pub(crate) fn new_replication_task_context(
+    fn new_replication_context(
         &self,
         leader_vote: CommittedVoteOf<C>,
         stream_id: StreamId,
@@ -2751,7 +2709,7 @@ where
 
         self.engine.state.log_progress_mut().submit(io_id.clone());
 
-        self.io_broadcast.completed.complete(io_id, false);
+        self.io_broadcast.completed.complete(io_id, IOCompletionKind::Progress);
     }
 
     /// Run [`Command::AppendEntries`].
@@ -2811,7 +2769,7 @@ where
 
         self.engine.state.log_progress_mut().submit(io_id.clone());
         self.log_store.save_vote(&vote).await.sto_write_vote()?;
-        self.io_broadcast.completed.complete(io_id, false);
+        self.io_broadcast.completed.complete(io_id, IOCompletionKind::Progress);
 
         Ok(())
     }
@@ -2919,7 +2877,7 @@ where
         let snapshot_reader = self.sm_handle.new_snapshot_reader();
         let stream_id = node.stream_id;
         let (replication_task_context, cancel_tx) =
-            self.new_replication_task_context(leader_vote, stream_id, target.clone());
+            self.new_replication_context(leader_vote, stream_id, target.clone());
 
         let target_node = self.engine.state.membership_state.effective().get_node(&target).unwrap();
         let snapshot_network = {
@@ -3080,10 +3038,12 @@ where
                 Select3::First(Ok(())) => {}
                 Select3::First(Err(_)) | Select3::Third(None) => return Err(Fatal::Stopped),
                 Select3::Second(Ok(())) => return Ok(()),
-                // The worker dropped its command receiver: it stopped without an error that
-                // `RaftCore` received, such as after a panic. No storage operation failed, so stop
-                // without a cause, as the API calls that find the worker gone do.
+                // The worker records a storage failure before closing its command receiver.
+                // Its forwarded notification can still be waiting for queue capacity.
                 Select3::Second(Err(_)) => {
+                    if let Some(error) = self.io_broadcast.completed.first_error() {
+                        return Err(Fatal::StorageError(error));
+                    }
                     tracing::error!("the state machine worker stopped, RaftCore stops");
                     return Err(Fatal::Stopped);
                 }

@@ -157,7 +157,10 @@ where C: RaftTypeConfig
         }
     }
 
-    /// Report a storage failure to [`RaftCore`].
+    /// Report a failed read of the local log or snapshot to [`RaftCore`].
+    ///
+    /// Record the error before the transport can drop the request stream, even when the
+    /// notification queue is full.
     ///
     /// [`RaftCore`]: crate::core::RaftCore
     pub(crate) fn notify_storage_error(&self, error: StorageError<C>) {

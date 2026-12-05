@@ -2,14 +2,12 @@ use std::fmt;
 use std::fmt::Formatter;
 
 use display_more::DisplayOptionExt;
-use display_more::DisplayResultExt;
 
 use crate::RaftTypeConfig;
-use crate::StorageError;
 use crate::core::ApplyResult;
 use crate::type_config::alias::SnapshotMetaOf;
 
-/// The Ok part of a state machine command result.
+/// The result of a successful state machine command.
 #[derive(Debug)]
 pub(crate) enum Response<C>
 where C: RaftTypeConfig
@@ -43,29 +41,5 @@ where C: RaftTypeConfig
                 write!(f, "{}", result)
             }
         }
-    }
-}
-
-/// Container of result of a command.
-#[derive(Debug)]
-pub(crate) struct CommandResult<C>
-where C: RaftTypeConfig
-{
-    pub(crate) result: Result<Response<C>, StorageError<C>>,
-}
-
-impl<C> fmt::Display for CommandResult<C>
-where C: RaftTypeConfig
-{
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "sm::Result({})", self.result.display())
-    }
-}
-
-impl<C> CommandResult<C>
-where C: RaftTypeConfig
-{
-    pub(crate) fn new(result: Result<Response<C>, StorageError<C>>) -> Self {
-        Self { result }
     }
 }

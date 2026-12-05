@@ -12,7 +12,6 @@ use crate::async_runtime::OneshotSender;
 use crate::core::ApplyResult;
 use crate::core::notification::Notification;
 use crate::core::sm::Command;
-use crate::core::sm::CommandResult;
 use crate::core::sm::Response;
 use crate::core::sm::apply_batch::ApplyBatch;
 use crate::core::sm::command_receiver::CommandReceiver;
@@ -20,6 +19,7 @@ use crate::core::sm::handle::Handle;
 use crate::entry::RaftEntry;
 use crate::errors::StorageIOResult;
 use crate::raft_state::IOId;
+use crate::storage::IOCompletionKind;
 use crate::storage::IOCompletionSender;
 use crate::storage::RaftStateMachine;
 use crate::storage::v2::entry_responder::EntryResponderBuilder;
@@ -91,15 +91,9 @@ where
 
     fn do_spawn<LR>(self, reader: LR, commands: CommandReceiver<C, SM>, span: tracing::Span) -> JoinHandleOf<C, ()>
     where LR: RaftLogReader<C> {
-        let errors = self.resp_tx.clone();
-        let io_completed = self.io_completed.clone();
         let future = async move {
             if let Err(error) = self.worker_loop(reader, commands).await {
                 tracing::error!(%error, "state machine worker failed");
-                let error = io_completed.fail(error);
-                let result = CommandResult { result: Err(error) };
-                let notification = Notification::StateMachine { command_result: result };
-                errors.send(notification).await.ok();
             }
         };
         C::spawn(future.instrument(span))
@@ -112,12 +106,17 @@ where
         let (work_tx, work_rx) = C::mpsc(WORK_CHANNEL_SIZE);
         let (chunk_tx, chunk_rx) = C::mpsc(CHUNK_CHANNEL_SIZE);
 
-        let feed_stage = Feeder::new(commands, reader, work_tx, chunk_tx);
+        // A closed command receiver wakes RaftCore. Keep it open until the watch holds the
+        // failure, so a failed command send can recover the same error.
+        let mut commands = commands.peekable();
+        let io_completed = self.io_completed.clone();
+        let feed_stage = Feeder::new(&mut commands, reader, work_tx, chunk_tx);
 
         let feed_future = feed_stage.run();
         let apply_future = self.apply_loop(work_rx, chunk_rx);
 
-        try_join(feed_future, apply_future).await?;
+        let result = try_join(feed_future, apply_future).await;
+        result.map_err(|error| io_completed.fail(error))?;
         Ok(())
     }
 
@@ -147,11 +146,11 @@ where
                     .install_snapshot(&meta, snapshot.snapshot)
                     .await
                     .sto_write_snapshot(Some(meta.signature()))?;
-                self.io_completed.complete(IOId::Log(io_id), false);
+                self.io_completed.complete(IOId::Log(io_id), IOCompletionKind::Progress);
 
                 tracing::info!("Done install complete snapshot, meta: {}", meta);
 
-                let res = CommandResult::new(Ok(Response::InstallSnapshot(meta)));
+                let res = Response::InstallSnapshot(meta);
                 self.resp_tx.send(Notification::sm(res)).await.ok();
             }
             Command::Apply { .. } => {
@@ -248,16 +247,23 @@ where
 
         let Some(mut builder) = builder else {
             tracing::info!("{}: snapshot building is refused by state machine", func_name!());
-            let res = CommandResult::new(Ok(Response::BuildSnapshotDone(None)));
+            let res = Response::BuildSnapshotDone(None);
             resp_tx.send(Notification::sm(res)).await.ok();
             return;
         };
 
+        let io_completed = self.io_completed.clone();
         let _handle = C::spawn(async move {
             let res = builder.build_snapshot().await.sto_write_snapshot(None);
-            let res = res.map(|snap| Response::BuildSnapshotDone(Some(snap.meta)));
-            let cmd_res = CommandResult::new(res);
-            resp_tx.send(Notification::sm(cmd_res)).await.ok();
+            match res {
+                Ok(snapshot) => {
+                    let res = Response::BuildSnapshotDone(Some(snapshot.meta));
+                    resp_tx.send(Notification::sm(res)).await.ok();
+                }
+                Err(error) => {
+                    io_completed.fail(error);
+                }
+            }
         });
         tracing::info!("{}: returning; spawned building snapshot task", func_name!());
     }
@@ -287,7 +293,7 @@ where
         batch: ApplyBatch<C>,
     ) -> Result<(), StorageError<C>> {
         let applied = Self::apply(state_machine, chunks, batch).await?;
-        let res = CommandResult::new(Ok(Response::Apply(applied)));
+        let res = Response::Apply(applied);
         resp_tx.send(Notification::sm(res)).await.ok();
         Ok(())
     }

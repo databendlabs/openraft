@@ -1,6 +1,7 @@
 use crate::RaftTypeConfig;
 use crate::StorageError;
 use crate::raft_state::IOId;
+use crate::storage::IOCompletionKind;
 use crate::storage::IOCompletions;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::WatchReceiverOf;
@@ -9,7 +10,7 @@ use crate::type_config::async_runtime::watch::WatchSender;
 
 pub(crate) type IOCompletionReceiver<C> = WatchReceiverOf<C, Result<IOCompletions<C>, StorageError<C>>>;
 
-/// Publishes local I/O completions atomically with the first storage error.
+/// Publishes durable vote and log progress and retains the first fatal local storage error.
 #[derive(Clone)]
 pub(crate) struct IOCompletionSender<C>(WatchSenderOf<C, Result<IOCompletions<C>, StorageError<C>>>)
 where C: RaftTypeConfig;
@@ -22,10 +23,10 @@ where C: RaftTypeConfig
         (Self(tx), rx)
     }
 
-    pub(crate) fn complete(&self, io_id: IOId<C>, appended: bool) {
+    pub(crate) fn complete(&self, io_id: IOId<C>, kind: IOCompletionKind) {
         self.0.send_if_modified(|state| {
             let Ok(completed) = state else { return false };
-            completed.update(io_id, appended)
+            completed.update(io_id, kind)
         });
     }
 
@@ -40,5 +41,12 @@ where C: RaftTypeConfig
             true
         });
         error
+    }
+
+    pub(crate) fn first_error(&self) -> Option<StorageError<C>> {
+        match &*self.0.borrow_watched() {
+            Ok(_) => None,
+            Err(error) => Some(error.clone()),
+        }
     }
 }

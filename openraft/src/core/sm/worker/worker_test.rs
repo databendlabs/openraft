@@ -20,10 +20,10 @@ use crate::StorageError;
 use crate::async_runtime::MpscReceiver;
 use crate::async_runtime::MpscSender;
 use crate::async_runtime::OneshotSender;
+use crate::async_runtime::WatchReceiver;
 use crate::core::ApplyResult;
 use crate::core::notification::Notification;
 use crate::core::sm::Command;
-use crate::core::sm::CommandResult;
 use crate::core::sm::Response;
 use crate::core::sm::apply_batch::ApplyBatch;
 use crate::core::sm::command_receiver::CommandReceiver;
@@ -37,6 +37,7 @@ use crate::impls::OneshotResponder;
 use crate::raft::ClientWriteResult;
 use crate::raft::responder::core_responder::CoreResponder;
 use crate::storage::EntryResponder;
+use crate::storage::IOCompletionReceiver;
 use crate::storage::IOCompletionSender;
 use crate::storage::RaftStateMachine;
 use crate::type_config::TypeConfigExt;
@@ -227,22 +228,22 @@ fn record_func(name: &'static str) -> Command<UTConfig, RecordingStateMachine> {
 
 /// Spawn a worker on `sm` with a log reader that records into `sm.events`.
 ///
-/// The returned handle keeps a clone of `cmd_tx`, so the command channel stays open while the
-/// handle lives, and holds the join handle of the worker task.
+/// The handle keeps the command channel open. The completion watch reports storage failures.
 fn spawn_worker(
     sm: RecordingStateMachine,
     cmd_tx: MpscSenderOf<UTConfig, Command<UTConfig, RecordingStateMachine>>,
     cmd_rx: MpscReceiverOf<UTConfig, Command<UTConfig, RecordingStateMachine>>,
     resp_tx: MpscSenderOf<UTConfig, Notification<UTConfig>>,
-) -> Handle<UTConfig, RecordingStateMachine> {
+) -> (Handle<UTConfig, RecordingStateMachine>, IOCompletionReceiver<UTConfig>) {
     let log_reader = BlankLogReader {
         events: sm.events.clone(),
         gates: sm.gates.clone(),
     };
     let cmd_rx = CommandReceiver::new(cmd_rx, false);
     let span = tracing::Span::none();
-    let (io_completed, _) = IOCompletionSender::channel();
-    Worker::spawn(0, sm, log_reader, resp_tx, io_completed, (cmd_tx, cmd_rx), span)
+    let (io_completed, rx) = IOCompletionSender::channel();
+    let handle = Worker::spawn(0, sm, log_reader, resp_tx, io_completed, (cmd_tx, cmd_rx), span);
+    (handle, rx)
 }
 
 /// Receive the next `Apply` response of the worker as `(since, end, last_applied)`.
@@ -250,18 +251,19 @@ async fn recv_applied(
     resp_rx: &mut MpscReceiverOf<UTConfig, Notification<UTConfig>>,
 ) -> anyhow::Result<(u64, u64, LogIdOf<UTConfig>)> {
     let notification = resp_rx.recv().await.expect("the worker sends one response per batch");
-    let Notification::StateMachine { command_result } = notification else {
-        panic!("unexpected notification: {}", notification);
-    };
-    let Response::Apply(ApplyResult {
-        since,
-        end,
-        last_applied,
-    }) = command_result.result?
+    let Notification::StateMachine {
+        response: Response::Apply(result),
+    } = notification
     else {
-        panic!("unexpected state machine response");
+        anyhow::bail!("expected an apply response, got {}", notification);
     };
-    Ok((since, end, last_applied))
+    Ok((result.since, result.end, result.last_applied))
+}
+
+async fn recv_storage_error(rx: &mut IOCompletionReceiver<UTConfig>) -> anyhow::Result<StorageError<UTConfig>> {
+    let wait = rx.wait_until(Result::is_err);
+    let result = UTConfig::<()>::timeout(WAIT_TIMEOUT, wait).await??;
+    Ok(result.unwrap_err())
 }
 
 /// Wait until `events` contains `event`.
@@ -570,11 +572,11 @@ async fn apply_error_cancels_next_read_async() -> anyhow::Result<()> {
     let events = sm.events.clone();
     let gates = sm.gates.clone();
     let (cmd_tx, cmd_rx) = UTConfig::<()>::mpsc(16);
-    let (resp_tx, mut resp_rx) = UTConfig::<()>::mpsc(16);
+    let (resp_tx, _resp_rx) = UTConfig::<()>::mpsc(16);
     let read_2 = gates.gate("read", 2);
     let apply_1 = gates.gate("apply", 1);
     gates.fail("apply", 1);
-    let _handle = spawn_worker(sm, cmd_tx.clone(), cmd_rx, resp_tx);
+    let (_handle, mut io) = spawn_worker(sm, cmd_tx.clone(), cmd_rx, resp_tx);
 
     tracing::info!("--- hold apply [1,1] and the later read [2,2]");
     {
@@ -591,9 +593,7 @@ async fn apply_error_cancels_next_read_async() -> anyhow::Result<()> {
     tracing::info!("--- fail apply [1,1] without releasing read [2,2]");
     {
         drop(apply_1);
-        let result = UTConfig::<()>::timeout(WAIT_TIMEOUT, recv_applied(&mut resp_rx)).await?;
-        let error = result.expect_err("the failed apply sends a storage error");
-        let error = error.downcast::<StorageError<UTConfig>>()?;
+        let error = recv_storage_error(&mut io).await?;
         let source = io::Error::other("injected apply 1 failure");
         let source = UTConfig::<()>::err_from_error(&source);
         let expected = StorageError::apply(log_id(1, 0, 1), source);
@@ -621,7 +621,7 @@ async fn next_read_error_follows_apply_success_async() -> anyhow::Result<()> {
     let (resp_tx, mut resp_rx) = UTConfig::<()>::mpsc(16);
     let apply_1 = gates.gate("apply", 1);
     gates.fail("read", 2);
-    let _handle = spawn_worker(sm, cmd_tx.clone(), cmd_rx, resp_tx);
+    let (_handle, mut io) = spawn_worker(sm, cmd_tx.clone(), cmd_rx, resp_tx);
 
     tracing::info!("--- finish the failing read [2,2] while apply [1,1] stays held");
     {
@@ -636,7 +636,10 @@ async fn next_read_error_follows_apply_success_async() -> anyhow::Result<()> {
         let mut response = std::pin::pin!(resp_rx.recv());
         let polled = futures_util::poll!(response.as_mut());
         let pending = polled.is_pending();
-        assert!(pending, "the later read error cannot overtake the held apply");
+        assert!(pending, "the held apply has not completed");
+        let reported = io.borrow_watched().clone();
+        let expected = Ok(Default::default());
+        assert_eq!(expected, reported, "the held apply precedes the read error");
     }
 
     tracing::info!("--- release apply [1,1] and receive its success before the read [2,2] error");
@@ -644,9 +647,7 @@ async fn next_read_error_follows_apply_success_async() -> anyhow::Result<()> {
         drop(apply_1);
         let applied = UTConfig::<()>::timeout(WAIT_TIMEOUT, recv_applied(&mut resp_rx)).await??;
         assert_eq!((1, 2, log_id(1, 0, 1)), applied);
-        let result = UTConfig::<()>::timeout(WAIT_TIMEOUT, recv_applied(&mut resp_rx)).await?;
-        let error = result.expect_err("the failed read reaches the following apply");
-        let error = error.downcast::<StorageError<UTConfig>>()?;
+        let error = recv_storage_error(&mut io).await?;
         let source = io::Error::other("injected read 2 failure");
         let source = UTConfig::<()>::err_from_error(&source);
         let expected = StorageError::read_log_at_index(2, source);
@@ -685,7 +686,7 @@ async fn full_notification_channel_keeps_read_progress_async() -> anyhow::Result
             end: 1,
             last_applied: log_id(1, 0, 0),
         };
-        let response = CommandResult::new(Ok(Response::Apply(applied)));
+        let response = Response::Apply(applied);
         let notification = Notification::sm(response);
         let sent = resp_tx.send(notification).await;
         assert!(sent.is_ok(), "the notification slot is empty");
@@ -1019,10 +1020,11 @@ async fn closed_command_channel_finishes_the_current_apply_async() -> anyhow::Re
     let (cmd_tx, cmd_rx) = UTConfig::<()>::mpsc(1);
     let (resp_tx, mut resp_rx) = UTConfig::<()>::mpsc(1);
     let apply_1 = gates.gate("apply", 1);
+    let (handle, _io) = spawn_worker(sm, cmd_tx.clone(), cmd_rx, resp_tx);
     let Handle {
         cmd_tx: handle_tx,
         join_handle,
-    } = spawn_worker(sm, cmd_tx.clone(), cmd_rx, resp_tx);
+    } = handle;
 
     tracing::info!("--- close the command channel while the current apply remains held and no prefetch is available");
     {
@@ -1085,8 +1087,8 @@ async fn ready_prefix_applies_while_next_read_is_pending_async() -> anyhow::Resu
             end: 1,
             last_applied,
         };
-        let result = CommandResult::new(Ok(Response::Apply(applied)));
-        let notification = Notification::sm(result);
+        let response = Response::Apply(applied);
+        let notification = Notification::sm(response);
         let sent = resp_tx.send(notification).await;
         let accepted = sent.is_ok();
         assert!(accepted, "notification capacity is available");
@@ -1456,17 +1458,15 @@ async fn missing_entry_fails_with_a_read_error_at_its_index_async() -> anyhow::R
     let taken = sm.taken.clone();
     sm.gates.omit(1100);
     let (cmd_tx, cmd_rx) = UTConfig::<()>::mpsc(16);
-    let (resp_tx, mut resp_rx) = UTConfig::<()>::mpsc(16);
-    let _handle = spawn_worker(sm, cmd_tx.clone(), cmd_rx, resp_tx);
+    let (resp_tx, _resp_rx) = UTConfig::<()>::mpsc(16);
+    let (_handle, mut io) = spawn_worker(sm, cmd_tx.clone(), cmd_rx, resp_tx);
 
     tracing::info!("--- apply entries 1 to 2000, whose second read leaves out entry 1100");
     {
         let (cmd, _client) = apply_cmd(1, 2000);
         let sent = cmd_tx.send(cmd).await;
         assert!(sent.is_ok(), "the worker is running");
-        let result = UTConfig::<()>::timeout(WAIT_TIMEOUT, recv_applied(&mut resp_rx)).await?;
-        let error = result.expect_err("the missing entry fails the apply");
-        let error = error.downcast::<StorageError<UTConfig>>()?;
+        let error = recv_storage_error(&mut io).await?;
         let source = UTConfig::<()>::err_from_string(
             "reading the committed log entries 1025..2001 returned 975 entries, without the entry at index 1100",
         );
@@ -1490,17 +1490,15 @@ async fn later_chunk_read_error_fails_with_a_read_error_async() -> anyhow::Resul
     let taken = sm.taken.clone();
     sm.gates.fail("read", 1025);
     let (cmd_tx, cmd_rx) = UTConfig::<()>::mpsc(16);
-    let (resp_tx, mut resp_rx) = UTConfig::<()>::mpsc(16);
-    let _handle = spawn_worker(sm, cmd_tx.clone(), cmd_rx, resp_tx);
+    let (resp_tx, _resp_rx) = UTConfig::<()>::mpsc(16);
+    let (_handle, mut io) = spawn_worker(sm, cmd_tx.clone(), cmd_rx, resp_tx);
 
     tracing::info!("--- apply entries 1 to 2000, whose second read, of 1025 to 2000, fails");
     {
         let (cmd, _client) = apply_cmd(1, 2000);
         let sent = cmd_tx.send(cmd).await;
         assert!(sent.is_ok(), "the worker is running");
-        let result = UTConfig::<()>::timeout(WAIT_TIMEOUT, recv_applied(&mut resp_rx)).await?;
-        let error = result.expect_err("the failed read fails the apply");
-        let error = error.downcast::<StorageError<UTConfig>>()?;
+        let error = recv_storage_error(&mut io).await?;
         let source = io::Error::other("injected read 1025 failure");
         let source = UTConfig::<()>::err_from_error(&source);
         let expected = StorageError::read_log_at_index(1025, source);
@@ -1552,14 +1550,14 @@ fn apply_returning_ok_early_fails_the_worker() -> anyhow::Result<()> {
 
 async fn apply_returning_ok_early_fails_the_worker_async() -> anyhow::Result<()> {
     let (cmd_tx, cmd_rx) = UTConfig::<()>::mpsc(16);
-    let (resp_tx, mut resp_rx) = UTConfig::<()>::mpsc(16);
+    let (resp_tx, _resp_rx) = UTConfig::<()>::mpsc(16);
     let log_reader = BlankLogReader {
         events: Events::default(),
         gates: Gates::default(),
     };
     let cmd_rx = CommandReceiver::new(cmd_rx, false);
     let sm = EarlyReturnStateMachine { take: 5 };
-    let (io_completed, _) = IOCompletionSender::channel();
+    let (io_completed, mut io) = IOCompletionSender::channel();
     let _handle = Worker::spawn(
         0,
         sm,
@@ -1576,12 +1574,34 @@ async fn apply_returning_ok_early_fails_the_worker_async() -> anyhow::Result<()>
         let responders = vec![(10, CoreResponder::UserDefined(responder))];
         let sent = cmd_tx.send(Command::apply(log_id(1, 0, 1), log_id(1, 0, 10), responders)).await;
         assert!(sent.is_ok(), "the worker is running");
-        let result = UTConfig::<()>::timeout(WAIT_TIMEOUT, recv_applied(&mut resp_rx)).await?;
-        let error = result.expect_err("an early Ok fails the worker");
-        let error = error.downcast::<StorageError<UTConfig>>()?;
+        let error = recv_storage_error(&mut io).await?;
         let source =
             UTConfig::<()>::err_from_string("apply() returned Ok before it took the entries from index 6 to 10");
         assert_eq!(StorageError::apply(log_id(1, 0, 10), source), error);
     }
     Ok(())
+}
+
+#[test]
+fn snapshot_build_error_reaches_the_completion_watch() {
+    UTConfig::<()>::run(async {
+        let (cmd_tx, cmd_rx) = UTConfig::<()>::mpsc(1);
+        let (resp_tx, _resp_rx) = UTConfig::<()>::mpsc(1);
+        let tick = Notification::Tick { i: 1 };
+        resp_tx.send(tick).await.unwrap();
+        let sm = RecordingStateMachine::default();
+        let (_handle, mut io) = spawn_worker(sm, cmd_tx.clone(), cmd_rx, resp_tx);
+
+        tracing::info!("--- build a snapshot with the unsupported unit builder while the notification queue is full");
+        let sent = cmd_tx.send(Command::BuildSnapshot).await;
+        assert!(sent.is_ok(), "the worker accepts the snapshot command");
+        let error = recv_storage_error(&mut io).await.unwrap();
+        let cause = io::Error::new(
+            io::ErrorKind::Unsupported,
+            "unit type does not implement a usable state machine",
+        );
+        let source = UTConfig::<()>::err_from_error(&cause);
+        let expected = StorageError::write_snapshot(None, source);
+        assert_eq!(expected, error);
+    });
 }
