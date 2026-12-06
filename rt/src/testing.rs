@@ -28,6 +28,7 @@ use crate::OneshotSender;
 use crate::Select2;
 use crate::Select3;
 use crate::Select4;
+use crate::Select5;
 use crate::SendError;
 use crate::Watch;
 use crate::mpsc::Mpsc;
@@ -94,8 +95,10 @@ impl<Rt: AsyncRuntime> Suite<Rt> {
             Self::test_select2().await;
             Self::test_select3().await;
             Self::test_select4().await;
+            Self::test_select5().await;
             Self::test_select_stops_polling().await;
             Self::test_select_wakes_from_later_branch().await;
+            Self::test_select5_wakes_from_fifth_branch().await;
             Self::test_select_bias_after_pending().await;
             Self::test_select_retains_borrowed_future().await;
             Self::test_select_drops_owned_future().await;
@@ -429,6 +432,25 @@ impl<Rt: AsyncRuntime> Suite<Rt> {
         }
     }
 
+    async fn test_select5() {
+        let expected = [
+            Select5::First(1_u8),
+            Select5::Second("two"),
+            Select5::Third(true),
+            Select5::Fourth([4, 5]),
+            Select5::Fifth('5'),
+        ];
+        for (first_ready, expected) in expected.into_iter().enumerate() {
+            let first = ready_if(first_ready == 0, 1_u8);
+            let second = ready_if(first_ready <= 1, "two");
+            let third = ready_if(first_ready <= 2, true);
+            let fourth = ready_if(first_ready <= 3, [4, 5]);
+            let fifth = ready('5');
+            let selected = Rt::select5(first, second, third, fourth, fifth).await;
+            assert_eq!(selected, expected);
+        }
+    }
+
     async fn test_select_stops_polling() {
         let later = || poll_fn(|_| -> Poll<()> { panic!("polled a future after a ready branch") });
         let second = later();
@@ -456,6 +478,27 @@ impl<Rt: AsyncRuntime> Suite<Rt> {
         let selected = select.await;
         sender.await.unwrap();
         let expected = Select4::Fourth(4);
+        assert_eq!(selected, expected);
+    }
+
+    async fn test_select5_wakes_from_fifth_branch() {
+        let (tx, rx) = Rt::Oneshot::channel::<i32>();
+        let fifth = async { rx.await.unwrap() };
+        let first = pending::<()>();
+        let second = pending::<()>();
+        let third = pending::<()>();
+        let fourth = pending::<()>();
+        let select = Rt::select5(first, second, third, fourth, fifth);
+        let mut select = pin!(select);
+        let polled = futures_util::poll!(select.as_mut());
+        assert_eq!(polled, Poll::Pending);
+        let sender = Rt::spawn(async move {
+            Rt::sleep(Duration::from_millis(10)).await;
+            tx.send(5).unwrap();
+        });
+        let selected = select.await;
+        sender.await.unwrap();
+        let expected = Select5::Fifth(5);
         assert_eq!(selected, expected);
     }
 

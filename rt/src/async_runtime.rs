@@ -24,6 +24,7 @@ use crate::OptionalSend;
 use crate::Select2;
 use crate::Select3;
 use crate::Select4;
+use crate::Select5;
 use crate::TryRecvError;
 use crate::Watch;
 use crate::select2_future::Select2Future;
@@ -190,6 +191,37 @@ pub trait AsyncRuntime: Debug + 'static {
             Select2::First(Select2::Second(value)) => Select4::Second(value),
             Select2::Second(Select2::First(value)) => Select4::Third(value),
             Select2::Second(Select2::Second(value)) => Select4::Fourth(value),
+        })
+    }
+
+    /// Wait for one of five futures to complete, returning its output.
+    ///
+    /// Uses the same argument-order bias and cancellation rules as [`Self::select2`].
+    /// The default implementation composes [`Self::select2`] and [`Self::select3`], preserving
+    /// runtime overrides.
+    #[since(version = "0.10.3")]
+    fn select5<A, B, C, D, E>(
+        a: A,
+        b: B,
+        c: C,
+        d: D,
+        e: E,
+    ) -> impl Future<Output = Select5<A::Output, B::Output, C::Output, D::Output, E::Output>> + OptionalSend
+    where
+        A: Future + OptionalSend,
+        B: Future + OptionalSend,
+        C: Future + OptionalSend,
+        D: Future + OptionalSend,
+        E: Future + OptionalSend,
+    {
+        let head = Self::select2(a, b);
+        let tail = Self::select3(c, d, e);
+        Self::select2(head, tail).map(|selected| match selected {
+            Select2::First(Select2::First(value)) => Select5::First(value),
+            Select2::First(Select2::Second(value)) => Select5::Second(value),
+            Select2::Second(Select3::First(value)) => Select5::Third(value),
+            Select2::Second(Select3::Second(value)) => Select5::Fourth(value),
+            Select2::Second(Select3::Third(value)) => Select5::Fifth(value),
         })
     }
 

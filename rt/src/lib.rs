@@ -33,6 +33,7 @@ mod select2;
 mod select2_future;
 mod select3;
 mod select4;
+mod select5;
 pub mod testing;
 pub mod watch;
 
@@ -52,6 +53,7 @@ pub use oneshot::OneshotSender;
 pub use select2::Select2;
 pub use select3::Select3;
 pub use select4::Select4;
+pub use select5::Select5;
 pub use threaded::BoxAny;
 pub use threaded::BoxAsyncOnceMut;
 pub use threaded::BoxFuture;

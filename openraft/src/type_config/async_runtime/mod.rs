@@ -22,6 +22,7 @@ pub use openraft_rt::RecvError;
 pub use openraft_rt::Select2;
 pub use openraft_rt::Select3;
 pub use openraft_rt::Select4;
+pub use openraft_rt::Select5;
 pub use openraft_rt::SendError;
 pub use openraft_rt::TryRecvError;
 pub use openraft_rt::Watch;
