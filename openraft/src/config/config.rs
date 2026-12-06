@@ -458,8 +458,36 @@ pub struct Config {
 
     /// Publish submitted logs to replication as soon as [`RaftLogStorage::append`] returns.
     ///
-    /// Also yield message draining to ready notifications after at least one Raft message.
-    /// Disabled by default because earlier scheduling can reduce batch sizes and throughput.
+    /// By default, RaftCore publishes the logs it submitted at the end of a loop pass, after it has
+    /// handled the queued API messages, such as client writes, and notifications, so replication
+    /// sends the logs of the whole pass together. With this option, RaftCore publishes them after
+    /// each append. It also stops reading queued API messages, after at least one, as soon as a
+    /// notification is waiting.
+    ///
+    /// This trades CPU for write throughput and latency. Replication starts on the first append of
+    /// a loop pass instead of after the whole pass, but each append holds fewer entries, and
+    /// replication is woken and sends requests for each one. It makes no difference to a single
+    /// writer, whose loop pass holds one append anyway. Consider it when many writers run at once
+    /// and CPU is spare. Leave it disabled when CPU limits throughput, or when one process runs
+    /// many Raft groups.
+    ///
+    /// `benchmarks/minimal/scripts/write_path.py` measured it against the default, with three nodes
+    /// in one process:
+    ///
+    /// - 256 clients, no storage or network delay: 26% more writes/s, 25% lower p50, and 18% more
+    ///   CPU per write.
+    /// - 16 clients, 100 µs network delay each way and 200 µs flushes: 5.2% more writes/s, and 3.2
+    ///   times the CPU per write.
+    /// - 256 clients, with the 16-client delays: no significant change in writes/s, and 5.7 times
+    ///   the CPU per write.
+    /// - 1,024 clients, 250 µs appends and flushes and 500 µs network delay each way: 6.2% more
+    ///   writes/s, and 85% more CPU per write.
+    /// - 1 client, with or without delays: no change in writes/s or CPU.
+    ///
+    /// The benchmark simulates network delay with a sleep in the same process, so the CPU cost of
+    /// each extra request on a real network can differ.
+    ///
+    /// Disabled by default.
     ///
     /// [`RaftLogStorage::append`]: crate::storage::RaftLogStorage::append
     #[since(version = "0.10.0")]
