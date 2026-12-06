@@ -8,7 +8,6 @@ use openraft::Raft;
 use openraft::RaftTypeConfig;
 use openraft::StorageError;
 use openraft::async_runtime::Mutex;
-use openraft::async_runtime::WatchReceiver;
 use openraft::errors::ErrorSource;
 use openraft::errors::Fatal;
 use openraft::errors::RaftError;
@@ -82,7 +81,7 @@ where C: RaftTypeConfig
     /// - `Ok(response)` for the final `done` chunk: the response that
     ///   `Raft::install_full_snapshot()` returned, whose vote tells the sender whether a higher
     ///   vote rejected the snapshot
-    /// - `Ok(response)` with the current vote for any other chunk
+    /// - `Ok(response)` with RaftCore's current vote for any other chunk
     /// - `Err(RaftError::APIError(InstallSnapshotError::SnapshotMismatch(...)))` if a chunk does
     ///   not continue the bytes received so far: a new transfer, or a chunk that changes the
     ///   snapshot metadata of its transfer, that does not start at offset 0, a chunk that starts
@@ -176,8 +175,7 @@ where
             return Ok(resp.into());
         }
 
-        // An intermediate chunk installs nothing: reply with the current vote from metrics.
-        let my_vote = self.metrics().borrow_watched().vote.clone();
+        let my_vote = self.with_raft_state(|state| state.vote_ref().clone()).await?;
 
         Ok(InstallSnapshotResponse { vote: my_vote })
     }
