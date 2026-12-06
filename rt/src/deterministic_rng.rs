@@ -32,6 +32,7 @@ use crate::OptionalSend;
 use crate::Select2;
 use crate::Select3;
 use crate::Select4;
+use crate::Select5;
 
 /// Golden ratio fractional bits — used by `derive_spawn_seed`.
 const GOLDEN_RATIO: u64 = 0x9e3779b97f4a7c15;
@@ -225,6 +226,24 @@ where RT: AsyncRuntime
         D: Future + OptionalSend,
     {
         RT::select4(a, b, c, d)
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn select5<A, B, C, D, E>(
+        a: A,
+        b: B,
+        c: C,
+        d: D,
+        e: E,
+    ) -> impl Future<Output = Select5<A::Output, B::Output, C::Output, D::Output, E::Output>> + OptionalSend
+    where
+        A: Future + OptionalSend,
+        B: Future + OptionalSend,
+        C: Future + OptionalSend,
+        D: Future + OptionalSend,
+        E: Future + OptionalSend,
+    {
+        RT::select5(a, b, c, d, e)
     }
 
     #[inline]

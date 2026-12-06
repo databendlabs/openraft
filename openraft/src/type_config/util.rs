@@ -17,6 +17,7 @@ use crate::async_runtime::Oneshot;
 use crate::async_runtime::Select2;
 use crate::async_runtime::Select3;
 use crate::async_runtime::Select4;
+use crate::async_runtime::Select5;
 use crate::async_runtime::mutex::Mutex;
 use crate::async_runtime::watch::Watch;
 use crate::errors::ErrorSource;
@@ -161,6 +162,28 @@ pub trait TypeConfigExt: RaftTypeConfig {
         D: Future + OptionalSend,
     {
         AsyncRuntimeOf::<Self>::select4(a, b, c, d)
+    }
+
+    /// Wait for one of five futures, giving priority to the first ready future in argument order.
+    ///
+    /// See [`AsyncRuntime::select5`] for polling and cancellation rules.
+    #[since(version = "0.10.3")]
+    #[allow(clippy::type_complexity)]
+    fn select5<A, B, C, D, E>(
+        a: A,
+        b: B,
+        c: C,
+        d: D,
+        e: E,
+    ) -> impl Future<Output = Select5<A::Output, B::Output, C::Output, D::Output, E::Output>> + OptionalSend
+    where
+        A: Future + OptionalSend,
+        B: Future + OptionalSend,
+        C: Future + OptionalSend,
+        D: Future + OptionalSend,
+        E: Future + OptionalSend,
+    {
+        AsyncRuntimeOf::<Self>::select5(a, b, c, d, e)
     }
 
     // Synchronization methods
