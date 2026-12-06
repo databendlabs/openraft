@@ -613,14 +613,16 @@ where C: RaftTypeConfig
         Respond::from(ValueSender::new(res, tx))
     }
 
-    pub(crate) fn send(self, enqueue: impl FnOnce(Notification<C>)) {
+    /// Send the caller's reply or return a notification for RaftCore to enqueue.
+    pub(crate) fn send(self) -> Option<Notification<C>> {
         match self {
             Respond::Vote(x) => x.send(),
             Respond::AppendEntries(x) => x.send(),
             Respond::InstallFullSnapshot(x) => x.send(),
             Respond::Initialize(x) => x.send(),
-            Respond::Notification(notification) => enqueue(*notification),
+            Respond::Notification(notification) => return Some(*notification),
         }
+        None
     }
 }
 
