@@ -368,7 +368,7 @@ fn spawn_replication_with_config(
     let (ended_tx, ended) = C::watch_channel(false);
 
     let context = ReplicationContext {
-        io_completed: IOCompletionSender::channel().0,
+        local_io_completion_tx: IOCompletionSender::channel().0,
         id: 1,
         target: 2,
         leader_vote: vote,

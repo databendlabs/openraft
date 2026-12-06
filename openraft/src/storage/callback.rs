@@ -51,7 +51,7 @@ where C: RaftTypeConfig
 {
     committed_vote: CommittedVoteOf<C>,
     last_log_id: LogIdOf<C>,
-    tx: IOCompletionSender<C>,
+    local_io_completion_tx: IOCompletionSender<C>,
 }
 
 impl<C> IOFlushed<C>
@@ -72,12 +72,12 @@ where C: RaftTypeConfig
     pub(crate) fn for_append(
         committed_vote: CommittedVoteOf<C>,
         last_log_id: LogIdOf<C>,
-        tx: IOCompletionSender<C>,
+        local_io_completion_tx: IOCompletionSender<C>,
     ) -> Self {
         Self::Notify(IOFlushedNotify {
             committed_vote,
             last_log_id,
-            tx,
+            local_io_completion_tx,
         })
     }
 
@@ -108,7 +108,7 @@ where C: RaftTypeConfig
                 Ok(()) => {
                     let io_id = IOId::new_log_io(append.committed_vote, Some(append.last_log_id));
                     tracing::debug!("{}: IOFlushed completed: {}", func_name!(), io_id);
-                    append.tx.complete(io_id, IOCompletionKind::AppendEntries);
+                    append.local_io_completion_tx.complete(io_id, IOCompletionKind::AppendEntries);
                 }
                 Err(cause) => {
                     tracing::error!(
@@ -119,7 +119,7 @@ where C: RaftTypeConfig
                     );
                     let source = C::err_from_error(&cause);
                     let error = StorageError::write_log_entry(append.last_log_id, source);
-                    append.tx.fail(error);
+                    append.local_io_completion_tx.fail(error);
                 }
             },
         }

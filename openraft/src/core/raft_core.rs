@@ -2752,7 +2752,7 @@ where
             stream_id,
             config: self.config.clone(),
             tx_notify: self.notifications.sender(),
-            io_completed: self.local_io_completion_tx.clone(),
+            local_io_completion_tx: self.local_io_completion_tx.clone(),
             cancel_rx,
             backoff_reset_tx,
             replicate_batch: self.shared_replicate_batch.clone(),
@@ -3116,7 +3116,8 @@ where
                 // This loop does not wait on the completion watch, so the command send can fail
                 // before RaftCore has read the error. Read it directly from the watch.
                 Select3::Second(Err(_)) => {
-                    if let Some(error) = self.local_io_completion_tx.first_error() {
+                    let first_error = self.local_io_completion_rx.borrow_watched().as_ref().err().cloned();
+                    if let Some(error) = first_error {
                         return Err(Fatal::StorageError(error));
                     }
                     tracing::error!("the state machine worker stopped, RaftCore stops");

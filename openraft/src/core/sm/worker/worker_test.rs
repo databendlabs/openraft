@@ -241,8 +241,16 @@ fn spawn_worker(
     };
     let cmd_rx = CommandReceiver::new(cmd_rx, false);
     let span = tracing::Span::none();
-    let (io_completed, rx) = IOCompletionSender::channel();
-    let handle = Worker::spawn(0, sm, log_reader, resp_tx, io_completed, (cmd_tx, cmd_rx), span);
+    let (local_io_completion_tx, rx) = IOCompletionSender::channel();
+    let handle = Worker::spawn(
+        0,
+        sm,
+        log_reader,
+        resp_tx,
+        local_io_completion_tx,
+        (cmd_tx, cmd_rx),
+        span,
+    );
     (handle, rx)
 }
 
@@ -697,9 +705,9 @@ async fn full_notification_channel_keeps_read_progress_async() -> anyhow::Result
             gates: gates.clone(),
         };
         let cmd_rx = CommandReceiver::new(cmd_rx, false);
-        let (io_completed, _) = IOCompletionSender::channel();
+        let (local_io_completion_tx, _) = IOCompletionSender::channel();
         let worker = Worker {
-            io_completed,
+            local_io_completion_tx,
             id: 0,
             state_machine: sm,
             resp_tx,
@@ -1239,9 +1247,9 @@ async fn queued_loaded_prefix_coalesces_before_barrier_async() -> anyhow::Result
         assert!(sent.is_ok());
         drop(work_tx);
 
-        let (io_completed, _) = IOCompletionSender::channel();
+        let (local_io_completion_tx, _) = IOCompletionSender::channel();
         let worker = Worker {
-            io_completed,
+            local_io_completion_tx,
             id: 0,
             state_machine: sm,
             resp_tx,
@@ -1396,9 +1404,9 @@ async fn reads_stop_while_apply_takes_no_entry_async() -> anyhow::Result<()> {
             gates: sm.gates.clone(),
         };
         let cmd_rx = CommandReceiver::new(cmd_rx, false);
-        let (io_completed, _) = IOCompletionSender::channel();
+        let (local_io_completion_tx, _) = IOCompletionSender::channel();
         let worker = Worker {
-            io_completed,
+            local_io_completion_tx,
             id: 0,
             state_machine: sm,
             resp_tx,
@@ -1557,13 +1565,13 @@ async fn apply_returning_ok_early_fails_the_worker_async() -> anyhow::Result<()>
     };
     let cmd_rx = CommandReceiver::new(cmd_rx, false);
     let sm = EarlyReturnStateMachine { take: 5 };
-    let (io_completed, mut io) = IOCompletionSender::channel();
+    let (local_io_completion_tx, mut io) = IOCompletionSender::channel();
     let _handle = Worker::spawn(
         0,
         sm,
         log_reader,
         resp_tx,
-        io_completed,
+        local_io_completion_tx,
         (cmd_tx.clone(), cmd_rx),
         tracing::Span::none(),
     );

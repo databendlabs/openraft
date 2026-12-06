@@ -44,11 +44,4 @@ where C: RaftTypeConfig
         });
         error
     }
-
-    pub(crate) fn first_error(&self) -> Option<StorageError<C>> {
-        match &*self.0.borrow_watched() {
-            Ok(_) => None,
-            Err(error) => Some(error.clone()),
-        }
-    }
 }

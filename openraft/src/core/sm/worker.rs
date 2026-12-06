@@ -54,7 +54,7 @@ where
 
     /// Send back the result of the command to RaftCore.
     resp_tx: MpscSenderOf<C, Notification<C>>,
-    io_completed: IOCompletionSender<C>,
+    local_io_completion_tx: IOCompletionSender<C>,
 }
 
 impl<C, SM> Worker<C, SM>
@@ -68,7 +68,7 @@ where
         state_machine: SM,
         log_reader: LR,
         resp_tx: MpscSenderOf<C, Notification<C>>,
-        io_completed: IOCompletionSender<C>,
+        local_io_completion_tx: IOCompletionSender<C>,
         cmd_channel: (MpscSenderOf<C, Command<C, SM>>, CommandReceiver<C, SM>),
         span: tracing::Span,
     ) -> Handle<C, SM>
@@ -81,7 +81,7 @@ where
             id,
             state_machine,
             resp_tx,
-            io_completed,
+            local_io_completion_tx,
         };
 
         let join_handle = worker.do_spawn(log_reader, cmd_rx, span);
@@ -110,14 +110,14 @@ where
         // open until it records any storage error on the watch. RaftCore can then read that
         // error if its command send fails when the receiver drops.
         let mut commands = commands.peekable();
-        let io_completed = self.io_completed.clone();
+        let local_io_completion_tx = self.local_io_completion_tx.clone();
         let feed_stage = Feeder::new(&mut commands, reader, work_tx, chunk_tx);
 
         let feed_future = feed_stage.run();
         let apply_future = self.apply_loop(work_rx, chunk_rx);
 
         let result = try_join(feed_future, apply_future).await;
-        result.map_err(|error| io_completed.fail(error))?;
+        result.map_err(|error| local_io_completion_tx.fail(error))?;
         Ok(())
     }
 
@@ -147,7 +147,7 @@ where
                     .install_snapshot(&meta, snapshot.snapshot)
                     .await
                     .sto_write_snapshot(Some(meta.signature()))?;
-                self.io_completed.complete(IOId::Log(io_id), IOCompletionKind::UpdateIOProgress);
+                self.local_io_completion_tx.complete(IOId::Log(io_id), IOCompletionKind::UpdateIOProgress);
 
                 tracing::info!("Done install complete snapshot, meta: {}", meta);
 
@@ -253,7 +253,7 @@ where
             return;
         };
 
-        let io_completed = self.io_completed.clone();
+        let local_io_completion_tx = self.local_io_completion_tx.clone();
         let _handle = C::spawn(async move {
             let res = builder.build_snapshot().await.sto_write_snapshot(None);
             match res {
@@ -262,7 +262,7 @@ where
                     resp_tx.send(Notification::sm(res)).await.ok();
                 }
                 Err(error) => {
-                    io_completed.fail(error);
+                    local_io_completion_tx.fail(error);
                 }
             }
         });

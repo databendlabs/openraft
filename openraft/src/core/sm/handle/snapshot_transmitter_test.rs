@@ -133,7 +133,7 @@ fn cancel_snapshot_acquisition_before_delivery_or_response() {
             let (tx_notify, mut rx_notify) = HookConfig::mpsc(1);
             let vote = VoteOf::<HookConfig>::new(1, 0);
             let context = ReplicationContext {
-                io_completed: IOCompletionSender::channel().0,
+                local_io_completion_tx: IOCompletionSender::channel().0,
                 id: 0,
                 target: 1,
                 leader_vote: vote.to_committed(),
@@ -334,7 +334,7 @@ fn spawn_transmitter(
     let (probe_tx, quorum_loss_probe_rx) = C::watch_channel(None);
     let (tx_notify, rx_notify) = C::mpsc(8);
     let context = ReplicationContext {
-        io_completed: IOCompletionSender::channel().0,
+        local_io_completion_tx: IOCompletionSender::channel().0,
         id: 0,
         target: 1,
         leader_vote: leader_vote().to_committed(),

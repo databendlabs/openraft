@@ -58,7 +58,7 @@ where C: RaftTypeConfig
     pub(crate) tx_notify: MpscSenderOf<C, Notification<C>>,
 
     /// Publishes a local storage failure on the same watch as local writes.
-    pub(crate) io_completed: IOCompletionSender<C>,
+    pub(crate) local_io_completion_tx: IOCompletionSender<C>,
 
     /// Watch channel receiver for cancellation signal.
     ///
@@ -164,7 +164,7 @@ where C: RaftTypeConfig
     ///
     /// [`RaftCore`]: crate::core::RaftCore
     pub(crate) fn notify_storage_error(&self, error: StorageError<C>) {
-        self.io_completed.fail(error);
+        self.local_io_completion_tx.fail(error);
     }
 
     /// Confirm to [`RaftCore`] that this task no longer reads the log for the plan RaftCore

@@ -13,6 +13,7 @@ use crate::RaftLogReader;
 use crate::StorageError;
 use crate::async_runtime::MpscSender;
 use crate::async_runtime::Mutex;
+use crate::async_runtime::WatchReceiver;
 use crate::async_runtime::WatchSender;
 use crate::core::SharedReplicateBatch;
 use crate::core::notification::Notification;
@@ -164,7 +165,7 @@ fn probe_stops_after_storage_limited_prefix() {
                 let state = StreamState::<UTConfig, PrefixStore> {
                     session_rx: ended_session(),
                     replication_context: ReplicationContext {
-                        io_completed: IOCompletionSender::channel().0,
+                        local_io_completion_tx: IOCompletionSender::channel().0,
                         id: 1,
                         target: 2,
                         leader_vote: vote,
@@ -262,7 +263,7 @@ fn stale_stream_does_not_mix_votes_and_later_commits() {
                 let state = StreamState::<UTConfig, PrefixStore> {
                     session_rx: ended_session(),
                     replication_context: ReplicationContext {
-                        io_completed: IOCompletionSender::channel().0,
+                        local_io_completion_tx: IOCompletionSender::channel().0,
                         id: 1,
                         target: 4,
                         leader_vote: old_vote.to_committed(),
@@ -381,14 +382,14 @@ fn new_stream(
     let (backoff_reset_tx, backoff_reset_rx) = UTConfig::<()>::watch_channel(());
     let (probe_tx, quorum_loss_probe_rx) = UTConfig::<()>::watch_channel(None);
     let (tx_notify, rx_notify) = UTConfig::<()>::mpsc(1);
-    let (io_completed, completed_rx) = IOCompletionSender::channel();
+    let (local_io_completion_tx, completed_rx) = IOCompletionSender::channel();
     let backoff_state = BackoffState::<UTConfig>::new(backoff_reset_tx.clone());
     let backoff_consumer = backoff_state.consumer(backoff_reset_rx, cancel_rx.clone());
 
     let state = StreamState::<UTConfig, PrefixStore> {
         session_rx: ended_session(),
         replication_context: ReplicationContext {
-            io_completed,
+            local_io_completion_tx,
             id: 1,
             target: 2,
             leader_vote: vote,
@@ -715,7 +716,8 @@ fn log_read_error_survives_a_dropped_stream_and_a_later_vote() {
         tracing::info!("--- fill the notification queue before node 1 reads log (1, 1, 6) for node 2");
         let tick = Notification::Tick { i: 1 };
         state.replication_context.tx_notify.send(tick).await.unwrap();
-        let completed = state.replication_context.io_completed.clone();
+        let (completed, completed_rx) = IOCompletionSender::channel();
+        state.replication_context.local_io_completion_tx = completed.clone();
         let failure = io::Error::other("replication read failed");
         let source = UTConfig::<()>::err_from_error(&failure);
         let reader = state.log_reader.clone();
@@ -738,7 +740,7 @@ fn log_read_error_survives_a_dropped_stream_and_a_later_vote() {
         assert_eq!(vec![(6, 7)], reads);
 
         let expected = Some(StorageError::read_logs(source));
-        let reported = completed.first_error();
+        let reported = completed_rx.borrow_watched().as_ref().err().cloned();
         assert_eq!(expected, reported);
 
         tracing::info!("--- node 1 saves its term-2 vote before RaftCore drains the queue");
@@ -746,7 +748,7 @@ fn log_read_error_survives_a_dropped_stream_and_a_later_vote() {
             let vote = VoteOf::<UTConfig>::new(2, 1);
             let io_id = IOId::new(&vote);
             completed.complete(io_id, IOCompletionKind::UpdateIOProgress);
-            let reported = completed.first_error();
+            let reported = completed_rx.borrow_watched().as_ref().err().cloned();
             assert_eq!(expected, reported);
         }
     });
