@@ -10,9 +10,8 @@ use crate::progress::inflight_id::InflightId;
 use crate::progress::stream_id::StreamId;
 use crate::proposer::SendStamp;
 use crate::raft::VoteResponse;
-use crate::raft_state::IOId;
 use crate::replication;
-use crate::storage::IOCompletionKind;
+use crate::storage::IOCompletions;
 use crate::type_config::alias::CommittedVoteOf;
 use crate::type_config::alias::InstantOf;
 use crate::type_config::alias::LogIdOf;
@@ -67,8 +66,8 @@ where C: RaftTypeConfig
     /// [`RaftCore`](crate::core::RaftCore).
     StorageError { error: StorageError<C> },
 
-    /// Completion of an IO operation to local store.
-    LocalIO { io_id: IOId<C>, kind: IOCompletionKind },
+    /// The latest successful local I/O completions from the completion watch.
+    LocalIO { completed: IOCompletions<C> },
 
     /// Completion of purging log entries from storage.
     LogPurged { upto: LogIdOf<C> },
@@ -210,7 +209,12 @@ where C: RaftTypeConfig
                 )
             }
             Self::StorageError { error } => write!(f, "StorageError: {}", error),
-            Self::LocalIO { io_id, kind } => write!(f, "IOFlushed: {}, kind: {:?}", io_id, kind),
+            Self::LocalIO { completed } => write!(
+                f,
+                "LocalIO: flushed: {}, last_append: {}",
+                completed.flushed_io_id.display(),
+                completed.last_append_io_id.display()
+            ),
             Self::LogPurged { upto } => write!(f, "LogPurged: {}", upto),
             Self::ReplicationProgress {
                 stream_id,

@@ -1,4 +1,4 @@
-/// How RaftCore handles a successful [`Notification::LocalIO`](crate::core::notification::Notification::LocalIO).
+/// Which fields a successful I/O completion can advance in [`IOCompletions`](crate::storage::IOCompletions).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IOCompletionKind {
     /// A log-store append completed. RaftCore can record the entries' persistence time.

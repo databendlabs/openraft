@@ -147,7 +147,6 @@ use crate::raft::trigger::Trigger;
 use crate::raft_state::IOId;
 use crate::storage::IOCompletionReceiver;
 use crate::storage::IOCompletionSender;
-use crate::storage::IOCompletions;
 use crate::storage::RaftLogStorage;
 use crate::storage::RaftStateMachine;
 use crate::type_config::TypeConfigExt;
@@ -440,13 +439,10 @@ where
     }
 }
 
-/// Forwarder task that bridges IO completion Watch channel to notification channel.
+/// Forward local I/O completion watch values to RaftCore's notification channel.
 ///
-/// This task reads IO completion results from a Watch channel and forwards them
-/// to the RaftCore notification channel, translating IOId and storage errors to notifications.
-///
-/// After each batching interval the forwarder sends the [`IOId`]s yielded by
-/// [`IOCompletions::reports_since`] in I/O order. The first storage error ends forwarding.
+/// After each batching interval the forwarder sends the latest watch value in one notification.
+/// The first storage error ends forwarding.
 ///
 /// The sleep and the task itself were measured for #2602 on the write-path rows of
 /// `benchmarks/minimal`, in the
@@ -465,7 +461,6 @@ async fn io_completion_forwarder<C>(
     C: RaftTypeConfig,
 {
     const BATCH_INTERVAL: Duration = Duration::from_micros(1);
-    let mut forwarded = IOCompletions::default();
 
     loop {
         let deadline = C::now() + BATCH_INTERVAL;
@@ -498,17 +493,11 @@ async fn io_completion_forwarder<C>(
                 return;
             }
         };
-        for (io_id, kind) in completed.reports_since(&forwarded) {
-            let notification = Notification::LocalIO {
-                io_id: io_id.clone(),
-                kind,
-            };
-            if let Err(e) = tx.send(notification).await {
-                tracing::warn!("failed to forward IO completion: {}", e.0);
-                return;
-            }
+        let notification = Notification::LocalIO { completed };
+        if let Err(e) = tx.send(notification).await {
+            tracing::warn!("failed to forward IO completion: {}", e.0);
+            return;
         }
-        forwarded = completed;
     }
 }
 
@@ -742,6 +731,7 @@ where
                     notifications: NotificationChannel::new(tx_notify, rx_notify),
 
                     local_io_completion_tx,
+                    last_append_io_id: None,
                     io_broadcast: IoBroadcast {
                         accepted: io_accepted_tx,
                         submitted: io_submitted_tx,

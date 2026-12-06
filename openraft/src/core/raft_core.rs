@@ -128,6 +128,7 @@ use crate::replication::snapshot_transmitter::SnapshotTransmitter;
 use crate::runtime::RaftRuntime;
 use crate::storage::IOCompletionKind;
 use crate::storage::IOCompletionSender;
+use crate::storage::IOCompletions;
 use crate::storage::IOFlushed;
 use crate::storage::RaftLogStorage;
 use crate::storage::RaftStateMachine;
@@ -305,6 +306,9 @@ where
     ///
     /// The completion forwarder reads this watch and delivers the reports to RaftCore.
     pub(crate) local_io_completion_tx: IOCompletionSender<C>,
+
+    /// The last append I/O ID handled for the persisted log stage.
+    pub(crate) last_append_io_id: Option<IOId<C>>,
 
     /// The watch channels that broadcast I/O and commit progress to replication tasks.
     pub(crate) io_broadcast: IoBroadcast<C>,
@@ -2311,7 +2315,7 @@ where
                 return Err(Fatal::StorageError(error));
             }
 
-            Notification::LocalIO { io_id, kind } => self.handle_local_io(io_id, kind),
+            Notification::LocalIO { completed } => self.handle_local_io(completed),
             Notification::LogPurged { upto } => {
                 self.engine.state.purge_progress_mut().flush(upto);
             }
@@ -2471,23 +2475,25 @@ where
         Some(wake_at)
     }
 
-    /// Advance local I/O for an append, a vote, a snapshot install, or a matching-log update.
-    /// Only an actual append records the persisted log stage.
-    fn handle_local_io(&mut self, io_id: IOId<C>, kind: IOCompletionKind) {
+    /// Advance flushed I/O progress and record persistence for a new append ID.
+    fn handle_local_io(&mut self, completed: IOCompletions<C>) {
+        if completed.last_append_io_id != self.last_append_io_id {
+            self.last_append_io_id = completed.last_append_io_id;
+
+            // A late completion can refer to a truncated entry. Check that the log still holds
+            // that entry before recording its persistence time.
+            if let Some(IOId::Log(log_io_id)) = &self.last_append_io_id
+                && let Some(log_id) = &log_io_id.log_id
+                && self.engine.state.has_log_id(log_id.clone())
+            {
+                self.runtime_stats.record_log_stage_now(Stage::Persisted, log_id.index() + 1);
+            }
+        }
+
+        let Some(io_id) = completed.flushed_io_id else { return };
         self.engine.state.log_progress_mut().try_flush(io_id.clone());
 
         let IOId::Log(log_io_id) = io_id else { return };
-
-        // A matching-log update covers entries timed by an earlier append.
-        // A late flush for truncated entries must not set the replacement entries' persistence
-        // time.
-        if kind == IOCompletionKind::AppendEntries
-            && let Some(log_id) = &log_io_id.log_id
-            && self.engine.state.has_log_id(log_id.clone())
-        {
-            self.runtime_stats.record_log_stage_now(Stage::Persisted, log_id.index() + 1);
-        }
-
         let Some(leader) = self.engine.leader_ref() else { return };
         let my_vote = Some(&leader.committed_vote);
         if Self::does_vote_match("Leader", &log_io_id.committed_vote, my_vote, "LocalIO Notification") {
