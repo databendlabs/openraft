@@ -33,8 +33,6 @@ async fn enable_tick_resumes_heartbeats() -> Result<()> {
         "--- with the timer disabled the leader sends nothing, so no later RPC is acknowledged"
     );
     {
-        tracing::info!("let the simulated clock move past the setup, whose RPCs may all share one instant");
-        TypeConfig::sleep(Duration::from_millis(1)).await;
         let now = TypeConfig::now();
         let got = n0
             .wait(Some(Duration::from_millis(500)))

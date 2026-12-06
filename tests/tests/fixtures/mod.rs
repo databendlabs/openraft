@@ -335,6 +335,10 @@ impl RaftRouter {
     /// Create a cluster: 0 is the initial leader, others are voters and learners
     ///
     /// NOTE: it create a single node cluster first, then change it to a multi-voter cluster.
+    ///
+    /// It returns 1 ms after the cluster is ready, so that a time the caller reads next is later
+    /// than every RPC of the setup. On rt-sim the clock moves only while a task sleeps, and
+    /// without this pause the setup's last RPCs share the instant that the caller reads.
     #[tracing::instrument(level = "debug", skip_all)]
     pub async fn new_cluster<V, L>(&mut self, voter_ids: V, learners: L) -> anyhow::Result<u64>
     where
@@ -400,6 +404,9 @@ impl RaftRouter {
         for id in learners.iter() {
             self.wait(id).applied_index(Some(log_index), &format!("learners of {:?}", learners)).await?;
         }
+
+        tracing::info!(log_index, "--- let the clock move past the setup's RPCs");
+        MemConfig::sleep(Duration::from_millis(1)).await;
 
         Ok(log_index)
     }

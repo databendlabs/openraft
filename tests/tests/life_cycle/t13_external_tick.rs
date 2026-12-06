@@ -49,8 +49,6 @@ async fn external_tick_sends_due_heartbeat() -> Result<()> {
         "--- a new leader's heartbeat is due at once: one tick sends one heartbeat to each follower"
     );
     {
-        tracing::info!("let the simulated clock move past the setup, whose RPCs may all share one instant");
-        TypeConfig::sleep(Duration::from_millis(1)).await;
         let before = rpc_count(&router, RpcKind::AppendEntries);
         let now = TypeConfig::now();
         leader.trigger().tick().await?;
