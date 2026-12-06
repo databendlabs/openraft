@@ -1,35 +1,26 @@
-use std::collections::VecDeque;
-use std::io;
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::Result;
 use futures::TryStreamExt;
 use openraft::Config;
-use openraft::LogState;
-use openraft::OptionalSend;
 use openraft::Raft;
 use openraft::SnapshotPolicy;
 use openraft::Vote;
-use openraft::alias::EntryOf;
 use openraft::alias::LogIdOf;
-use openraft::alias::OneshotReceiverOf;
-use openraft::alias::OneshotSenderOf;
-use openraft::alias::VoteOf;
 use openraft::raft::AppendEntriesRequest;
 use openraft::raft::WriteOption;
 use openraft::stats::RuntimeStats;
 use openraft::storage::IOFlushed;
 use openraft::storage::RaftLogStorage;
 use openraft::testing::blank_ent;
-use openraft::type_config::OneshotSender;
 use openraft::type_config::TypeConfigExt;
 use openraft_memstore::ClientRequest;
 use openraft_memstore::IntoMemClientRequest;
 use openraft_memstore::TypeConfig;
 
-use crate::fixtures::MemLogStore;
+use crate::fixtures::HeldFlushLogStore;
+use crate::fixtures::Hold;
 use crate::fixtures::MemRaft;
 use crate::fixtures::RaftRouter;
 use crate::fixtures::WAIT_TIMEOUT;
@@ -465,65 +456,6 @@ async fn runtime_stats_empty_append_of_a_new_leader_records_no_stage() -> Result
     Ok(())
 }
 
-/// A log store that hands the flush callbacks of its first `held` appends to the test, in order,
-/// and flushes the later ones at once.
-///
-/// A held append is readable at once, as `RaftLogStorage::append()` requires.
-struct HeldFlushLogStore {
-    inner: MemLogStore,
-    flushes: Arc<Mutex<VecDeque<OneshotSenderOf<TypeConfig, IOFlushed<TypeConfig>>>>>,
-}
-
-impl HeldFlushLogStore {
-    fn new(inner: MemLogStore, held: usize) -> (Self, Vec<OneshotReceiverOf<TypeConfig, IOFlushed<TypeConfig>>>) {
-        let (senders, receivers): (VecDeque<_>, Vec<_>) = (0..held).map(|_| TypeConfig::oneshot()).unzip();
-        let store = Self {
-            inner,
-            flushes: Arc::new(Mutex::new(senders)),
-        };
-        (store, receivers)
-    }
-}
-
-impl RaftLogStorage<TypeConfig> for HeldFlushLogStore {
-    type LogReader = MemLogStore;
-
-    async fn get_log_state(&mut self) -> Result<LogState<TypeConfig>, io::Error> {
-        self.inner.get_log_state().await
-    }
-
-    async fn get_log_reader(&mut self) -> Self::LogReader {
-        self.inner.clone()
-    }
-
-    async fn save_vote(&mut self, vote: &VoteOf<TypeConfig>) -> Result<(), io::Error> {
-        self.inner.save_vote(vote).await
-    }
-
-    async fn append<I>(&mut self, entries: I, callback: IOFlushed<TypeConfig>) -> Result<(), io::Error>
-    where
-        I: IntoIterator<Item = EntryOf<TypeConfig>> + OptionalSend,
-        I::IntoIter: OptionalSend,
-    {
-        let held = self.flushes.lock().unwrap().pop_front();
-        let Some(flush) = held else {
-            return self.inner.append(entries, callback).await;
-        };
-        self.inner.append(entries, IOFlushed::noop()).await?;
-        let sent = flush.send(callback);
-        assert!(sent.is_ok(), "the test keeps the flush receiver");
-        Ok(())
-    }
-
-    async fn truncate_after(&mut self, last_log_id: Option<LogIdOf<TypeConfig>>) -> Result<(), io::Error> {
-        self.inner.truncate_after(last_log_id).await
-    }
-
-    async fn purge(&mut self, log_id: LogIdOf<TypeConfig>) -> Result<(), io::Error> {
-        self.inner.purge(log_id).await
-    }
-}
-
 /// A flush of logs that a truncation discarded, which completes after the truncation, records no
 /// stage: a later log at a discarded index is observed from its own submission.
 #[tracing::instrument]
@@ -541,8 +473,7 @@ async fn runtime_stats_late_flush_of_discarded_logs_records_nothing() -> Result<
     );
     let router = RaftRouter::new(config.as_ref().clone())?;
     let (log_store, sm) = openraft_memstore::new_mem_store();
-    let (log_store, held) = HeldFlushLogStore::new(log_store, 2);
-    let mut held = held.into_iter();
+    let (log_store, mut held) = HeldFlushLogStore::new(log_store, Hold::Next(2));
     let n1 = Raft::new(1, config, router.clone(), log_store, sm).await?;
 
     tracing::info!("--- append logs 0..3 of term 1, and hold their flush");
@@ -550,7 +481,7 @@ async fn runtime_stats_late_flush_of_discarded_logs_records_nothing() -> Result<
         let n1 = n1.clone();
         let request = append_request(1, None, 0..3, false);
         let append = TypeConfig::spawn(async move { n1.append_entries(request).await });
-        let flush = TypeConfig::timeout(WAIT_TIMEOUT, held.next().unwrap()).await??;
+        let flush = held.next().await?;
         (append, flush)
     };
 
@@ -559,7 +490,7 @@ async fn runtime_stats_late_flush_of_discarded_logs_records_nothing() -> Result<
         let n1 = n1.clone();
         let request = append_request(2, None, 0..1, true);
         let append = TypeConfig::spawn(async move { n1.append_entries(request).await });
-        let flush = TypeConfig::timeout(WAIT_TIMEOUT, held.next().unwrap()).await??;
+        let flush = held.next().await?;
         (append, flush)
     };
 

@@ -1,32 +1,23 @@
 use std::io;
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use maplit::btreeset;
 use openraft::Config;
-use openraft::LogState;
-use openraft::OptionalSend;
 use openraft::Raft;
 use openraft::ServerState;
 use openraft::StorageError;
 use openraft::Vote;
-use openraft::alias::EntryOf;
-use openraft::alias::LogIdOf;
-use openraft::alias::OneshotReceiverOf;
-use openraft::alias::OneshotSenderOf;
-use openraft::alias::VoteOf;
 use openraft::async_runtime::WatchReceiver;
 use openraft::errors::Fatal;
 use openraft::errors::RaftError;
-use openraft::storage::IOFlushed;
 use openraft::storage::RaftLogReader;
-use openraft::storage::RaftLogStorage;
 use openraft::type_config::OneshotSender;
 use openraft::type_config::TypeConfigExt;
 use openraft_memstore::TypeConfig;
 
-use crate::fixtures::MemLogStore;
+use crate::fixtures::HeldFlushLogStore;
+use crate::fixtures::Hold;
 use crate::fixtures::RaftRouter;
 use crate::fixtures::WAIT_TIMEOUT;
 use crate::fixtures::log_id;
@@ -35,96 +26,6 @@ use crate::fixtures::ut_harness;
 
 /// How long a test watches `initialize()` to show that it has not returned.
 const PENDING: Duration = Duration::from_millis(500);
-
-/// The ends of a [`HeldLogStore`]'s gates that the test holds.
-struct Gates {
-    /// Receives the flush callback of the first append.
-    flush: OneshotReceiverOf<TypeConfig, IOFlushed<TypeConfig>>,
-
-    /// Resolves once the first `save_vote()` is entered.
-    vote_entered: OneshotReceiverOf<TypeConfig, ()>,
-
-    /// Lets the first `save_vote()` continue.
-    vote_release: OneshotSenderOf<TypeConfig, ()>,
-}
-
-/// A log store that hands the flush callback of its first append to the test, and holds its first
-/// vote save until the test releases it.
-///
-/// The held append is readable at once, as `RaftLogStorage::append()` requires. The vote save is
-/// held too: once a later I/O completes, `RaftCore` counts the earlier ones as flushed.
-struct HeldLogStore {
-    inner: MemLogStore,
-    flush: Mutex<Option<OneshotSenderOf<TypeConfig, IOFlushed<TypeConfig>>>>,
-    vote_entered: Mutex<Option<OneshotSenderOf<TypeConfig, ()>>>,
-    vote_release: Mutex<Option<OneshotReceiverOf<TypeConfig, ()>>>,
-}
-
-impl HeldLogStore {
-    fn new(inner: MemLogStore) -> (Self, Gates) {
-        let (flush_tx, flush) = TypeConfig::oneshot();
-        let (entered_tx, vote_entered) = TypeConfig::oneshot();
-        let (vote_release, release_rx) = TypeConfig::oneshot();
-
-        let store = Self {
-            inner,
-            flush: Mutex::new(Some(flush_tx)),
-            vote_entered: Mutex::new(Some(entered_tx)),
-            vote_release: Mutex::new(Some(release_rx)),
-        };
-        let gates = Gates {
-            flush,
-            vote_entered,
-            vote_release,
-        };
-        (store, gates)
-    }
-}
-
-impl RaftLogStorage<TypeConfig> for HeldLogStore {
-    type LogReader = MemLogStore;
-
-    async fn get_log_state(&mut self) -> Result<LogState<TypeConfig>, io::Error> {
-        self.inner.get_log_state().await
-    }
-
-    async fn get_log_reader(&mut self) -> Self::LogReader {
-        self.inner.clone()
-    }
-
-    async fn save_vote(&mut self, vote: &VoteOf<TypeConfig>) -> Result<(), io::Error> {
-        let release = self.vote_release.get_mut().unwrap().take();
-        if let Some(release) = release {
-            let entered = self.vote_entered.get_mut().unwrap().take().unwrap();
-            entered.send(()).ok();
-            // A dropped sender releases the vote save too.
-            release.await.ok();
-        }
-        self.inner.save_vote(vote).await
-    }
-
-    async fn append<I>(&mut self, entries: I, callback: IOFlushed<TypeConfig>) -> Result<(), io::Error>
-    where
-        I: IntoIterator<Item = EntryOf<TypeConfig>> + OptionalSend,
-        I::IntoIter: OptionalSend,
-    {
-        let Some(flush) = self.flush.get_mut().unwrap().take() else {
-            return self.inner.append(entries, callback).await;
-        };
-        self.inner.append(entries, IOFlushed::noop()).await?;
-        let sent = flush.send(callback);
-        assert!(sent.is_ok(), "the test keeps the flush receiver");
-        Ok(())
-    }
-
-    async fn truncate_after(&mut self, last_log_id: Option<LogIdOf<TypeConfig>>) -> Result<(), io::Error> {
-        self.inner.truncate_after(last_log_id).await
-    }
-
-    async fn purge(&mut self, log_id: LogIdOf<TypeConfig>) -> Result<(), io::Error> {
-        self.inner.purge(log_id).await
-    }
-}
 
 /// `initialize()` returns only after the membership log at index 0 is flushed.
 #[tracing::instrument]
@@ -141,7 +42,8 @@ async fn initialize_waits_for_the_membership_log_flush() -> anyhow::Result<()> {
     );
     let router = RaftRouter::new(config.as_ref().clone())?;
     let (log_store, sm) = openraft_memstore::new_mem_store();
-    let (log_store, gates) = HeldLogStore::new(log_store);
+    let (log_store, mut held) = HeldFlushLogStore::new(log_store, Hold::Next(1));
+    let vote_save = held.hold_next_vote_save();
     let n1 = Raft::new(1, config, router.clone(), log_store, sm).await?;
 
     tracing::info!("--- initialize node 1; hold the flush of log 0 and the vote save of the election after it");
@@ -151,8 +53,8 @@ async fn initialize_waits_for_the_membership_log_flush() -> anyhow::Result<()> {
         TypeConfig::spawn(async move {
             init_tx.send(n1.initialize(btreeset! {1}).await).ok();
         });
-        let flush = TypeConfig::timeout(WAIT_TIMEOUT, gates.flush).await??;
-        TypeConfig::timeout(WAIT_TIMEOUT, gates.vote_entered).await??;
+        let flush = held.next().await?;
+        TypeConfig::timeout(WAIT_TIMEOUT, vote_save.entered).await??;
         flush
     };
 
@@ -169,7 +71,7 @@ async fn initialize_waits_for_the_membership_log_flush() -> anyhow::Result<()> {
     tracing::info!("--- flush log 0 and release the vote save: initialize() returns Ok");
     {
         flush.io_completed(Ok(()));
-        gates.vote_release.send(()).ok();
+        vote_save.release.send(()).ok();
 
         let got = TypeConfig::timeout(WAIT_TIMEOUT, init_rx).await??;
         assert_eq!(Ok(()), got);
@@ -201,7 +103,8 @@ async fn check_membership_flush_failure(hold_vote: Option<Duration>) -> anyhow::
     let router = RaftRouter::new(config.as_ref().clone())?;
     let (log_store, sm) = openraft_memstore::new_mem_store();
     let mut vote_reader = log_store.clone();
-    let (log_store, gates) = HeldLogStore::new(log_store);
+    let (log_store, mut held) = HeldFlushLogStore::new(log_store, Hold::Next(1));
+    let vote_save = held.hold_next_vote_save();
     let n1 = Raft::new(1, config, router.clone(), log_store, sm).await?;
 
     tracing::info!("--- initialize node 1; hold the flush of log 0 and the vote save of the election after it");
@@ -211,8 +114,8 @@ async fn check_membership_flush_failure(hold_vote: Option<Duration>) -> anyhow::
         TypeConfig::spawn(async move {
             init_tx.send(n1.initialize(btreeset! {1}).await).ok();
         });
-        let flush = TypeConfig::timeout(WAIT_TIMEOUT, gates.flush).await??;
-        TypeConfig::timeout(WAIT_TIMEOUT, gates.vote_entered).await??;
+        let flush = held.next().await?;
+        TypeConfig::timeout(WAIT_TIMEOUT, vote_save.entered).await??;
         flush
     };
 
@@ -240,7 +143,7 @@ async fn check_membership_flush_failure(hold_vote: Option<Duration>) -> anyhow::
 
     tracing::info!("--- let node 1 save its term-1 vote and check the initialize reply");
     {
-        gates.vote_release.send(()).expect("the vote write is waiting");
+        vote_save.release.send(()).expect("the vote write is waiting");
 
         let got = TypeConfig::timeout(WAIT_TIMEOUT, init_rx).await??;
         assert_eq!(expected, got);
