@@ -731,7 +731,6 @@ where
                     notifications: NotificationChannel::new(tx_notify, rx_notify),
 
                     local_io_completion_tx,
-                    last_append_io_id: None,
                     io_broadcast: IoBroadcast {
                         accepted: io_accepted_tx,
                         submitted: io_submitted_tx,

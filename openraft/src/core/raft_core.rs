@@ -307,9 +307,6 @@ where
     /// The completion forwarder reads this watch and delivers the reports to RaftCore.
     pub(crate) local_io_completion_tx: IOCompletionSender<C>,
 
-    /// The last append I/O ID handled for the persisted log stage.
-    pub(crate) last_append_io_id: Option<IOId<C>>,
-
     /// The watch channels that broadcast I/O and commit progress to replication tasks.
     pub(crate) io_broadcast: IoBroadcast<C>,
 
@@ -2477,14 +2474,16 @@ where
 
     /// Advance flushed I/O progress and record persistence for a new append ID.
     fn handle_local_io(&mut self, completed: IOCompletions<C>) {
-        if completed.last_append_io_id != self.last_append_io_id {
-            self.last_append_io_id = completed.last_append_io_id;
+        if let Some(IOId::Log(append_io_id)) = completed.last_append_io_id {
+            let io_state = self.engine.state.io_state_mut();
+            let advanced = io_state.flushed_append.try_update(append_io_id).is_ok();
 
             // A late completion can refer to a truncated entry. Check that the log still holds
             // that entry before recording its persistence time.
-            if let Some(IOId::Log(log_io_id)) = &self.last_append_io_id
-                && let Some(log_id) = &log_io_id.log_id
-                && self.engine.state.has_log_id(log_id.clone())
+            let flushed_append = &self.engine.state.io_state().flushed_append;
+            if advanced
+                && let Some(log_id) = flushed_append.value().and_then(LogIOId::last_log_id)
+                && self.engine.state.has_log_id(log_id)
             {
                 self.runtime_stats.record_log_stage_now(Stage::Persisted, log_id.index() + 1);
             }
