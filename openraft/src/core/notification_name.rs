@@ -8,6 +8,7 @@ use openraft_macros::since;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[derive(VariantName)]
 #[variant_name(prefix = "Notify::")]
+#[since(version = "0.10.3", change = "Removed `StorageError` and `LocalIO`")]
 #[since(version = "0.10.2", change = "Added `ReplicationStopped`")]
 #[since(version = "0.10.2", change = "Added `ReplicateCleared`")]
 #[since(version = "0.10.1", change = "`Tick` comes from the heartbeat timer of a leader")]
@@ -26,10 +27,6 @@ pub enum NotificationName {
     PreVoteResponse,
     /// A leader saw a higher vote while replicating.
     HigherVote,
-    /// A local storage error that stops `RaftCore`.
-    StorageError,
-    /// A local storage IO operation completed.
-    LocalIO,
     /// A replication worker reported progress.
     ReplicationProgress,
     /// A heartbeat worker reported progress.

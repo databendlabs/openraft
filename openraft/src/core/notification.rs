@@ -3,7 +3,6 @@ use std::fmt;
 use display_more::DisplayOptionExt;
 
 use crate::RaftTypeConfig;
-use crate::StorageError;
 use crate::core::NotificationName;
 use crate::core::sm;
 use crate::progress::inflight_id::InflightId;
@@ -11,7 +10,6 @@ use crate::progress::stream_id::StreamId;
 use crate::proposer::SendStamp;
 use crate::raft::VoteResponse;
 use crate::replication;
-use crate::storage::IOCompletions;
 use crate::type_config::alias::CommittedVoteOf;
 use crate::type_config::alias::InstantOf;
 use crate::type_config::alias::LogIdOf;
@@ -61,13 +59,6 @@ where C: RaftTypeConfig
         /// The Leader that sent the replication request.
         leader_vote: CommittedVoteOf<C>,
     },
-
-    /// The first fatal local storage error, which [`RaftCore`](crate::core::RaftCore) reads from
-    /// the completion watch.
-    StorageError { error: StorageError<C> },
-
-    /// The latest successful local I/O completions from the completion watch.
-    LocalIO { completed: IOCompletions<C> },
 
     /// Completion of purging log entries from storage.
     LogPurged { upto: LogIdOf<C> },
@@ -155,8 +146,6 @@ where C: RaftTypeConfig
             Self::VoteResponse { .. } => NotificationName::VoteResponse,
             Self::PreVoteResponse { .. } => NotificationName::PreVoteResponse,
             Self::HigherVote { .. } => NotificationName::HigherVote,
-            Self::StorageError { .. } => NotificationName::StorageError,
-            Self::LocalIO { .. } => NotificationName::LocalIO,
             Self::LogPurged { .. } => NotificationName::LogPurged,
             Self::ReplicationProgress { .. } => NotificationName::ReplicationProgress,
             Self::ReplicateCleared { .. } => NotificationName::ReplicateCleared,
@@ -208,13 +197,6 @@ where C: RaftTypeConfig
                     target, new_vote, vote
                 )
             }
-            Self::StorageError { error } => write!(f, "StorageError: {}", error),
-            Self::LocalIO { completed } => write!(
-                f,
-                "LocalIO: flushed: {}, last_append: {}",
-                completed.flushed_io_id.display(),
-                completed.last_append_io_id.display()
-            ),
             Self::LogPurged { upto } => write!(f, "LogPurged: {}", upto),
             Self::ReplicationProgress {
                 stream_id,

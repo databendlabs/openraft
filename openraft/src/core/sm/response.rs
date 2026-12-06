@@ -21,9 +21,9 @@ where C: RaftTypeConfig
     /// A full snapshot is installed.
     ///
     /// The state machine task publishes the snapshot's `LogIOId` on the local I/O completion
-    /// watch before sending this response. RaftCore reads the watch independently, as `LocalIO`,
-    /// to advance log I/O progress. RaftCore uses this metadata to advance apply and snapshot
-    /// progress and release the install request.
+    /// watch before sending this response. RaftCore reads the watch independently to advance log
+    /// I/O progress, and uses this metadata to advance apply and snapshot progress and release
+    /// the install request.
     InstallSnapshot(SnapshotMetaOf<C>),
 
     /// Send back applied result to RaftCore.

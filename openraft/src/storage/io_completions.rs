@@ -3,15 +3,14 @@ use crate::raft_state::IOId;
 use crate::storage::IOCompletionKind;
 use crate::storage::IOCompletionKind::AppendEntries;
 
-/// The latest successful I/O completions carried in a [`Notification::LocalIO`].
+/// The latest successful I/O completions, as RaftCore reads them from the completion watch.
 ///
 /// The completion watch keeps only its latest value. Node 1 can flush membership log
 /// `(term 0, node 1, index 0)` and then save its term-1 vote before RaftCore reads the watch.
 /// Keeping both [`IOId`]s lets RaftCore record [`Stage::Persisted`] for the entry and advance
-/// its flushed I/O to the saved vote from the same notification. Each field is `None` until its
+/// its flushed I/O to the saved vote from the same read. Each field is `None` until its
 /// first report.
 ///
-/// [`Notification::LocalIO`]: crate::core::notification::Notification::LocalIO
 /// [`Stage::Persisted`]: crate::core::stage::Stage::Persisted
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct IOCompletions<C>

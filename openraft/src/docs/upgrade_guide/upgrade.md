@@ -26,6 +26,10 @@ A commit message starting with these keywords needs attention:
 - Openraft no longer calls `RaftLogReader::entries_stream()`. An override that streamed entries
   to speed up applying has no effect there; optimize the fixed cost of a
   `try_get_log_entries()` call instead.
+- `NotificationName::LocalIO` and `NotificationName::StorageError` are removed. `RaftCore` reads
+  local I/O completions and storage errors from a watch channel, not as notifications, so the
+  `runtime-stats` notification counts no longer include them. Remove any match arm that names
+  either variant.
 
 ## Upgrade from v0.10.1 to v0.10.2
 

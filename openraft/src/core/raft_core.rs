@@ -307,7 +307,7 @@ where
     /// Sender for local I/O completions and the first storage error.
     ///
     /// RaftCore reads this watch through [`Self::local_io_completion_rx`] and handles its value
-    /// as a [`Notification::LocalIO`] or a [`Notification::StorageError`].
+    /// in [`Self::handle_io_completed`].
     pub(crate) local_io_completion_tx: IOCompletionSender<C>,
 
     /// The latest local I/O completions. `RaftCore` waits on this watch beside `notifications`
@@ -1629,12 +1629,25 @@ where
     ///   persisted stage only while the log still holds the entry, and it updates the leader's
     ///   local progress only for the current leader's vote.
     fn handle_io_completed(&mut self) -> Result<(), Fatal<C>> {
-        let result = self.local_io_completion_rx.borrow_and_update().clone();
-        let notification = match result {
-            Ok(completed) => Notification::LocalIO { completed },
-            Err(error) => Notification::StorageError { error },
+        let latest = self.local_io_completion_rx.borrow_and_update().clone();
+        let result = match latest {
+            Ok(completed) => {
+                tracing::debug!(
+                    "RAFT_event id={:<2} local I/O: flushed: {}, last_append: {}",
+                    self.id,
+                    completed.flushed_io_id.display(),
+                    completed.last_append_io_id.display()
+                );
+                self.handle_local_io(completed);
+                Ok(())
+            }
+            Err(error) => {
+                tracing::error!("RaftCore read a storage error from the completion watch: {}", error);
+                Err(Fatal::StorageError(error))
+            }
         };
-        self.handle_notification(notification)
+        self.update_lease_read_state(&result);
+        result
     }
 
     /// Process RaftMsg up to the budget, yielding to ready notifications in eager mode.
@@ -2290,12 +2303,18 @@ where
     ))]
     pub(crate) fn handle_notification(&mut self, notify: Notification<C>) -> Result<(), Fatal<C>> {
         let result = self.handle_notification_inner(notify);
+        self.update_lease_read_state(&result);
+        result
+    }
+
+    /// Publish the lease-read state after an event that may have changed engine state, or clear
+    /// it when the event stops RaftCore.
+    fn update_lease_read_state(&mut self, result: &Result<(), Fatal<C>>) {
         if result.is_err() {
             self.lease_read_state_publisher.clear();
         } else {
             self.publish_lease_read_state();
         }
-        result
     }
 
     fn handle_notification_inner(&mut self, notify: Notification<C>) -> Result<(), Fatal<C>> {
@@ -2368,12 +2387,6 @@ where
             }
 
             Notification::Tick { i } => self.handle_tick(format_args!("tick-{i}")),
-            Notification::StorageError { error } => {
-                tracing::error!("RaftCore received Notification::StorageError: {}", error);
-                return Err(Fatal::StorageError(error));
-            }
-
-            Notification::LocalIO { completed } => self.handle_local_io(completed),
             Notification::LogPurged { upto } => {
                 self.engine.state.purge_progress_mut().flush(upto);
             }
@@ -2556,7 +2569,7 @@ where
         let IOId::Log(log_io_id) = io_id else { return };
         let Some(leader) = self.engine.leader_ref() else { return };
         let my_vote = Some(&leader.committed_vote);
-        if Self::does_vote_match("Leader", &log_io_id.committed_vote, my_vote, "LocalIO Notification") {
+        if Self::does_vote_match("Leader", &log_io_id.committed_vote, my_vote, "local I/O completion") {
             self.engine.replication_handler().update_local_progress(log_io_id.log_id);
         }
     }
