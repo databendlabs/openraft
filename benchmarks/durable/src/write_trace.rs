@@ -1,0 +1,149 @@
+//! Timestamps of the steps of each write on one node, for splitting a write's latency into hops.
+//!
+//! Recording is off until [`enable()`]. Every step is stamped with the host's monotonic clock,
+//! `CLOCK_UPTIME_RAW` on macOS and `CLOCK_MONOTONIC` elsewhere, the clock that Python's
+//! `time.monotonic_ns()` reads. Processes on one host can thus be compared step by step without
+//! estimating clock offsets.
+
+use std::sync::Mutex;
+use std::sync::OnceLock;
+
+use serde::Serialize;
+
+/// The most steps one node keeps; later steps are counted as dropped.
+const CAPACITY: usize = 1 << 18;
+
+static TRACE: OnceLock<Mutex<Trace>> = OnceLock::new();
+
+#[derive(Default)]
+struct Trace {
+    steps: Vec<Step>,
+    dropped: u64,
+}
+
+/// One step of the writes whose log indexes are `first..=last`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct Step {
+    step: &'static str,
+    first: u64,
+    last: u64,
+    /// The node a replication step sends to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    peer: Option<String>,
+    start_ns: u64,
+    end_ns: u64,
+}
+
+/// Start recording steps in this process.
+pub(crate) fn enable() {
+    TRACE.get_or_init(Mutex::default);
+}
+
+pub(crate) fn enabled() -> bool {
+    TRACE.get().is_some()
+}
+
+/// The current time on the host's monotonic clock, or `None` when recording is off.
+pub(crate) fn now() -> Option<u64> {
+    TRACE.get().map(|_| monotonic_ns())
+}
+
+/// Record a step that happens at one instant, now.
+pub(crate) fn mark(step: &'static str, first: u64, last: u64) {
+    if let Some(now) = now() {
+        push(Step {
+            step,
+            first,
+            last,
+            peer: None,
+            start_ns: now,
+            end_ns: now,
+        });
+    }
+}
+
+/// Record a step that started at `start`, from [`now()`], and ends now.
+pub(crate) fn span(step: &'static str, first: u64, last: u64, peer: Option<&str>, start: Option<u64>) {
+    let Some(start_ns) = start else {
+        return;
+    };
+    push(Step {
+        step,
+        first,
+        last,
+        peer: peer.map(str::to_string),
+        start_ns,
+        end_ns: monotonic_ns(),
+    });
+}
+
+fn push(step: Step) {
+    let Some(trace) = TRACE.get() else {
+        return;
+    };
+    let mut trace = trace.lock().unwrap();
+    if trace.steps.len() < CAPACITY {
+        trace.steps.push(step);
+    } else {
+        trace.dropped += 1;
+    }
+}
+
+/// Return every recorded step, or `null` when recording is off.
+pub(crate) fn report() -> serde_json::Value {
+    let Some(trace) = TRACE.get() else {
+        return serde_json::Value::Null;
+    };
+    let trace = trace.lock().unwrap();
+    serde_json::json!({"clock": CLOCK_NAME, "steps": trace.steps, "dropped": trace.dropped})
+}
+
+#[cfg(target_os = "macos")]
+const CLOCK: libc::clockid_t = libc::CLOCK_UPTIME_RAW;
+#[cfg(target_os = "macos")]
+const CLOCK_NAME: &str = "CLOCK_UPTIME_RAW";
+
+#[cfg(not(target_os = "macos"))]
+const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
+#[cfg(not(target_os = "macos"))]
+const CLOCK_NAME: &str = "CLOCK_MONOTONIC";
+
+fn monotonic_ns() -> u64 {
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `time` is a valid `timespec` for the call to write, and `CLOCK` is a clock that
+    // every supported host provides.
+    let result = unsafe { libc::clock_gettime(CLOCK, &mut time) };
+    assert_eq!(0, result, "clock_gettime({CLOCK_NAME}) failed");
+    time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_clock_does_not_go_back() {
+        let first = monotonic_ns();
+        let second = monotonic_ns();
+        assert!(first <= second);
+    }
+
+    #[test]
+    fn steps_are_kept_once_enabled() {
+        enable();
+        let start = now();
+        assert!(start.is_some());
+        mark("append", 7, 8);
+        span("replicate", 7, 8, Some("2"), start);
+
+        let report = report();
+        let steps = report["steps"].as_array().unwrap();
+        let append = steps.iter().find(|step| step["step"] == "append" && step["first"] == 7).unwrap();
+        assert_eq!(append["start_ns"], append["end_ns"]);
+        assert!(append.get("peer").is_none());
+        let replicate = steps.iter().find(|step| step["step"] == "replicate" && step["first"] == 7).unwrap();
+        assert_eq!("2", replicate["peer"]);
+        assert!(replicate["start_ns"].as_u64() <= replicate["end_ns"].as_u64());
+        assert_eq!(CLOCK_NAME, report["clock"]);
+    }
+}

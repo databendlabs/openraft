@@ -4,14 +4,18 @@ use std::io;
 use std::time::Duration;
 
 use futures::Stream;
+use futures::StreamExt;
 use openraft::OptionalSend;
 use openraft::RaftTypeConfig;
 use openraft::alias::LogIdOf;
 use openraft::alias::SnapshotMetaOf;
 use openraft::alias::SnapshotOf;
 use openraft::alias::StoredMembershipOf;
+use openraft::entry::RaftEntry;
 use openraft::storage::EntryResponder;
 use openraft::storage::RaftStateMachine;
+
+use crate::write_trace;
 
 /// Delay every `apply()` call of `inner` by `delay`, like a store that makes each applied batch
 /// durable.
@@ -19,6 +23,9 @@ use openraft::storage::RaftStateMachine;
 /// The delay occupies a blocking-pool thread before the call applies its entries, so the
 /// responses of those entries wait for it as well. A blocking sleep keeps sub-millisecond delays
 /// accurate; the Tokio timer would round them up to its 1 ms tick.
+///
+/// With the write trace on, it records an `apply` step for each entry as the inner state machine
+/// reads it from the stream.
 #[derive(Clone)]
 pub(crate) struct SlowApply<SM> {
     inner: SM,
@@ -50,7 +57,16 @@ where
             let sleep = tokio::task::spawn_blocking(move || std::thread::sleep(delay));
             sleep.await.map_err(io::Error::other)?;
         }
-        self.inner.apply(entries).await
+        if !write_trace::enabled() {
+            return self.inner.apply(entries).await;
+        }
+        let traced = entries.inspect(|item| {
+            if let Ok((entry, _)) = item {
+                let index = entry.log_id().index();
+                write_trace::mark("apply", index, index);
+            }
+        });
+        self.inner.apply(traced).await
     }
 
     async fn try_create_snapshot_builder(&mut self, force: bool) -> Option<Self::SnapshotBuilder> {

@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Split each write of a process_profile.py --write-trace run into hops, on one host clock.
+
+The client and the three nodes stamp their steps with the host's monotonic clock, so every hop of
+a write is a difference of two stamps. A write's hops, in order:
+
+  client_to_leader      the client sends the request; the leader's /write handler starts
+  leader_intake         client_write() reaches RaftCore, which submits the leader's append
+  replication_start     RaftCore publishes the log, ReplicationCore wakes, reads it, sends the RPC
+  rpc_to_follower       the RPC reaches the follower, whose RaftCore submits its append
+  follower_to_reply     the follower flushes and answers; the leader's RPC call returns
+  reply_to_apply        the leader commits, after its own flush too, and hands the entry to apply
+  apply_to_response     the state machine applies the entry; the /write handler returns
+  leader_to_client      the response reaches the client
+
+The follower hops use the follower whose answer arrived first, the one that made the quorum.
+The hops of a write sum to its client latency.
+
+Usage: write_trace.py RUN_DIR [--json OUT]
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+HOPS = ("client_to_leader", "leader_intake", "replication_start", "rpc_to_follower",
+        "follower_to_reply", "reply_to_apply", "apply_to_response", "leader_to_client")
+
+
+def first_step_by_index(steps, name):
+    """Map each log index to the earliest step `name` that covers it."""
+    found = {}
+    for step in sorted((s for s in steps if s["step"] == name), key=lambda s: s["start_ns"]):
+        for index in range(step["first"], step["last"] + 1):
+            found.setdefault(index, step)
+    return found
+
+
+def replicate_by_peer(steps):
+    """Map each peer to its first replicate step for each log index."""
+    peers = {}
+    for step in steps:
+        if step["step"] == "replicate":
+            peers.setdefault(step["peer"], []).append(step)
+    return {peer: first_step_by_index(items, "replicate") for peer, items in peers.items()}
+
+
+def client_writes(run):
+    """Yield (index, invoked_ns, completed_ns) of each completed write invoked during measurement."""
+    report = json.loads((run / "report.json").read_text())
+    window = report["window"]
+    origin = window["client_origin_monotonic_ns"]
+    start, end = window["measurement_start_ns"], window["measurement_end_ns"]
+    for line in (run / "history.jsonl").read_text().splitlines():
+        event = json.loads(line)
+        if event.get("kind") != "write" or event.get("outcome") != "completed":
+            continue
+        if not start <= event["attempt_invoked_ns"] < end:
+            continue
+        yield event["log_id"]["index"], origin + event["attempt_invoked_ns"], origin + event["completed_ns"]
+
+
+def split(run):
+    """Return the hops of every traced write, and the count of writes that could not be split."""
+    traces = json.loads((run / "write-trace.json").read_text())
+    nodes = {str(node): trace["steps"] for node, trace in traces.items()}
+    writes = {node: first_step_by_index(steps, "write") for node, steps in nodes.items()}
+    appends = {node: first_step_by_index(steps, "append") for node, steps in nodes.items()}
+    applies = {node: first_step_by_index(steps, "apply") for node, steps in nodes.items()}
+    replicates = {node: replicate_by_peer(steps) for node, steps in nodes.items()}
+
+    rows, missing = [], 0
+    for index, invoked, completed in client_writes(run):
+        leader = next((node for node in nodes if index in writes[node]), None)
+        rpcs = [] if leader is None else [(peer, by_index[index]) for peer, by_index in replicates[leader].items()
+                                          if index in by_index]
+        if leader is None or not rpcs or index not in appends[leader] or index not in applies[leader]:
+            missing += 1
+            continue
+        peer, rpc = min(rpcs, key=lambda item: item[1]["end_ns"])
+        if index not in appends.get(peer, {}):
+            missing += 1
+            continue
+        write = writes[leader][index]
+        stamps = [invoked, write["start_ns"], appends[leader][index]["start_ns"], rpc["start_ns"],
+                  appends[peer][index]["start_ns"], rpc["end_ns"], applies[leader][index]["start_ns"],
+                  write["end_ns"], completed]
+        hops = {name: stamps[i + 1] - stamps[i] for i, name in enumerate(HOPS)}
+        rows.append({"index": index, "leader": leader, "quorum_follower": peer, "total": completed - invoked, **hops})
+    return rows, missing
+
+
+def percentile(values, percent):
+    ordered = sorted(values)
+    rank = max(0, min(len(ordered) - 1, round(percent / 100 * len(ordered) + 0.5) - 1))
+    return ordered[rank]
+
+
+def summarize(rows):
+    total_mean = sum(row["total"] for row in rows) / len(rows)
+    summary = {}
+    for name in (*HOPS, "total"):
+        values = [row[name] for row in rows]
+        mean = sum(values) / len(values)
+        summary[name] = {"p50_us": percentile(values, 50) / 1000, "p99_us": percentile(values, 99) / 1000,
+                         "mean_us": mean / 1000, "share_of_mean": mean / total_mean}
+    return summary
+
+
+def markdown(summary, count, missing):
+    lines = [f"{count} writes split into hops; {missing} could not be matched to every step.", "",
+             "| hop | p50 µs | p99 µs | mean µs | share of mean |", "| :-- | --: | --: | --: | --: |"]
+    for name in (*HOPS, "total"):
+        item = summary[name]
+        label = f"**{name}**" if name == "total" else f"`{name}`"
+        lines.append(f"| {label} | {item['p50_us']:,.1f} | {item['p99_us']:,.1f} | {item['mean_us']:,.1f} "
+                     f"| {item['share_of_mean']:.1%} |")
+    return "\n".join(lines)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("run", type=Path, help="output directory of process_profile.py --write-trace")
+    parser.add_argument("--json", type=Path, help="also write the summary and per-write hops as JSON")
+    args = parser.parse_args()
+    rows, missing = split(args.run)
+    if not rows:
+        sys.exit("no write could be split; run process_profile.py with --write-trace and --history-every 1")
+    summary = summarize(rows)
+    print(markdown(summary, len(rows), missing))
+    if args.json:
+        args.json.write_text(json.dumps({"summary": summary, "missing": missing, "writes": rows}, indent=1) + "\n")
+
+
+if __name__ == "__main__":
+    main()

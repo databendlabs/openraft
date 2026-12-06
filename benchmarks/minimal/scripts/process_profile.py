@@ -342,6 +342,11 @@ class Cluster:
         apply_delay = getattr(self.args, "apply_delay_us", 0)
         if apply_delay:
             command += ["--apply-delay-us", str(apply_delay)]
+        if getattr(self.args, "write_trace", False):
+            command += ["--write-trace"]
+        flush_wait = getattr(self.args, "wal_flush_batch_wait_us", None)
+        if flush_wait is not None:
+            command += ["--wal-flush-batch-wait-us", str(flush_wait)]
         self.spawn(node, command, directory / "process.log")
         self.wait(lambda: self.api(node, "/metrics"), f"node {node} API readiness")
         self.wait(lambda: self.http.request(options["control_addr"], "/status", None, time.monotonic() + 1),
@@ -1019,6 +1024,11 @@ def process_arguments(parser):
     parser.add_argument("--snapshot-logs", type=int)
     parser.add_argument("--apply-delay-us", type=int, default=0,
                         help="delay every apply() call of each owned WAL node's state machine [default: 0]")
+    parser.add_argument("--wal-flush-batch-wait-us", type=int,
+                        help="how long each owned WAL node's flush worker waits for more writes before a sync "
+                             "[default: raft-log's 1000]")
+    parser.add_argument("--write-trace", action="store_true",
+                        help="record the steps of each write on every owned WAL node into write-trace.json")
 
 
 def reproducibility_arguments(parser):
@@ -1075,6 +1085,11 @@ def validate_process(args, parser):
         parser.error("apply-delay-us must be nonnegative")
     if args.apply_delay_us and (args.attach or args.backend != "wal"):
         parser.error("apply-delay-us requires owned WAL nodes")
+    if args.write_trace and (args.attach or args.backend != "wal"):
+        parser.error("write-trace requires owned WAL nodes")
+    if args.wal_flush_batch_wait_us is not None and (args.attach or args.backend != "wal"
+                                                     or args.wal_flush_batch_wait_us < 0):
+        parser.error("wal-flush-batch-wait-us requires owned WAL nodes and a nonnegative value")
 
 
 def validate_reproducibility(args, parser):
@@ -1193,6 +1208,18 @@ def runtime_stats(cluster, report):
         "apply_call_entries covers every apply() call since the node started")
 
 
+def write_traces(cluster, report):
+    """Save each node's write steps, on the host's monotonic clock, to write-trace.json."""
+    if not getattr(cluster.args, "write_trace", False):
+        return
+    traces = {node: cluster.wait(lambda: cluster.api(node, "/benchmark/write_trace"), f"node {node} write trace")
+              for node in cluster.nodes}
+    (cluster.output / "write-trace.json").write_text(json.dumps(traces) + "\n")
+    report["write_trace"] = {"file": "write-trace.json",
+                             "steps": {node: len(trace["steps"]) for node, trace in traces.items()},
+                             "dropped": {node: trace["dropped"] for node, trace in traces.items()}}
+
+
 def server_metadata(cluster, report):
     topology_metadata(cluster, report)
     runtime_metadata(cluster, report)
@@ -1221,6 +1248,7 @@ def execute_cluster(cluster, report):
     server_metadata(cluster, report)
     report["workload"] = workload(cluster)
     runtime_stats(cluster, report)
+    write_traces(cluster, report)
     report["application_http"] = cluster.read_reports("/benchmark/stats")
     report["http_counter_units"] = ["requests", "request_body_bytes", "response_body_bytes"]
     report["http_counter_scope"] = "startup through post-workload sample; fully received request bodies and constructed responses; includes follower authorization /get_linearizer"
@@ -1246,7 +1274,8 @@ def write_history(cluster, report):
     report["partial_workload"] = recorder.report()
     report["history_dropped"] = recorder.dropped
     report["oracle_error_count"] = recorder.oracle_error_count
-    report["window"] = {"clock": "client_monotonic", "measurement_start_ns": int(cluster.args.warmup * 1e9),
+    report["window"] = {"clock": "client_monotonic", "client_origin_monotonic_ns": recorder.origin,
+        "measurement_start_ns": int(cluster.args.warmup * 1e9),
         "measurement_end_ns": int((cluster.args.warmup + cluster.args.seconds) * 1e9),
         "attempt_scope": "whole_workload_including_warmup_and_drain"}
     with (cluster.output / "history.jsonl").open("w") as output:

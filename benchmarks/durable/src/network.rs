@@ -7,6 +7,7 @@ use openraft::OptionalSend;
 use openraft::RaftTypeConfig;
 use openraft::alias::SnapshotOf;
 use openraft::alias::VoteOf;
+use openraft::entry::RaftEntry;
 use openraft::errors::RPCError;
 use openraft::errors::ReplicationClosed;
 use openraft::errors::StreamingError;
@@ -23,6 +24,7 @@ use openraft::raft::VoteRequest;
 use openraft::raft::VoteResponse;
 
 use crate::faults::Faults;
+use crate::write_trace;
 
 pub(crate) struct Factory<F> {
     inner: F,
@@ -73,7 +75,16 @@ where
         option: RPCOption,
     ) -> Result<AppendResult<C>, RPCError<C>> {
         let faults = self.faults.clone();
+        // A request without entries, such as a heartbeat or a commit update, carries no write.
+        let entries = match (request.entries.first(), request.entries.last()) {
+            (Some(first), Some(last)) => Some((first.log_id().index(), last.log_id().index())),
+            _ => None,
+        };
+        let start = entries.and(write_trace::now());
         let response = faults.run(&self.target, self.inner.append_entries(request, option)).await;
+        if let Some((first, last)) = entries {
+            write_trace::span("replicate", first, last, Some(&self.target), start);
+        }
         response.map_err(unavailable::<C>)?
     }
 

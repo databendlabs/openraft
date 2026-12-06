@@ -49,7 +49,9 @@ async fn app(options: &Options, faults: Arc<Faults>) -> std::io::Result<Arc<rock
 fn http(app: Arc<rocks::app::App>) -> Server<rocks::app::App> {
     Server::new(app)
         .add_openraft_routes()
-        .benchmark_routes("rocks", 0)
+        .benchmark_routes(serde_json::json!({"backend":"rocks",
+            "durability":"sync_RocksDB_log_and_state_machine_batches", "state_machine":"persistent_RocksDB",
+            "snapshots":"checkpoint", "apply_delay_us":0}))
         .post("/read", rocks::http_api::read)
         .post_raft("/linearizable_read", rocks::http_api::linearizable_read)
         .post("/follower_read", follower_read)

@@ -13,7 +13,9 @@ mod network;
 mod rocks;
 mod runtime_stats;
 mod slow_apply;
+mod traced_log;
 mod wal;
+mod write_trace;
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum Backend {
@@ -42,6 +44,14 @@ struct Options {
     /// Delay every `apply()` call of the WAL backend's state machine by this many microseconds.
     #[arg(long, default_value_t = 0)]
     apply_delay_us: u64,
+    /// How long, in microseconds, the WAL's flush worker waits for more writes before it syncs a
+    /// batch; `raft-log`'s default, 1,000 µs, when unset. Requires the WAL backend.
+    #[arg(long)]
+    wal_flush_batch_wait_us: Option<u64>,
+    /// Record when each write passes each step on this node, and serve the steps at
+    /// `/benchmark/write_trace`. Requires the WAL backend.
+    #[arg(long)]
+    write_trace: bool,
 }
 
 #[tokio::main]
@@ -53,6 +63,9 @@ async fn main() -> std::io::Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
     benchmark_metrics::enable();
+    if options.write_trace {
+        write_trace::enable();
+    }
     let faults = faults::Faults::new();
     let node = run(&options, faults.clone());
     let control = faults.serve(options.benchmark_control_addr.clone());
@@ -71,6 +84,18 @@ fn validate(options: &Options) -> std::io::Result<()> {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "WAL snapshots are disabled",
+        ));
+    }
+    if matches!(options.backend, Backend::Rocks) && options.wal_flush_batch_wait_us.is_some() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "wal-flush-batch-wait-us requires the WAL backend",
+        ));
+    }
+    if matches!(options.backend, Backend::Rocks) && options.write_trace {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "write-trace requires the WAL backend",
         ));
     }
     if matches!(options.backend, Backend::Rocks) && options.apply_delay_us > 0 {

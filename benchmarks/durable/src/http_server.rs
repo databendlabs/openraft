@@ -151,13 +151,14 @@ where
             .post_raft("/write", App::<C, SM, Data>::write)
     }
 
-    /// Add the benchmark probes; `apply_delay_us` is the state machine's delay per `apply()` call.
-    pub(crate) fn benchmark_routes(self, backend: &'static str, apply_delay_us: u64) -> Self {
+    /// Add the benchmark probes; `storage` describes the node's storage at `/benchmark/storage`.
+    pub(crate) fn benchmark_routes(self, storage: serde_json::Value) -> Self {
         self.get("/benchmark/stats", |_app: Arc<App<C, SM, Data>>| async move {
             Ok::<_, String>(crate::benchmark_metrics::report())
         })
-        .get("/benchmark/storage", move |_app: Arc<App<C, SM, Data>>| async move {
-            Ok::<_, String>(storage(backend, apply_delay_us))
+        .get("/benchmark/storage", move |_app: Arc<App<C, SM, Data>>| {
+            let storage = storage.clone();
+            async move { Ok::<_, String>(storage) }
         })
         .get("/benchmark/config", |app: Arc<App<C, SM, Data>>| async move {
             Ok::<_, String>(app.raft.config().as_ref().clone())
@@ -167,6 +168,9 @@ where
         })
         .get("/benchmark/runtime_stats", |app: Arc<App<C, SM, Data>>| async move {
             crate::runtime_stats::report(&app.raft).await
+        })
+        .get("/benchmark/write_trace", |_app: Arc<App<C, SM, Data>>| async move {
+            Ok::<_, String>(crate::write_trace::report())
         })
         .post(
             "/benchmark/transfer",
@@ -273,17 +277,6 @@ fn response(status: StatusCode, content_type: &'static str, body: Bytes) -> Resp
     *resp.status_mut() = status;
     resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     resp
-}
-
-fn storage(backend: &str, apply_delay_us: u64) -> serde_json::Value {
-    match backend {
-        "wal" => serde_json::json!({"backend":"wal", "durability":"sync_WAL_append_flush",
-            "state_machine":"volatile_replayed_from_retained_WAL", "snapshots":"disabled",
-            "apply_delay_us":apply_delay_us}),
-        "rocks" => serde_json::json!({"backend":"rocks", "durability":"sync_RocksDB_log_and_state_machine_batches",
-            "state_machine":"persistent_RocksDB", "snapshots":"checkpoint", "apply_delay_us":apply_delay_us}),
-        _ => unreachable!("fixed backend"),
-    }
 }
 
 fn runtime_metadata() -> serde_json::Value {

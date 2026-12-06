@@ -790,6 +790,23 @@ Process crash/restart and snapshot scenarios require owned local
 processes. `--output` must be new; commands, resolved Raft configuration, executable hash,
 raw bounded histories, reports, and owned-node data/logs remain there after failure.
 
+`--write-trace` makes each owned WAL node stamp the steps of every write with the host's
+monotonic clock, the clock the client's `time.monotonic_ns()` reads: the leader's `/write`
+handler, each node's log append, each replication RPC that carries entries, and each entry's
+arrival at `apply()`. The driver saves them to `write-trace.json`. With `--history-every 1`,
+`write_trace.py` joins them with the client's history and splits each write into hops that sum
+to its latency:
+
+```sh
+python3 benchmarks/minimal/scripts/process_profile.py --output /tmp/hops --write-trace \
+  --clients 1 --read-clients 0 --read-rate 0 --write-rate 200 --history-every 1 --history-capacity 20000
+python3 benchmarks/minimal/scripts/write_trace.py /tmp/hops
+```
+
+The trace compares stamps from different processes, so all nodes and the client must run on one
+host. `--wal-flush-batch-wait-us N` sets how long each WAL node's flush worker waits for more
+writes before it syncs a batch; `raft-log` waits 1,000 µs when it is unset.
+
 ### Reproducible comparisons
 
 `apply_delays.py`, `relaxed_reads.py`, and `compare.py` share workload validation,
