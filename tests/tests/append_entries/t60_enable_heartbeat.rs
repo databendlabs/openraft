@@ -36,12 +36,11 @@ async fn enable_heartbeat() -> Result<()> {
                 .applied_index_at_least(Some(log_index), format!("node {} emit heartbeat log", node_id))
                 .await?;
 
-            // leader lease is extended.
-            router
-                .external_request(node_id, move |state| {
-                    assert!(state.vote_last_modified() > Some(now));
-                })
-                .await?;
+            let last_modified = router.with_raft_state(node_id, |state| state.vote_last_modified()).await?;
+            assert!(
+                last_modified > Some(now),
+                "node {node_id} did not renew its leader lease after {now:?}: {last_modified:?}"
+            );
         }
     }
 
