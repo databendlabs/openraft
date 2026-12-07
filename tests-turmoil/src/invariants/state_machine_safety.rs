@@ -3,11 +3,11 @@
 //! > If a server has applied a log entry at a given index to its state machine,
 //! > no other server will ever apply a different log entry for the same index.
 //!
-//! Since our state machine only exposes the full current KV map (not per-index
-//! deltas), the strongest pointwise check we can do is:
+//! The state machine exposes its current key-value data and stored membership,
+//! not per-index state. We can therefore check that:
 //!
 //! > Two nodes whose `last_applied` **log id** is identical must have identical
-//! > state machine data.
+//! > key-value data and stored membership (including its log ID).
 //!
 //! Same index but different `CLeaderId` at `last_applied` is *also* a
 //! violation, but it is an implied consequence of Log Matching, so the Log
@@ -17,7 +17,7 @@ use super::violation::InvariantViolation;
 use crate::cluster::FullNodeSnapshot;
 use crate::typ::NodeId;
 
-/// Compare two nodes' state-machine data when they stand at exactly the same log id.
+/// Compare two nodes' data and stored membership at exactly the same applied log ID.
 pub fn check(a: &(NodeId, FullNodeSnapshot), b: &(NodeId, FullNodeSnapshot), violations: &mut Vec<InvariantViolation>) {
     let (id_a, s_a) = a;
     let (id_b, s_b) = b;
@@ -32,12 +32,18 @@ pub fn check(a: &(NodeId, FullNodeSnapshot), b: &(NodeId, FullNodeSnapshot), vio
         return;
     }
 
-    if s_a.sm.data == s_b.sm.data {
-        return;
-    }
+    let data_differs = s_a.sm.data != s_b.sm.data;
+    let membership_differs = s_a.sm.last_membership != s_b.sm.last_membership;
+    let component = match (data_differs, membership_differs) {
+        (false, false) => return,
+        (true, false) => "key-value data",
+        (false, true) => "stored membership",
+        (true, true) => "key-value data and stored membership",
+    };
 
     violations.push(InvariantViolation::StateMachineDivergence {
         index: applied_a.index(),
         nodes: vec![*id_a, *id_b],
+        component,
     });
 }

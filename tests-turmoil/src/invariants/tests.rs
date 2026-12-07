@@ -6,6 +6,7 @@
 //! tests close to the real call site, while the helpers keep the fixtures
 //! readable.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use openraft::EntryPayload;
@@ -529,7 +530,64 @@ fn state_machine_safety_divergence_at_same_applied() {
     ];
 
     let violations = check(&snaps);
-    assert_variant!(violations, InvariantViolation::StateMachineDivergence { .. });
+    assert_variant!(violations, InvariantViolation::StateMachineDivergence {
+        component: "key-value data",
+        ..
+    });
+}
+
+#[test]
+fn state_machine_safety_compares_stored_membership() {
+    let applied = log_id(2, 1, 3);
+    let membership_log_id = Some(log_id(2, 1, 2));
+    let config = crate::typ::majority_membership(vec![BTreeSet::from([1, 2])], vec![]);
+    let mut snaps = [1, 2].map(|node| {
+        let (id, mut snapshot) =
+            SnapshotBuilder::new(node).committed(applied).applied(applied).sm_data("k", "v").build();
+        snapshot.sm.last_membership = StoredMembership::new(membership_log_id, config.clone());
+        (id, snapshot)
+    });
+
+    tracing::info!(%applied, "Accept identical data and stored membership");
+    {
+        assert_no_violations!(check(&snaps));
+    }
+
+    tracing::info!(node = 2, %applied, "Reject a different membership config at the same membership log ID");
+    {
+        let different = crate::typ::majority_membership(vec![BTreeSet::from([1])], vec![2]);
+        snaps[1].1.sm.last_membership = StoredMembership::new(membership_log_id, different);
+        let violations = check(&snaps);
+        let [violation @ InvariantViolation::StateMachineDivergence { index: 3, .. }] = violations.as_slice() else {
+            panic!("expected only a stored membership divergence: {violations:?}");
+        };
+        assert_eq!(
+            violation.to_string(),
+            "StateMachineSafety: divergent stored membership at applied index 3 across [1, 2]"
+        );
+    }
+
+    tracing::info!(node = 2, %applied, "Reject the same membership config at a different membership log ID");
+    {
+        snaps[1].1.sm.last_membership = StoredMembership::new(Some(log_id(1, 1, 1)), config);
+        let violations = check(&snaps);
+        assert_variant!(violations, InvariantViolation::StateMachineDivergence {
+            index: 3,
+            component: "stored membership",
+            ..
+        });
+    }
+
+    tracing::info!(node = 2, %applied, "Report both components when the data also differs");
+    {
+        snaps[1].1.sm.data.clear();
+        let violations = check(&snaps);
+        assert_variant!(violations, InvariantViolation::StateMachineDivergence {
+            index: 3,
+            component: "key-value data and stored membership",
+            ..
+        });
+    }
 }
 
 #[test]
