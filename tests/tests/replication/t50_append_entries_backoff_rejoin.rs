@@ -25,8 +25,9 @@ async fn append_entries_backoff_rejoin() -> Result<()> {
     let mut router = RaftRouter::new(config)?;
 
     tracing::info!("--- initializing cluster");
-    let mut log_index = router.new_cluster([0, 1, 2], []).await?;
+    let log_index = router.new_cluster([0, 1, 2], []).await?;
 
+    let client = "1";
     let n = 10;
 
     tracing::info!(log_index, "--- set node 0 to unreachable and remove it");
@@ -53,24 +54,37 @@ async fn append_entries_backoff_rejoin() -> Result<()> {
             .await?;
     }
 
-    tracing::info!(log_index, "--- write {} entries to node-1", n);
-    {
-        let written = router.client_request_many(1, "1", n as usize).await?;
-        log_index += written.count;
+    tracing::info!(log_index, "--- write {n} entries to node-1");
+    let last_log_id = {
+        let written = router.client_request_many(1, client, n).await?;
+        let last_log_id = written.last_log_id.expect("nonempty workload");
         n1.wait(timeout())
-            .applied_index_at_least(Some(log_index), format!("node-1 commit {} writes", n))
+            .applied_index_at_least(Some(last_log_id.index()), format!("node-1 applies {n} writes"))
             .await?;
-    }
+        last_log_id
+    };
 
-    tracing::info!(log_index, "--- restart node-0, check replication");
+    tracing::info!(%last_log_id, "--- restart node-0 and verify it applies the final write");
     {
         router.new_raft_node_with_sto(0, ls0, sm0).await?;
         router.set_unreachable(0, false);
 
         router
             .wait(&0)
-            .applied_index_at_least(Some(log_index), format!("node-0 commit {} writes", n))
+            .metrics(
+                |m| m.last_applied == Some(last_log_id),
+                format!("node-0 applies final write {last_log_id}"),
+            )
             .await?;
+
+        let (_, sm) = router.get_storage_handle(&0)?;
+        let state = sm.get_state_machine().await;
+        let expected = format!("request-{}", n - 1);
+        assert_eq!(
+            Some(&expected),
+            state.client_status.get(client),
+            "node-0 final client value"
+        );
     }
 
     Ok(())

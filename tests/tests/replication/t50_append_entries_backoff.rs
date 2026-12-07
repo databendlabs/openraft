@@ -1,11 +1,17 @@
+use std::sync::Mutex;
+use std::time::Duration;
+
+use anyhow::Context;
 use anyhow::Result;
+use futures::StreamExt;
 use openraft::Config;
-use openraft::RPCTypes;
 use openraft::errors::RPCError;
 use openraft::errors::Unreachable;
+use openraft::type_config::TypeConfigExt;
 use openraft_memstore::TypeConfig;
 
 use crate::fixtures::RaftRouter;
+use crate::fixtures::WAIT_TIMEOUT;
 use crate::fixtures::rpc_kind::RpcKind;
 use crate::fixtures::ut_harness;
 
@@ -13,26 +19,29 @@ use crate::fixtures::ut_harness;
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
 async fn append_entries_backoff() -> Result<()> {
+    let backoff = Duration::from_millis(500);
     let config = Config {
-        heartbeat_interval: 5_000,
-        election_timeout_min: 10_000,
-        election_timeout_max: 10_001,
+        enable_tick: false,
+        enable_elect: false,
+        backoff: Some(format!("{0}ms ...{0}ms", backoff.as_millis())),
         ..Default::default()
     };
 
     let mut router = RaftRouter::new(config)?;
 
-    tracing::info!("--- initializing cluster");
-    let mut log_index = router.new_cluster([0, 1, 2], []).await?;
+    tracing::info!("--- initialize a 3-node cluster");
+    router.new_cluster([0, 1, 2], []).await?;
 
-    let counts0 = router.get_rpc_count();
-    let n = 10u64;
+    let (attempt_tx, mut attempt_rx) = futures::channel::mpsc::channel(2);
 
-    tracing::info!(log_index, "--- set node 2 to unreachable, and write 10 entries");
+    tracing::info!("--- record and fail AppendEntries attempts to node 2");
     {
+        let attempt_tx = Mutex::new(attempt_tx);
         router
-            .set_rpc_pre_hook(RpcKind::AppendEntries, |call| {
+            .set_rpc_pre_hook(RpcKind::AppendEntries, move |call| {
                 let res = if call.to == 2 {
+                    // Preserve the earliest attempts without delaying the injected failure.
+                    let _ = attempt_tx.lock().unwrap().try_send(TypeConfig::now());
                     Err(RPCError::Unreachable(Unreachable::<TypeConfig>::from_string(
                         "unreachable",
                     )))
@@ -42,26 +51,31 @@ async fn append_entries_backoff() -> Result<()> {
                 futures::future::ready(res)
             })
             .await;
-        // The above is equivalent to the following:
-        // router.set_unreachable(2, true);
-
-        router.client_request_many(0, "0", n as usize).await?;
-        log_index += n;
-
-        router.wait(&0).applied_index(Some(log_index), format!("{} writes", n)).await?;
     }
 
-    let counts1 = router.get_rpc_count();
+    tracing::info!("--- verify nodes 0 and 1 can still serve and apply 10 writes");
+    {
+        let written = router.client_request_many(0, "0", 10).await?;
+        let log_index = written.last_log_id.context("writes must return a final log ID")?.index();
+        router.wait_applied_at_least([0, 1], log_index, "surviving quorum applies writes").await?;
+    }
 
-    let c0 = *counts0.get(&RPCTypes::AppendEntries).unwrap_or(&0);
-    let c1 = *counts1.get(&RPCTypes::AppendEntries).unwrap_or(&0);
-
-    // Without backoff, the leader would send about 40 append-entries RPC.
-    // 20 for append log entries, 20 for updating committed.
-    assert!(
-        n < c1 - c0 && c1 - c0 < n * 4,
-        "append-entries should backoff when a `Unreachable` error is found"
-    );
+    tracing::info!(?backoff, "--- require a failed attempt and a delayed retry to node 2");
+    {
+        let first_failure = TypeConfig::timeout(WAIT_TIMEOUT, attempt_rx.next())
+            .await
+            .context("no AppendEntries attempt to node 2")?
+            .context("attempt recorder closed")?;
+        let retry = TypeConfig::timeout(WAIT_TIMEOUT, attempt_rx.next())
+            .await
+            .context("no AppendEntries retry to node 2")?
+            .context("attempt recorder closed")?;
+        let elapsed = retry - first_failure;
+        assert!(
+            elapsed >= backoff,
+            "retried node 2 after {elapsed:?}, expected at least {backoff:?}"
+        );
+    }
 
     Ok(())
 }
