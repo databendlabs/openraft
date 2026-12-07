@@ -8,9 +8,9 @@ use futures::SinkExt;
 use futures::channel::oneshot;
 use openraft::BasicNode;
 use openraft::ServerState;
-use openraft::async_runtime::WatchReceiver;
 use openraft::type_config::TypeConfigExt;
 use raft_kv_memstore_opendal_snapshot_data::Raft;
+use raft_kv_memstore_opendal_snapshot_data::StateMachineStore;
 use raft_kv_memstore_opendal_snapshot_data::TypeConfig;
 use raft_kv_memstore_opendal_snapshot_data::encode;
 use raft_kv_memstore_opendal_snapshot_data::new_raft;
@@ -71,17 +71,16 @@ fn test_cluster() {
 
         let rafts = [raft1, raft2];
 
+        let state_machine2 = app2.state_machine.clone();
         TypeConfig::spawn(app1.run());
         TypeConfig::spawn(app2.run());
 
-        run_test(&rafts, router).await;
+        run_test(&rafts, router, &state_machine2).await;
     });
 }
 
-async fn run_test(rafts: &[Raft], router: Router) {
-    // Wait for server to start up.
-    TypeConfig::sleep(Duration::from_millis(200)).await;
-
+async fn run_test(rafts: &[Raft], router: Router, state_machine2: &StateMachineStore) {
+    let timeout = Some(Duration::from_secs(10));
     let raft1 = &rafts[0];
     let raft2 = &rafts[1];
 
@@ -90,16 +89,18 @@ async fn run_test(rafts: &[Raft], router: Router) {
         let mut nodes = BTreeMap::new();
         nodes.insert(1, BasicNode { addr: "".to_string() });
         raft1.initialize(nodes).await.unwrap();
-        raft1.wait(None).state(ServerState::Leader, "wait node 1 to become leader").await.unwrap();
+        raft1
+            .wait(timeout)
+            .state(ServerState::Leader, "node 1 becomes leader")
+            .await
+            .expect("node 1 must become leader");
     }
 
-    println!("=== write 2 logs");
-    {
-        let resp = raft1.client_write(types_kv::Request::set("foo1", "bar1")).await.unwrap();
-        println!("write resp: {:#?}", resp);
-        let resp = raft1.client_write(types_kv::Request::set("foo2", "bar2")).await.unwrap();
-        println!("write resp: {:#?}", resp);
-    }
+    tracing::info!("=== write two values on node 1 to include in the snapshot");
+    let snapshot_log_id = {
+        raft1.client_write(types_kv::Request::set("foo1", "bar1")).await.unwrap();
+        raft1.client_write(types_kv::Request::set("foo2", "bar2")).await.unwrap().log_id
+    };
 
     println!("=== read foo1 through node-1's /app/read");
     {
@@ -126,41 +127,38 @@ async fn run_test(rafts: &[Raft], router: Router) {
         assert_eq!(resp.value.map(|v| v.value).as_deref(), Some("bar2"));
     }
 
-    println!("=== let node-1 take a snapshot");
+    tracing::info!(%snapshot_log_id, "=== build the snapshot and purge node 1's logs so node 2 must install it");
     {
-        raft1.trigger().snapshot().await.unwrap();
-
-        // Wait for a while to let the snapshot get done.
-        TypeConfig::sleep(Duration::from_millis(500)).await;
+        raft1.trigger().snapshot().await.expect("trigger snapshot on node 1");
+        let wait = raft1.wait(timeout);
+        wait.snapshot(snapshot_log_id, "node 1 builds the snapshot")
+            .await
+            .expect("node 1 must build the snapshot");
+        wait.purged(Some(snapshot_log_id), "node 1 purges the snapshotted logs")
+            .await
+            .expect("node 1 must purge the snapshotted logs");
     }
 
-    println!("=== metrics after building snapshot");
-    {
-        let metrics = raft1.metrics().borrow_watched().clone();
-        println!("node 1 metrics: {:#?}", metrics);
-        assert_eq!(Some(3), metrics.snapshot.map(|x| x.index()));
-        assert_eq!(Some(3), metrics.purged.map(|x| x.index()));
-    }
-
-    println!("=== add-learner node-2");
+    tracing::info!(%snapshot_log_id, "=== add node 2 as a learner and wait for it to install the snapshot");
     {
         let node = BasicNode { addr: "".to_string() };
-        let resp = raft1.add_learner(2, node, true).await.unwrap();
-        println!("add-learner node-2 resp: {:#?}", resp);
+        raft1.add_learner(2, node, false).await.expect("add node 2 as a learner");
+        let wait = raft2.wait(timeout);
+        wait.snapshot(snapshot_log_id, "node 2 installs the snapshot")
+            .await
+            .expect("node 2 must install the snapshot");
+        wait.purged(Some(snapshot_log_id), "node 2 advances its purge boundary")
+            .await
+            .expect("node 2 must advance its purge boundary");
     }
 
-    // Wait for a while to let the node 2 to receive snapshot replication.
-    TypeConfig::sleep(Duration::from_millis(500)).await;
-
-    println!("=== metrics of node 2 that received snapshot");
+    tracing::info!(%snapshot_log_id, "=== verify the values installed in node 2's state machine");
     {
-        let metrics = raft2.metrics().borrow_watched().clone();
-        println!("node 2 metrics: {:#?}", metrics);
-        assert_eq!(Some(3), metrics.snapshot.map(|x| x.index()));
-        assert_eq!(Some(3), metrics.purged.map(|x| x.index()));
+        // Read local state because the linearizable read endpoint requires a leader.
+        let state_machine = state_machine2.state_machine.lock().await;
+        for (key, expected) in [("foo1", "bar1"), ("foo2", "bar2")] {
+            let actual = state_machine.data.get(key).map(|v| v.value.as_str());
+            assert_eq!(Some(expected), actual, "node 2's installed value for {key}");
+        }
     }
-
-    // In this example, the snapshot is just a copy of the state machine.
-    let snapshot = raft2.get_snapshot().await.unwrap();
-    println!("node 2 received snapshot: {:#?}", snapshot);
 }
