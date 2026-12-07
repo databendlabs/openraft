@@ -88,11 +88,39 @@ class WriteTraceTest(unittest.TestCase):
         self.assertEqual(0, missing)
         by_node = {row["node"]: row for row in rows}
         self.assertEqual("leader", by_node["1"]["role"])
-        self.assertEqual((10, 240, 250), tuple(by_node["1"][s] for s in write_trace.FLUSH_STAGES))
+        self.assertEqual((10, 240, 250), tuple(by_node["1"][s] for s in write_trace.UNSTAMPED_FLUSH_STAGES))
         self.assertEqual("follower", by_node["2"]["role"])
-        self.assertEqual((20, 180, 200), tuple(by_node["2"][s] for s in write_trace.FLUSH_STAGES))
+        self.assertEqual((20, 180, 200), tuple(by_node["2"][s] for s in write_trace.UNSTAMPED_FLUSH_STAGES))
         self.assertEqual(flush, metrics["2"])
         self.assertIn("callback and RaftCore", write_trace.flush_markdown(rows, missing, metrics))
+
+    def test_flushed_steps_split_the_append_at_its_callback(self):
+        o = ORIGIN
+        flush = {"batch_count": 1, "sync_batch_count": 1, "write_request_count": 1, "callback_count": 1,
+                 "sum_us": {"group_wait": 0, "queued_wait": 0, "write": 0, "sync": 0, "batch": 0},
+                 "percentiles": {name: {"p50_us": 0, "p90_us": 0, "p99_us": 0}
+                                 for name in ("group_wait", "queued_wait", "write", "sync", "batch")}}
+        steps = {
+            "1": [step("write", 5, o + 110, o + 900), step("append", 5, o + 150, o + 160),
+                  step("flushed", 5, o + 300), step("persisted", 5, o + 400)],
+            "2": [step("append", 5, o + 300, o + 320), step("flushed", 5, o + 315), step("persisted", 5, o + 500)],
+        }
+        run = self.run_dir(steps, [self.write(5, 100, 1000)])
+        traces = json.loads((run / "write-trace.json").read_text())
+        for trace in traces.values():
+            trace["wal_flush"] = flush
+        (run / "write-trace.json").write_text(json.dumps(traces))
+
+        rows, missing, metrics = write_trace.flush_split(run)
+
+        self.assertEqual(0, missing)
+        by_node = {row["node"]: row for row in rows}
+        self.assertEqual((10, 140, 100, 250), tuple(by_node["1"][s] for s in write_trace.FLUSH_STAGES))
+        self.assertEqual((20, -5, 185, 200), tuple(by_node["2"][s] for s in write_trace.FLUSH_STAGES),
+                         "a flush that finishes before append() returns is kept, with a negative stage")
+        text = write_trace.flush_markdown(rows, missing, metrics)
+        self.assertIn("`flushed_to_persisted`", text)
+        self.assertNotIn("callback and RaftCore", text)
 
     def test_flush_split_is_skipped_without_persisted_steps(self):
         o = ORIGIN
