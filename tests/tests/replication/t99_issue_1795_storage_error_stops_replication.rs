@@ -11,6 +11,7 @@ use openraft::SnapshotPolicy;
 use openraft::StorageError;
 use openraft::errors::Fatal;
 use openraft::errors::RPCError;
+use openraft::errors::RaftError;
 use openraft::errors::Unreachable;
 use openraft::type_config::TypeConfigExt;
 use openraft_memstore::TypeConfig;
@@ -77,22 +78,26 @@ async fn storage_error_stops_replication() -> Result<()> {
             .await;
     }
 
-    tracing::info!("--- inject one storage read error and add a fresh learner");
-    router.new_raft_node(1).await?;
-    router.set_fail_next_limited_get(&0, true)?;
+    let error = io::Error::other("injected limited_get_log_entries error");
+    let source = TypeConfig::err_from_error(&error);
+    let expected = Fatal::StorageError(StorageError::read_logs(source));
 
-    let leader = router.get_raft_handle(&0)?;
-    // The membership change can finish before RaftCore receives the read error from replication.
-    let _ = leader.add_learner(1, (), false).await;
+    tracing::info!("--- inject a read error on node 0 and register learner 1; registration may race shutdown");
+    {
+        router.new_raft_node(1).await?;
+        router.set_fail_next_limited_get(&0, true)?;
+
+        let leader = router.get_raft_handle(&0)?;
+        match leader.add_learner(1, (), false).await {
+            Ok(_) => {}
+            Err(err) => assert_eq!(RaftError::Fatal(expected.clone()), err, "registering learner 1"),
+        }
+    }
 
     tracing::info!("--- node 0 must stop with the log read error from replication to learner 1");
     {
         let metrics = router.wait(&0).state(ServerState::Shutdown, "replication read error stops node 0").await?;
-        let error = io::Error::other("injected limited_get_log_entries error");
-        let source = TypeConfig::err_from_error(&error);
-        let read_error = StorageError::read_logs(source);
-        let expected = Err(Fatal::StorageError(read_error));
-        assert_eq!(expected, metrics.running_state);
+        assert_eq!(Err(expected), metrics.running_state);
     }
 
     TypeConfig::sleep(Duration::from_millis(800)).await;

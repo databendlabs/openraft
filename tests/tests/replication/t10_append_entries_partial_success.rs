@@ -6,6 +6,7 @@ use openraft::type_config::TypeConfigExt;
 use openraft_memstore::TypeConfig;
 
 use crate::fixtures::RaftRouter;
+use crate::fixtures::WAIT_TIMEOUT;
 use crate::fixtures::expect_timeout;
 use crate::fixtures::ut_harness;
 
@@ -15,7 +16,10 @@ use crate::fixtures::ut_harness;
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
 async fn append_entries_partial_success() -> Result<()> {
-    let config = Config { ..Default::default() };
+    let config = Config {
+        enable_elect: false,
+        ..Default::default()
+    };
 
     let mut router = RaftRouter::new(config)?;
 
@@ -23,44 +27,50 @@ async fn append_entries_partial_success() -> Result<()> {
     let mut log_index = router.new_cluster([0, 1], []).await?;
 
     let quota = 2;
-    let n = 5;
+    let writes = quota + 1;
 
     tracing::info!(
         log_index,
-        "--- set append-entries quota to {}, write {} entries",
         quota,
-        n
+        writes,
+        "--- apply only the writes allowed by the initial quota"
     );
-    {
+    let mut writer = {
         router.set_append_entries_quota(Some(quota));
 
         let r = router.clone();
-        TypeConfig::spawn(async move {
-            // client request will be blocked due to limited quota=2
-            r.client_request_many(0, "0", n as usize).await.unwrap();
-        });
+        let writer = TypeConfig::spawn(async move { r.client_request_many(0, "0", writes as usize).await });
         log_index += quota;
+        router.wait(&0).applied_index(Some(log_index), format!("{quota} writes")).await?;
+        writer
+    };
 
-        router.wait(&0).applied_index(Some(log_index), format!("{} writes", quota)).await?;
-
-        log_index += 1;
-        tracing::info!(log_index, "--- cannot send log at index {}", log_index,);
-
+    log_index += 1;
+    tracing::info!(
+        log_index,
+        "--- the final write is appended but cannot be applied at quota zero"
+    );
+    {
+        router.wait(&0).log_index_at_least(Some(log_index), "final write appended on leader").await?;
         let res = router
-            .wait_with_timeout(&0, Duration::from_millis(2_000))
-            .applied_index(Some(log_index), format!("log index {} is limited by quota", log_index))
+            .wait_with_timeout(&0, Duration::from_secs(2))
+            .applied_index_at_least(Some(log_index), "final write is limited by quota")
             .await;
-
         expect_timeout(res)?;
+
+        let status = futures::poll!(&mut writer);
+        assert!(
+            status.is_pending(),
+            "writer finished before quota was extended: {status:?}"
+        );
     }
 
-    tracing::info!(log_index, "--- extend quota by 1, send 1 log at index {}", log_index,);
+    tracing::info!(log_index, "--- extend quota by one so the writer can finish");
     {
         router.set_append_entries_quota(Some(1));
-        router
-            .wait(&0)
-            .applied_index(Some(log_index), format!("log index {} can be replicated", log_index))
-            .await?;
+        let written = TypeConfig::timeout(WAIT_TIMEOUT, writer).await???;
+        assert_eq!(written.count, writes);
+        assert_eq!(written.last_log_id.map(|id| id.index), Some(log_index));
     }
 
     Ok(())

@@ -4,13 +4,7 @@ use openraft::Config;
 use crate::fixtures::RaftRouter;
 use crate::fixtures::ut_harness;
 
-/// Test replication to learner that is not in membership should not block.
-///
-/// What does this test do?
-///
-/// - bring on a cluster of 1 voter and 1 learner.
-/// - isolate replication to node 1.
-/// - client write should not be blocked.
+/// An isolated learner does not block voter writes and catches up after reconnecting.
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
 async fn replication_1_voter_to_isolated_learner() -> Result<()> {
@@ -22,24 +16,28 @@ async fn replication_1_voter_to_isolated_learner() -> Result<()> {
 
     let mut log_index = router.new_cluster([0], [1]).await?;
 
-    tracing::info!(log_index, "--- stop replication to node 1");
+    tracing::info!(log_index, "--- verify node 0 can write while learner 1 is isolated");
     {
         router.set_network_error(1, true);
 
         router.client_request_many(0, "0", (10 - log_index) as usize).await?;
         log_index = 10;
 
-        router.wait(&0).applied_index(Some(log_index), "send log to trigger snapshot").await?;
+        router.wait(&0).applied_index(Some(log_index), "writes applied during isolation").await?;
     }
 
-    tracing::info!(log_index, "--- restore replication to node 1");
+    tracing::info!(log_index, "--- reconnect learner 1 and verify it applies a new write");
     {
         router.set_network_error(1, false);
 
-        router.client_request_many(0, "0", (10 - log_index) as usize).await?;
-        log_index = 10;
-
-        router.wait(&0).applied_index(Some(log_index), "send log to trigger snapshot").await?;
+        let log_id = router.client_request(0, "reconnected", 0).await?.log_id;
+        router
+            .wait(&1)
+            .metrics(
+                |m| m.last_applied == Some(log_id),
+                format!("learner applies {log_id} after reconnection"),
+            )
+            .await?;
     }
     Ok(())
 }

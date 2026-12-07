@@ -79,14 +79,21 @@ impl RaftNetworkV2<MemConfig> for RaftRouterNetwork {
     {
         if self.owner.pulled_append {
             let (mut pulled, requests) = futures::channel::mpsc::channel(0);
-            #[allow(clippy::let_underscore_future)]
-            let _ = MemConfig::spawn(async move {
+            let (keep_open, closed) = MemConfig::oneshot::<()>();
+            let forward = async move {
                 let mut input = input;
                 while let Some(request) = input.next().await {
                     if pulled.send(request).await.is_err() {
                         break;
                     }
                 }
+            };
+            #[allow(clippy::let_underscore_future)]
+            let _ = MemConfig::spawn(MemConfig::cancellable_by(forward, closed));
+
+            // Dropping the request receiver cancels the forwarder even while it waits for input.
+            let requests = requests.inspect(move |_| {
+                let _keep_open = &keep_open;
             });
             return stream_append_sequential(self, requests, option);
         }
@@ -331,6 +338,7 @@ impl RaftRouterNetwork {
 mod tests {
     use std::time::Duration;
 
+    use anyhow::Context;
     use anyhow::Result;
     use openraft::Config;
     use openraft::Instant;
@@ -339,13 +347,45 @@ mod tests {
     use openraft::network::RaftNetworkFactory;
     use openraft::network::v2::RaftNetworkV2;
     use openraft::raft::VoteRequest;
+    use openraft::type_config::OneshotSender;
     use openraft::type_config::TypeConfigExt;
     use openraft_memstore::TypeConfig;
 
     use crate::fixtures::RaftRouter;
+    use crate::fixtures::WAIT_TIMEOUT;
     use crate::fixtures::ut_harness;
 
     const SEND_DELAY_MS: u64 = 50;
+
+    /// An idle input does not keep its forwarding task alive after the response stream is dropped.
+    #[tracing::instrument]
+    #[test_harness::test(harness = ut_harness)]
+    async fn dropping_pulled_append_releases_idle_input() -> Result<()> {
+        let mut router = RaftRouter::builder(Config::default())?.pulled_append().build();
+        let mut client = RaftNetworkFactory::new_client(&mut router, 2, &()).await;
+
+        tracing::info!(node = 2, "--- wait for the first poll of the idle input");
+        let (responses, released) = {
+            let (started_tx, started_rx) = TypeConfig::oneshot();
+            let (hold, released) = TypeConfig::oneshot::<()>();
+            let input = futures::stream::once(Box::pin(async move {
+                let _hold = hold;
+                started_tx.send(()).expect("the test waits for the first poll");
+                std::future::pending().await
+            }));
+            let responses = client.stream_append(input, RPCOption::new(WAIT_TIMEOUT)).await?;
+            TypeConfig::timeout(WAIT_TIMEOUT, started_rx).await.context("forwarder did not poll input")??;
+            (responses, released)
+        };
+
+        tracing::info!(node = 2, "--- drop the response stream to release the input");
+        {
+            drop(responses);
+            let release = TypeConfig::timeout(WAIT_TIMEOUT, released).await.context("idle input was not released")?;
+            assert!(release.is_err(), "the input must drop its sender without sending");
+        }
+        Ok(())
+    }
 
     /// One router RPC observes the send delay set after build.
     #[tracing::instrument]
