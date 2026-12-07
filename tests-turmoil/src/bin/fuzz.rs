@@ -357,11 +357,7 @@ fn main() {
 fn setup_ctrlc() -> Arc<AtomicBool> {
     let running = Arc::new(AtomicBool::new(true));
     let r = running.clone();
-    ctrlc::set_handler(move || {
-        println!("\n\nInterrupted!");
-        r.store(false, Ordering::SeqCst);
-    })
-    .expect("Error setting Ctrl-C handler");
+    ctrlc::set_handler(move || r.store(false, Ordering::SeqCst)).expect("Error setting Ctrl-C handler");
     running
 }
 
@@ -369,6 +365,7 @@ struct FuzzResult {
     steps_completed: u64,
     invariant_checks: u64,
     violations: Vec<String>,
+    interrupted: bool,
 }
 
 impl std::fmt::Display for FuzzResult {
@@ -464,11 +461,8 @@ fn run_fuzz_loop(
     let mut total_steps = 0u64;
     let mut total_checks = 0u64;
 
-    loop {
+    while iterations == 0 || iteration < iterations {
         if !running.load(Ordering::Relaxed) {
-            break;
-        }
-        if iterations > 0 && iteration >= iterations {
             break;
         }
 
@@ -505,10 +499,9 @@ fn run_fuzz_loop(
                 steps_completed: 0,
                 invariant_checks: 0,
                 violations: vec![format!("Panic: {msg}")],
+                interrupted: false,
             }
         });
-        total_steps += result.steps_completed;
-        total_checks += result.invariant_checks;
 
         if !result.violations.is_empty() {
             println!(
@@ -531,12 +524,27 @@ fn run_fuzz_loop(
             std::process::exit(1);
         }
 
+        if result.interrupted {
+            break;
+        }
+
+        total_steps += result.steps_completed;
+        total_checks += result.invariant_checks;
         iteration += 1;
     }
 
     println!("\n=== Results ===");
     println!("Iterations: {iteration}, Steps: {total_steps}, Checks: {total_checks}");
-    println!("Status: PASSED");
+    if iterations > 0 && iteration == iterations {
+        println!("Status: PASSED");
+    } else {
+        println!("Status: INTERRUPTED");
+        // Ctrl-C is the normal way to end a continuous run, but an interrupted
+        // finite run did not verify all the requested iterations.
+        if iterations > 0 {
+            std::process::exit(130);
+        }
+    }
 }
 
 struct NetworkChaos {
@@ -1359,6 +1367,7 @@ struct IterationState {
     invariant_checks: u64,
     violations: Vec<String>,
     invariants: InvariantChecker,
+    interrupted: bool,
 }
 
 impl IterationState {
@@ -1368,7 +1377,17 @@ impl IterationState {
             invariant_checks: 0,
             violations: Vec::new(),
             invariants: InvariantChecker::default(),
+            interrupted: false,
         }
+    }
+
+    /// Record cancellation when a phase observes it, not after the checks complete.
+    fn stop_requested(&mut self, running: &AtomicBool) -> bool {
+        if running.load(Ordering::Relaxed) {
+            return false;
+        }
+        self.interrupted = true;
+        true
     }
 
     /// Advance the sim one tick and run every checker: server-side invariants
@@ -1418,6 +1437,7 @@ impl IterationState {
             steps_completed: self.steps,
             invariant_checks: self.invariant_checks,
             violations: self.violations,
+            interrupted: self.interrupted,
         }
     }
 }
@@ -1497,7 +1517,7 @@ fn wait_converged(
     let deadline = st.steps + deadline_in;
     let mut last_reason = String::from("convergence never evaluated");
     let mut finalize_inflight: Option<Arc<AtomicBool>> = None;
-    while running.load(Ordering::Relaxed) && st.steps < deadline {
+    while !st.stop_requested(running) && st.steps < deadline {
         workload.reads.maybe_enqueue(st.steps, &workload.read_queue);
         if !st.step_and_check(sim, cluster_state, &workload.history) {
             return None;
@@ -1519,7 +1539,7 @@ fn wait_converged(
             maybe_finalize_joint(sim, st.steps, cluster_state, &mut finalize_inflight);
         }
     }
-    if running.load(Ordering::Relaxed) {
+    if !st.stop_requested(running) {
         st.record_violation(format!(
             "Step {}: Liveness: {label} failed to converge within {deadline_in} ticks: {last_reason}",
             st.steps
@@ -1571,7 +1591,7 @@ fn run_liveness_phase(
     let deadline = st.steps + SERVICE_CHECK_DEADLINE;
     let mut next_op = st.steps;
     loop {
-        if !running.load(Ordering::Relaxed) {
+        if st.stop_requested(running) {
             return;
         }
         let stats = workload.history.lock().unwrap().stats.clone();
@@ -1766,7 +1786,7 @@ fn run_single_iteration(
 
     println!("Starting simulation (safety phase)...");
 
-    while running.load(Ordering::Relaxed) && st.steps < max_steps {
+    while !st.stop_requested(&running) && st.steps < max_steps {
         poll_membership(
             &mut membership_inflight,
             &mut membership_pending,
@@ -1948,9 +1968,7 @@ fn run_single_iteration(
         }
     }
 
-    if !running.load(Ordering::Relaxed) {
-        println!("Interrupted at step {}", st.steps);
-    } else {
+    if !st.stop_requested(&running) {
         println!("Safety phase complete at step {} (max_steps: {max_steps})", st.steps);
         run_liveness_phase(
             &mut sim,
@@ -1961,6 +1979,9 @@ fn run_single_iteration(
             &mut pending_bounces,
             &running,
         );
+    }
+    if st.interrupted {
+        println!("Interrupted at step {}", st.steps);
     }
 
     let metrics = cluster_state.lock().unwrap().get_all_metrics();
@@ -1985,6 +2006,23 @@ mod tests {
     use turmoil::net::TcpStream;
 
     use super::*;
+
+    #[test]
+    fn cancelled_iteration_is_not_a_completed_pass() {
+        let seed = 812;
+        let max_steps = 10_000;
+        let derived = DerivedConfig::from_seed(seed, max_steps, StorageMode::Durable);
+
+        tracing::info!(seed, "Stop before the first simulation tick");
+        {
+            let running = Arc::new(AtomicBool::new(false));
+            let result = run_single_iteration(seed, &derived, max_steps, running);
+            assert!(result.interrupted);
+            assert!(result.violations.is_empty());
+            assert_eq!(result.steps_completed, 0);
+            assert_eq!(result.invariant_checks, 0);
+        }
+    }
 
     #[test]
     fn healing_removes_latency_that_exceeds_the_rpc_deadline() -> turmoil::Result {
