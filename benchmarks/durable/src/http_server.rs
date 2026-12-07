@@ -111,6 +111,23 @@ where D: Send + Sync + 'static
         self
     }
 
+    /// Add a POST route whose handler may fail with no reply to send, as
+    /// `app_http::Server::post_fallible` does: an `Err` gets `500 Internal Server Error` and its
+    /// message, an `Ok` the JSON of `Resp`. Only the RocksDB backend has such handlers.
+    #[cfg(any(feature = "rocks", test))]
+    pub(crate) fn post_fallible<Req, Resp, Err, Fut, F>(mut self, path: impl Into<String>, handler: F) -> Self
+    where
+        Req: DeserializeOwned + Send + 'static,
+        Resp: Serialize + Send + 'static,
+        Err: Display + Send + 'static,
+        Fut: Future<Output = Result<Resp, Err>> + Send + 'static,
+        F: Fn(Arc<D>, Req) -> Fut + Send + Sync + 'static,
+    {
+        let route = wrap(self.app.clone(), handler, fallible_response);
+        Arc::make_mut(&mut self.routes).insert((Method::POST, normalize_path(path)), route);
+        self
+    }
+
     pub(crate) async fn run(self, addr: impl Into<String>) -> std::io::Result<()> {
         let addr = addr.into();
         let listener = TcpListener::bind(&addr).await?;
@@ -217,6 +234,19 @@ where
     }
 }
 
+/// Answer an error with a server error, and a reply with its JSON.
+#[cfg(any(feature = "rocks", test))]
+fn fallible_response<Resp, Err>(result: Result<Resp, Err>) -> Response<Full<Bytes>>
+where
+    Resp: Serialize,
+    Err: Display,
+{
+    match result {
+        Ok(reply) => json_response(&reply),
+        Err(e) => internal_server_error(e),
+    }
+}
+
 async fn handle(routes: Routes, req: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infallible> {
     let key = (req.method().clone(), req.uri().path().to_string());
     let Some(handler) = routes.get(&key).cloned() else {
@@ -304,6 +334,27 @@ mod tests {
         let body = response.into_body().collect().await.unwrap();
         let bytes = body.to_bytes();
         assert_eq!(b"response encoding failed".as_slice(), bytes.as_ref());
+    }
+
+    #[tokio::test]
+    async fn fallible_routes_answer_an_error_with_a_server_error() {
+        let server = Server::new(Arc::new(())).post_fallible("/read", |_app: Arc<()>, key: String| async move {
+            match key.as_str() {
+                "broken" => Err("the read failed"),
+                _ => Ok(Ok::<_, String>(key)),
+            }
+        });
+        let route = server.routes[&(Method::POST, "/read".to_string())].clone();
+
+        let response = route(Bytes::from_static(br#""value""#)).await;
+        assert_eq!(StatusCode::OK, response.status());
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(br#"{"Ok":"value"}"#.as_slice(), body.as_ref());
+
+        let response = route(Bytes::from_static(br#""broken""#)).await;
+        assert_eq!(StatusCode::INTERNAL_SERVER_ERROR, response.status());
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(b"the read failed".as_slice(), body.as_ref());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

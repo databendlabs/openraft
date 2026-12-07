@@ -52,18 +52,22 @@ fn http(app: Arc<rocks::app::App>) -> Server<rocks::app::App> {
         .benchmark_routes(serde_json::json!({"backend":"rocks",
             "durability":"sync_RocksDB_log_and_state_machine_batches", "state_machine":"persistent_RocksDB",
             "snapshots":"checkpoint", "apply_delay_us":0}))
-        .post("/read", rocks::http_api::read)
-        .post_raft("/linearizable_read", rocks::http_api::linearizable_read)
-        .post("/follower_read", follower_read)
+        .post_fallible("/read", rocks::http_api::read)
+        .post_fallible("/linearizable_read", rocks::http_api::linearizable_read)
+        .post_fallible("/follower_read", follower_read)
 }
 
+/// Read `key` as `/read` does, once this node may serve follower reads. A node that is not ready
+/// gets the JSON of the refusal; a failed read a server error.
 async fn follower_read(
     app: Arc<rocks::app::App>,
     key: String,
-) -> Result<types_kv::Response, app_http::FollowerReadError<rocks::TypeConfig>> {
-    app.ensure_follower_read_ready(app_http::FOLLOWER_READ_TIMEOUT).await?;
-    let response = rocks::http_api::read(app, key).await.expect("infallible read handler");
-    Ok(response)
+) -> Result<Result<types_kv::Response, app_http::FollowerReadError<rocks::TypeConfig>>, rocks::ReadError> {
+    if let Err(refused) = app.ensure_follower_read_ready(app_http::FOLLOWER_READ_TIMEOUT).await {
+        return Ok(Err(refused));
+    }
+    let Ok(response) = rocks::http_api::read(app, key).await?;
+    Ok(Ok(response))
 }
 
 #[cfg(test)]
