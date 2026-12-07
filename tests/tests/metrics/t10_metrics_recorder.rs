@@ -117,7 +117,7 @@ async fn test_metrics_recorder_all_fields() -> Result<()> {
     let config = Config {
         enable_heartbeat: false,
         enable_elect: false,
-        snapshot_policy: openraft::SnapshotPolicy::LogsSinceLast(5),
+        snapshot_policy: openraft::SnapshotPolicy::Never,
         max_in_snapshot_log_to_keep: 0,
         purge_batch_size: 1,
         ..Default::default()
@@ -159,15 +159,16 @@ async fn test_metrics_recorder_all_fields() -> Result<()> {
     leader.trigger().snapshot().await?;
     router.wait(&leader_id).snapshot(log_id(1, leader_id, log_index), "snapshot").await?;
 
-    // --- Trigger purge ---
-    // This should trigger set_purged_index
-    tracing::info!(log_index, "--- trigger purge");
-    leader.trigger().purge_log(log_index).await?;
-    router.wait(&leader_id).purged(Some(log_id(1, leader_id, log_index)), "purged").await?;
+    tracing::info!(leader_id, log_index, "--- wait for the final purge and recorder update");
+    {
+        leader.trigger().purge_log(log_index).await?;
+        router.wait(&leader_id).purged(Some(log_id(1, leader_id, log_index)), "purged").await?;
 
-    let purged_events = recorder.purged_events.wait(1).await?;
-    let observed = purged_events.last().copied();
-    assert_eq!(Some(log_index), observed, "recorder observed the purged index");
+        // The purge callback runs after the other index gauges in the same report.
+        let purged_events = recorder.purged_events.wait(1).await?;
+        let observed = purged_events.last().copied();
+        assert_eq!(Some(log_index), observed, "recorder observed the purged index");
+    }
 
     // --- Verify metrics ---
     tracing::info!("--- verifying metrics");
@@ -208,10 +209,10 @@ async fn test_metrics_recorder_all_fields() -> Result<()> {
     );
 
     assert!(term >= 1, "current_term should be at least 1, got {}", term);
-    assert!(last_log > 0, "last_log_index should be > 0, got {}", last_log);
-    assert!(committed > 0, "committed_index should be > 0, got {}", committed);
-    assert!(applied > 0, "applied_index should be > 0, got {}", applied);
-    assert!(snapshot > 0, "snapshot_index should be > 0, got {}", snapshot);
+    assert_eq!(log_index, last_log, "last_log_index should reach the final write");
+    assert_eq!(log_index, committed, "committed_index should reach the final write");
+    assert_eq!(log_index, applied, "applied_index should reach the final write");
+    assert_eq!(log_index, snapshot, "snapshot_index should reach the final write");
     assert_eq!(
         log_index, purged,
         "purged_index should be the purged log, got {}",
