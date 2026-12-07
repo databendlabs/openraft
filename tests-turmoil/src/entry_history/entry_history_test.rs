@@ -44,25 +44,80 @@ fn replication_and_new_leader_ids_preserve_identity() {
     assert_eq!(violations, Vec::<String>::new());
 }
 
-#[test]
-fn entry_lost_before_reaching_another_node_may_be_reissued() {
-    let mut history = EntryHistory::default();
+#[tokio::test]
+async fn entry_lost_before_reaching_another_node_may_be_reissued() {
+    let history = Arc::new(Mutex::new(EntryHistory::default()));
+    let model = StorageModel {
+        async_flush: true,
+        ..StorageModel::baseline()
+    };
+    let mut leader = Arc::new(LogStore::new(model, 0).with_history(1, history.clone()));
+    leader.pause_flush(true);
     let lost = entry();
-    history.record(1, &lost);
-    let mut reissued = lost.clone();
-    reissued.payload = EntryPayload::Blank;
-    history.record(1, &reissued);
-    history.record(2, &reissued);
-    let violations = history.drain_violations();
-    assert_eq!(violations, Vec::<String>::new());
 
-    history.record(3, &lost);
-    let expected = format!(
-        "LogIdReused: T1-N1.7 held by nodes {{1, 2}}: blank; now on n3: {:?}",
-        lost.payload
-    );
-    let violations = history.drain_violations();
-    assert_eq!(violations, vec![expected]);
+    tracing::info!(log_id = %lost.log_id, "Lose an unflushed entry on n1 during power loss");
+    {
+        leader.append([lost.clone()], IOFlushed::noop()).await.unwrap();
+        assert_eq!(leader.try_get_log_entries(..).await.unwrap(), vec![lost.clone()]);
+        leader.crash(true);
+        assert!(leader.try_get_log_entries(..).await.unwrap().is_empty());
+    }
+
+    tracing::info!(log_id = %lost.log_id, "Allow n1 to reissue the lost entry and n2 to replicate it");
+    {
+        let mut reissued = lost.clone();
+        reissued.payload = EntryPayload::Blank;
+        leader.append([reissued.clone()], IOFlushed::noop()).await.unwrap();
+        let mut history = history.lock().unwrap();
+        history.record(2, &reissued);
+        assert!(history.drain_violations().is_empty());
+    }
+
+    tracing::info!(log_id = %lost.log_id, "Report the original payload appearing on n3");
+    {
+        let mut history = history.lock().unwrap();
+        history.record(3, &lost);
+        let expected = format!(
+            "LogIdReused: T1-N1.7 held by nodes {{1, 2}}: blank; now on n3: {:?}",
+            lost.payload
+        );
+        assert_eq!(history.drain_violations(), vec![expected]);
+    }
+}
+
+#[tokio::test]
+async fn retained_local_entry_may_not_be_replaced() {
+    for power_loss in [None, Some(false), Some(true)] {
+        let history = Arc::new(Mutex::new(EntryHistory::default()));
+        let model = StorageModel {
+            async_flush: power_loss == Some(false),
+            ..StorageModel::baseline()
+        };
+        let mut leader = Arc::new(LogStore::new(model, 0).with_history(1, history.clone()));
+        leader.pause_flush(true);
+        let first = entry();
+
+        tracing::info!(log_id = %first.log_id, ?power_loss, "Keep the original entry readable on n1");
+        {
+            leader.append([first.clone()], IOFlushed::noop()).await.unwrap();
+            if let Some(power_loss) = power_loss {
+                leader.crash(power_loss);
+            }
+            assert_eq!(leader.try_get_log_entries(..).await.unwrap(), vec![first.clone()]);
+        }
+
+        tracing::info!(log_id = %first.log_id, "Report n1 replacing the retained payload");
+        {
+            let mut replacement = first.clone();
+            replacement.payload = EntryPayload::Blank;
+            leader.append([replacement], IOFlushed::noop()).await.unwrap();
+            let expected = format!(
+                "LogIdReused: T1-N1.7 held by nodes {{1}}: {:?}; now on n1: blank",
+                first.payload
+            );
+            assert_eq!(history.lock().unwrap().drain_violations(), vec![expected]);
+        }
+    }
 }
 
 #[test]
