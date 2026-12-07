@@ -1367,85 +1367,80 @@ where
         self.send_satisfied_responds();
         self.flush_notifications().await?;
 
-        loop {
-            // Batch commands for better I/O performance (e.g., merge consecutive AppendEntries)
-            self.engine.output.sched_commands(&self.config);
+        'commands: loop {
+            while self.engine.output.len() != 0 {
+                // Batch commands for better I/O performance (e.g., merge consecutive AppendEntries)
+                self.engine.output.sched_commands(&self.config);
 
-            let Some(cmd) = self.engine.output.pop_command() else {
+                let Some(cmd) = self.engine.output.pop_command() else {
+                    break;
+                };
+
+                let res = self.run_command(cmd).await?;
+
+                let Some(cmd) = res else {
+                    self.flush_notifications().await?;
+                    continue;
+                };
+
+                // cmd is returned, means it can not be executed now, postpone it.
+
+                tracing::debug!(
+                    "RAFT_stats id={:<2}    cmd: postpone command: {}, pending: {}",
+                    self.id,
+                    cmd,
+                    self.engine.output.len()
+                );
+
+                if self.engine.output.postpone_command(cmd).is_ok() {
+                    continue;
+                }
+
+                // cmd is put back to the front of the queue. quit the loop
+
+                if tracing::enabled!(Level::DEBUG) {
+                    for c in self.engine.output.iter_commands().take(8) {
+                        tracing::debug!("postponed, first 8 queued commands: {:?}", c);
+                    }
+                }
+
+                // A command must be postponed, but progress driven command may be ready to run.
+                // Thus, we do not return, but find progress driven commands to run.
                 break;
-            };
-
-            let res = self.run_command(cmd).await?;
-
-            let Some(cmd) = res else {
-                self.flush_notifications().await?;
-                continue;
-            };
-
-            // cmd is returned, means it can not be executed now, postpone it.
-
-            tracing::debug!(
-                "RAFT_stats id={:<2}    cmd: postpone command: {}, pending: {}",
-                self.id,
-                cmd,
-                self.engine.output.len()
-            );
-
-            if self.engine.output.postpone_command(cmd).is_ok() {
-                continue;
             }
 
-            // cmd is put back to the front of the queue. quit the loop
+            // A postponed purge can consume notifications while flushing its response too.
+            let mut ran_postponed = false;
+            while let Some(cmd) = self.engine.output.pop_postponed_command() {
+                if let Some(cmd) = self.run_command(cmd).await? {
+                    self.engine.output.prepend_postponed_command(cmd);
+                    break;
+                }
 
-            if tracing::enabled!(Level::DEBUG) {
-                for c in self.engine.output.iter_commands().take(8) {
-                    tracing::debug!("postponed, first 8 queued commands: {:?}", c);
+                ran_postponed = true;
+                self.flush_notifications().await?;
+            }
+
+            // Retry queued work after a progress-driven send consumes notifications.
+            while let Some(cmd) = self.engine.next_progress_driven_command() {
+                tracing::debug!("RAFT_event id={:<2}    progress_driven cmd: {}", self.id, cmd);
+                let res: Option<Command<C, SM>> = self.run_command(cmd).await?;
+                debug_assert!(res.is_none(), "progress driven command should always be executed");
+                self.flush_notifications().await?;
+                if self.engine.output.len() != 0 || !self.engine.output.postponed_commands.is_empty() {
+                    continue 'commands;
                 }
             }
-
-            // A command must be postponed, but progress driven command may be ready to run.
-            // Thus, we do not return, but find progress driven commands to run.
-            break;
-        }
-
-        // Retry postponed commands once per run, after the main queue.
-        self.run_postponed_commands().await?;
-
-        // Progress driven commands run at last because some command may generate progress changes.
-        self.run_progress_driven_command().await?;
-
-        Ok(())
-    }
-
-    /// Run ready commands from [`EngineOutput::postponed_commands`] in FIFO order, stopping at the
-    /// first command whose condition is not met.
-    ///
-    /// Postponed commands may wait indefinitely without blocking the main command queue.
-    ///
-    /// [`EngineOutput::postponed_commands`]: crate::engine::EngineOutput::postponed_commands
-    async fn run_postponed_commands(&mut self) -> Result<(), Fatal<C>> {
-        while let Some(cmd) = self.engine.output.pop_postponed_command() {
-            if let Some(cmd) = self.run_command(cmd).await? {
-                self.engine.output.prepend_postponed_command(cmd);
+            if !ran_postponed || self.engine.output.len() == 0 {
                 break;
             }
-
-            self.flush_notifications().await?;
         }
 
-        Ok(())
-    }
-
-    /// Run all commands that are automatically generated by progress changes.
-    async fn run_progress_driven_command(&mut self) -> Result<(), Fatal<C>> {
-        while let Some(cmd) = self.engine.next_progress_driven_command() {
-            tracing::debug!("RAFT_event id={:<2}    progress_driven cmd: {}", self.id, cmd);
-
-            // IO progress generated command is always ready to run. no need to postpone.
-            let res: Option<Command<C, SM>> = self.run_command(cmd).await?;
-            debug_assert!(res.is_none(), "progress driven command should always be executed");
-
-            self.flush_notifications().await?;
+        // Only apply/snapshot replies can become ready here. Log I/O completions
+        // are consumed outside the command runner.
+        let pending = &self.engine.output.pending_responds;
+        if !pending.on_apply.is_empty() || !pending.on_snapshot.is_empty() {
+            self.send_satisfied_responds();
         }
 
         Ok(())
@@ -3456,3 +3451,6 @@ mod tests {
         assert_eq!(timeout(VoteRequestKind::PreVote), "timeout after 5ms when PreVote 1->2");
     }
 }
+
+#[cfg(test)]
+mod command_test;
