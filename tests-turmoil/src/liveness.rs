@@ -3,9 +3,9 @@
 //! After the safety phase, the fuzzer removes every fault (partitions, holds,
 //! latency, loss, crashes) and requires the cluster to *completely heal*: one
 //! leader, a settled (non-joint) membership, and every member holding an
-//! identical, fully-applied log and state machine. A cluster that cannot reach
-//! this state without faults has a liveness bug (stuck replication, dead-end
-//! progress state, election live-lock, ...).
+//! identical, fully-applied log and state machine, including the last applied
+//! membership. A cluster that cannot reach this state without faults has a
+//! liveness bug (stuck replication, dead-end progress state, election live-lock, ...).
 
 use std::collections::BTreeSet;
 
@@ -75,6 +75,7 @@ pub fn check_converged(snapshots: &[(NodeId, FullNodeSnapshot)]) -> Result<Conve
         ));
     }
 
+    let leader_membership = &ls.sm.last_membership;
     for member in &members {
         let Some((_, s)) = snapshots.iter().find(|(id, _)| id == member) else {
             return Err(format!("member n{member} is not running"));
@@ -100,6 +101,12 @@ pub fn check_converged(snapshots: &[(NodeId, FullNodeSnapshot)]) -> Result<Conve
         if s.sm.data != ls.sm.data {
             return Err(format!(
                 "member n{member} state machine data differs from leader n{leader}"
+            ));
+        }
+        let member_membership = &s.sm.last_membership;
+        if member_membership != leader_membership {
+            return Err(format!(
+                "member n{member} applied membership {member_membership} != leader n{leader}'s {leader_membership}"
             ));
         }
     }
@@ -147,6 +154,7 @@ mod tests {
 
         let mut sm = StateMachineData {
             last_applied: applied,
+            last_membership: raft.membership_config.as_ref().clone(),
             ..Default::default()
         };
         sm.data.insert("k".to_string(), ValueMeta {
@@ -274,5 +282,41 @@ mod tests {
         ];
         let err = check_converged(&snapshots).unwrap_err();
         assert!(err.contains("data differs"), "{err}");
+    }
+
+    #[test]
+    fn diverged_applied_membership_rejected() {
+        let applied = Some(log_id(2, 1, 10));
+        let mut snapshots = [
+            node(1, ServerState::Leader, vec![vec![1, 2]], vec![3], applied, "v"),
+            node(2, ServerState::Follower, vec![vec![1, 2]], vec![3], applied, "v"),
+            node(3, ServerState::Learner, vec![vec![1, 2]], vec![3], applied, "v"),
+        ];
+        let expected = snapshots[0].1.sm.last_membership.clone();
+
+        tracing::info!(?applied, "Reject n2's different voters at the same membership log ID");
+        {
+            let membership = crate::typ::majority_membership(vec![BTreeSet::from([1])], vec![2, 3]);
+            let divergent = StoredMembership::new(*expected.log_id(), membership);
+            let want = format!("member n2 applied membership {divergent} != leader n1's {expected}");
+            snapshots[1].1.sm.last_membership = divergent;
+            let err = check_converged(&snapshots).unwrap_err();
+            assert_eq!(err, want);
+        }
+
+        tracing::info!(?applied, "Reject n3's matching config at a different membership log ID");
+        {
+            snapshots[1].1.sm.last_membership = expected.clone();
+            snapshots[2].1.sm.last_membership =
+                StoredMembership::new(Some(log_id(1, 1, 2)), expected.membership().clone());
+            let err = check_converged(&snapshots).unwrap_err();
+            assert!(err.contains("member n3 applied membership"), "{err}");
+        }
+
+        tracing::info!(?applied, "Accept the cluster once all applied memberships agree");
+        {
+            snapshots[2].1.sm.last_membership = expected;
+            assert!(check_converged(&snapshots).is_ok());
+        }
     }
 }

@@ -9,6 +9,7 @@ use super::CLeaderId;
 use crate::typ::NodeId;
 
 /// A single safety-property violation.
+#[openraft::macros::since(version = "0.10.3", change = "Identify divergent state machine components")]
 #[openraft::macros::since(
     version = "0.10.3",
     change = "Report absent commit and applied indices in regressions"
@@ -45,8 +46,12 @@ pub enum InvariantViolation {
     },
 
     /// State Machine Safety (Paper §3.6.3):
-    /// two nodes applied the same index but have divergent state machine state.
-    StateMachineDivergence { index: u64, nodes: Vec<NodeId> },
+    /// two nodes have the same applied log ID but differ in data or stored membership.
+    StateMachineDivergence {
+        index: u64,
+        nodes: Vec<NodeId>,
+        component: &'static str,
+    },
 
     /// Committed On Quorum (Vanlightly `CommittedEntriesReachMajority`):
     /// a leader's recently-committed entry is not replicated on a write quorum
@@ -151,10 +156,14 @@ impl std::fmt::Display for InvariantViolation {
                 "LeaderCompleteness: leader n{leader}@{leader_id} is missing \
                  committed index {missing_index} (committed by {committed_by})"
             ),
-            Self::StateMachineDivergence { index, nodes } => {
+            Self::StateMachineDivergence {
+                index,
+                nodes,
+                component,
+            } => {
                 write!(
                     f,
-                    "StateMachineSafety: divergent state at applied index {index} across {nodes:?}"
+                    "StateMachineSafety: divergent {component} at applied index {index} across {nodes:?}"
                 )
             }
             Self::CommittedNotOnQuorum {
