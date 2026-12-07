@@ -25,8 +25,9 @@ use crate::fixtures::ut_harness;
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
 async fn client_writes() -> Result<()> {
+    let snapshot_threshold = 500;
     let config = Config {
-        snapshot_policy: SnapshotPolicy::LogsSinceLast(500),
+        snapshot_policy: SnapshotPolicy::LogsSinceLast(snapshot_threshold),
         // The write load is heavy in this test, need a relatively long timeout.
         election_timeout_min: 500,
         election_timeout_max: 1000,
@@ -84,7 +85,7 @@ async fn client_writes() -> Result<()> {
 
     tracing::info!(
         log_index,
-        "--- verify every node persisted and applied the complete workload"
+        "--- verify each node's persisted log, applied state, and published snapshot"
     );
     {
         for id in [0, 1, 2] {
@@ -99,10 +100,18 @@ async fn client_writes() -> Result<()> {
             let (last_applied, _) = sm.applied_state().await?;
             assert_eq!(Some(log_id(1, 0, log_index)), last_applied);
 
+            router.wait(&id).metrics(|m| m.snapshot.is_some(), "snapshot published").await?;
             let snap = sm.get_current_snapshot().await?.unwrap();
             let snap_log_id = snap.meta.last_log_id.unwrap();
-            assert!(snap_log_id.index() >= 450);
-            assert!(snap_log_id.index() < 600);
+            // Log index 0 counts toward the first snapshot threshold.
+            assert!(
+                snap_log_id.index() >= snapshot_threshold - 1,
+                "node {id}: {snap_log_id}"
+            );
+            assert!(
+                snap_log_id.index() <= last_applied.unwrap().index(),
+                "node {id}: {snap_log_id}"
+            );
             assert_eq!(1, snap_log_id.committed_leader_id().term);
         }
     }
