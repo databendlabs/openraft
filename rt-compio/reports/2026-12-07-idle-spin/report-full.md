@@ -6,6 +6,12 @@ changes for a hand-off into a runtime and for writes to a 3-node Raft cluster on
 [`benchmarks/compio-idle-spin`](../../../benchmarks/compio-idle-spin/README.md) at `58299e1b` on
 2026-12-07.
 
+No delay is injected. RPCs go through in-process channels, and the log is in memory and syncs
+nothing, so a write's round trip is a few µs of work plus the wake-ups of the threads it passes
+through, the part the window removes. The gains below are a best case: where a reply or an
+`fsync` takes longer than the window, the runtime blocks before it arrives, and less is left to
+save.
+
 ## Summary
 
 - **A hand-off into a spinning runtime takes 1 µs instead of 12 µs.** While the gap since the

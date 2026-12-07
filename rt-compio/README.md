@@ -28,6 +28,8 @@ every burst of work, so it suits a thread that owns its core; it is off by defau
 while `CompioRuntime::block_on` runs, not to a runtime started with `#[compio::main]`.
 
 On an 8-vCPU KVM guest, a 50 µs window gave a 3-node cluster on Compio, one runtime thread per
-node, 3.0 times the writes per second with one client and 1.7 times with 16. It cost about one
+node, 3.0 times the writes per second with one client and 1.7 times with 16. That cluster had no
+network or disk delay, so its writes were mostly thread wake-ups: this is a best case, and a
+reply or an `fsync` that takes longer than the window leaves less to save. It cost about one
 more core while writes flowed, and 0.15% more of a core on the leader of an idle cluster. See
 [the report](reports/2026-12-07-idle-spin/report-full.md).

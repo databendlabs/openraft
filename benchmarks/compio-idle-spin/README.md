@@ -17,6 +17,9 @@ and each run prints one JSON line.
   in a closed loop. The run reports writes/s, latency percentiles, and the CPU time of each node
   thread and how often it blocked.
 
+Neither part simulates network latency or a disk sync. A write's round trip is a few µs of work
+plus thread wake-ups, which is what the window removes, so the results are a best case for it.
+
 CPU time and blocks come from each thread's POSIX CPU-time clock and its voluntary context
 switches in `/proc`, so they are zero off Linux. Compio uses io_uring on Linux.
 
