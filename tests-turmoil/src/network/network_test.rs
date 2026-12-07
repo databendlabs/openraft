@@ -1,5 +1,4 @@
-//! Tests that a [`TurmoilConnection`] call that does not finish its exchange, because it was
-//! canceled, dropped, or timed out, leaves no byte of that exchange to the next call.
+//! Tests the frame budget and stream reuse rules of [`TurmoilConnection`].
 //!
 //! A scripted server answers each snapshot with a vote whose term is the snapshot's last log
 //! index, so a reply names the snapshot it acknowledges even though every request carries the
@@ -9,6 +8,7 @@ use std::future::Future;
 use std::future::pending;
 use std::io;
 use std::io::Cursor;
+use std::io::ErrorKind;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -26,10 +26,13 @@ use tokio::io::AsyncWriteExt;
 use turmoil::net::TcpListener;
 use turmoil::net::TcpStream;
 
+use super::MAX_FRAME_LEN;
 use super::SnapshotRequest;
 use super::TurmoilConnection;
 use super::TurmoilNetwork;
+use super::decode_frame_len;
 use super::deser;
+use super::encode_frame_len;
 use super::ser;
 use crate::typ::*;
 
@@ -42,6 +45,9 @@ const HALF_SENT_REPLY: u64 = 20;
 
 /// The server closes the connection after it replies to the snapshot at this index.
 const LAST_ON_CONNECTION: u64 = 30;
+
+/// The server replies to this snapshot with only an out-of-budget length header.
+const OVERSIZED_REPLY: u64 = 40;
 
 /// How long the server holds back a reply: longer than the client waits before it gives up on the
 /// call, shorter than [`PATIENT`], so a stale reply on a reused stream reaches the next call.
@@ -104,6 +110,7 @@ async fn serve(mut stream: TcpStream) -> io::Result<()> {
         frame.extend(reply);
 
         match index {
+            OVERSIZED_REPLY => stream.write_u32(MAX_FRAME_LEN + 1).await?,
             HELD_REPLY => {
                 tokio::time::sleep(HOLD).await;
                 stream.write_all(&frame).await?;
@@ -148,6 +155,19 @@ where
 }
 
 #[test]
+fn frame_length_limit_is_inclusive() {
+    let limit = usize::try_from(MAX_FRAME_LEN).unwrap();
+    assert_eq!(encode_frame_len(limit).unwrap(), MAX_FRAME_LEN);
+    assert_eq!(decode_frame_len(MAX_FRAME_LEN).unwrap(), limit);
+    assert_eq!(encode_frame_len(limit + 1).unwrap_err().kind(), ErrorKind::InvalidData);
+    assert_eq!(
+        decode_frame_len(MAX_FRAME_LEN + 1).unwrap_err().kind(),
+        ErrorKind::InvalidData
+    );
+    assert_eq!(encode_frame_len(usize::MAX).unwrap_err().kind(), ErrorKind::InvalidData);
+}
+
+#[test]
 fn successful_exchanges_reuse_the_connection() {
     simulate(|mut conn, accepted| async move {
         for index in [1, 2] {
@@ -155,6 +175,56 @@ fn successful_exchanges_reuse_the_connection() {
             assert_eq!(resp, ack(index));
         }
         assert_eq!(accepted.load(Ordering::SeqCst), 1);
+        Ok(())
+    });
+}
+
+#[test]
+fn oversized_request_leaves_the_cached_connection_untouched() {
+    simulate(|mut conn, accepted| async move {
+        tracing::info!("cache the connection after a small snapshot");
+        {
+            assert_eq!(send(&mut conn, 1, pending(), PATIENT).await?, ack(1));
+        }
+
+        tracing::info!("reject snapshot 2 locally because its data plus metadata exceeds the frame budget");
+        {
+            let mut oversized = snapshot(2);
+            oversized.snapshot.get_mut().resize(usize::try_from(MAX_FRAME_LEN).unwrap(), 0);
+            let result = conn.full_snapshot(Vote::new(1, 1), oversized, pending(), RPCOption::new(PATIENT)).await;
+            assert!(matches!(result, Err(StreamingError::Unreachable(_))), "got: {result:?}");
+            assert!(conn.stream.is_some());
+        }
+
+        tracing::info!("send snapshot 3 on the same, still synchronized connection");
+        {
+            assert_eq!(send(&mut conn, 3, pending(), PATIENT).await?, ack(3));
+            assert_eq!(accepted.load(Ordering::SeqCst), 1);
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn oversized_reply_is_rejected_without_waiting_for_its_payload() {
+    simulate(|mut conn, accepted| async move {
+        tracing::info!("reject the length header for snapshot {OVERSIZED_REPLY} before the RPC deadline");
+        {
+            let start = turmoil::elapsed();
+            let result = send(&mut conn, OVERSIZED_REPLY, pending(), GIVE_UP).await;
+            assert!(matches!(result, Err(StreamingError::Unreachable(_))), "got: {result:?}");
+            assert!(turmoil::elapsed() - start < RPCOption::new(GIVE_UP).soft_ttl());
+            assert!(conn.stream.is_none());
+            assert_eq!(accepted.load(Ordering::SeqCst), 1);
+        }
+
+        let next = OVERSIZED_REPLY + 1;
+        tracing::info!("send snapshot {next} on a fresh connection");
+        {
+            let resp = send(&mut conn, next, pending(), PATIENT).await?;
+            assert_eq!(resp, ack(next));
+            assert_eq!(accepted.load(Ordering::SeqCst), 2);
+        }
         Ok(())
     });
 }

@@ -25,6 +25,9 @@ use turmoil::net::TcpStream;
 use self::append_reply::AppendReply;
 use crate::typ::*;
 
+/// Payload budget for both directions, with room for the simulator's full snapshots.
+const MAX_FRAME_LEN: u32 = 1024 * 1024;
+
 /// RPC message types for the wire protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -45,6 +48,27 @@ pub struct SnapshotRequest {
 
 fn to_unreachable(e: &(impl std::error::Error + 'static)) -> RPCError<TypeConfig> {
     RPCError::Unreachable(Unreachable::new(e))
+}
+
+fn check_frame_len(len: u32) -> io::Result<()> {
+    if len > MAX_FRAME_LEN {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            format!("RPC frame length {len} exceeds the {MAX_FRAME_LEN}-byte limit"),
+        ));
+    }
+    Ok(())
+}
+
+fn encode_frame_len(len: usize) -> io::Result<u32> {
+    let len = u32::try_from(len).map_err(|e| io::Error::new(ErrorKind::InvalidData, e))?;
+    check_frame_len(len)?;
+    Ok(len)
+}
+
+fn decode_frame_len(len: u32) -> io::Result<usize> {
+    check_frame_len(len)?;
+    usize::try_from(len).map_err(|e| io::Error::new(ErrorKind::InvalidData, e))
 }
 
 /// Network factory that creates turmoil-based connections.
@@ -108,7 +132,8 @@ impl TurmoilConnection {
 
         let was_connected = self.stream.is_some();
         match self.send_payload(rpc_type, &payload).await {
-            Err(_) if was_connected => self.send_payload(rpc_type, &payload).await,
+            // A locally rejected payload leaves the cached stream untouched.
+            Err(_) if was_connected && self.stream.is_none() => self.send_payload(rpc_type, &payload).await,
             result => result,
         }
     }
@@ -124,17 +149,19 @@ impl TurmoilConnection {
     /// request.
     async fn send_payload<Resp>(&mut self, rpc_type: RpcType, payload: &[u8]) -> Result<Resp, RPCError<TypeConfig>>
     where Resp: for<'de> Deserialize<'de> {
+        let payload_len = encode_frame_len(payload.len()).map_err(|e| to_unreachable(&e))?;
         let mut stream = match self.stream.take() {
             Some(stream) => stream,
             None => TcpStream::connect(&self.addr).await.map_err(|e| to_unreachable(&e))?,
         };
 
         stream.write_u8(rpc_type as u8).await.map_err(|e| to_unreachable(&e))?;
-        stream.write_u32(payload.len() as u32).await.map_err(|e| to_unreachable(&e))?;
+        stream.write_u32(payload_len).await.map_err(|e| to_unreachable(&e))?;
         stream.write_all(payload).await.map_err(|e| to_unreachable(&e))?;
 
         let resp_len = stream.read_u32().await.map_err(|e| to_unreachable(&e))?;
-        let mut resp_buf = vec![0u8; resp_len as usize];
+        let resp_len = decode_frame_len(resp_len).map_err(|e| to_unreachable(&e))?;
+        let mut resp_buf = vec![0u8; resp_len];
         stream.read_exact(&mut resp_buf).await.map_err(|e| to_unreachable(&e))?;
 
         let resp = bincode::deserialize(&resp_buf).map_err(|e| to_unreachable(&*e))?;
@@ -217,8 +244,8 @@ pub async fn handle_rpc(raft: Arc<Raft>, mut stream: TcpStream) -> io::Result<()
             Err(e) => return Err(e),
         };
 
-        let len = stream.read_u32().await?;
-        let mut payload = vec![0u8; len as usize];
+        let len = decode_frame_len(stream.read_u32().await?)?;
+        let mut payload = vec![0u8; len];
         stream.read_exact(&mut payload).await?;
 
         let response: Vec<u8> = match rpc_type {
@@ -251,7 +278,7 @@ pub async fn handle_rpc(raft: Arc<Raft>, mut stream: TcpStream) -> io::Result<()
             }
         };
 
-        stream.write_u32(response.len() as u32).await?;
+        stream.write_u32(encode_frame_len(response.len())?).await?;
         stream.write_all(&response).await?;
     }
 }
