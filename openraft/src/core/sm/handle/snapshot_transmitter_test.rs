@@ -370,15 +370,23 @@ fn spawn_transmitter(
 }
 
 /// Unwrap `notification`, which must be the progress that credits node 1 with a matching log
-/// id, into that log id and the inflight id it answers.
+/// id, into that log id and the inflight id it answers. The progress also carries the send time
+/// of the transfer, which reports node 1 reachable, so no `HeartbeatProgress` comes with it.
 fn expect_matching(notification: Option<Notification<C>>) -> (Option<LogIdOf<C>>, Option<InflightId>) {
     let Some(Notification::ReplicationProgress {
-        progress, inflight_id, ..
+        progress,
+        inflight_id,
+        sending_time,
+        ..
     }) = notification
     else {
         panic!("expect a replication progress, got: {}", notification.display());
     };
     assert_eq!(1, progress.target);
+    let Some(sending_time) = sending_time else {
+        panic!("expect the transfer's send time with its progress");
+    };
+    assert_eq!(0, sending_time.heartbeat_round);
     let Ok(ReplicationResult(Ok(matching))) = progress.result else {
         panic!("expect a matching log id, got: {:?}", progress.result);
     };
@@ -397,16 +405,8 @@ fn successful_transfer_credits_the_sent_snapshot() {
             h.snapshot_request().await.send(Some(snapshot(5))).unwrap();
         }
 
-        tracing::info!("--- the transmitter reports node 1 reachable, then credits it with log 5");
+        tracing::info!("--- the transmitter credits node 1 with log 5 and the transfer's send time");
         {
-            let notification = h.next_notification().await;
-            let heartbeat = matches!(notification, Some(Notification::HeartbeatProgress { target: 1, .. }));
-            assert!(
-                heartbeat,
-                "expect a heartbeat progress, got: {}",
-                notification.display()
-            );
-
             let (matching, inflight_id) = expect_matching(h.next_notification().await);
             assert_eq!(Some(log_id(1, 0, 5)), matching);
             assert_eq!(Some(InflightId::new(7)), inflight_id);
@@ -460,14 +460,6 @@ fn failed_transfer_credits_nothing() {
 
         tracing::info!("--- the transfer of the snapshot through log 8 succeeds and credits log 8");
         {
-            let notification = h.next_notification().await;
-            let heartbeat = matches!(notification, Some(Notification::HeartbeatProgress { target: 1, .. }));
-            assert!(
-                heartbeat,
-                "expect a heartbeat progress, got: {}",
-                notification.display()
-            );
-
             let (matching, inflight_id) = expect_matching(h.next_notification().await);
             assert_eq!(Some(log_id(1, 0, 8)), matching);
             assert_eq!(Some(InflightId::new(7)), inflight_id);

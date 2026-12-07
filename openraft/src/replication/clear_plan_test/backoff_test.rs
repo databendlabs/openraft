@@ -56,15 +56,9 @@ fn publish_plan(h: &Harness, attempt: u64) -> InflightId {
     plan
 }
 
-/// Wait for the report that the target acknowledged the plan `inflight_id` through `index`,
-/// skipping the heartbeat progress that comes before it.
+/// Wait for the report that the target acknowledged the plan `inflight_id` through `index`.
 async fn expect_acked(notifications: &mut MpscReceiverOf<C, Notification<C>>, inflight_id: InflightId, index: u64) {
-    let notification = loop {
-        let notification = C::timeout(TIMER_SLACK, notifications.recv()).await.unwrap().unwrap();
-        if !matches!(notification, Notification::HeartbeatProgress { .. }) {
-            break notification;
-        }
-    };
+    let notification = C::timeout(TIMER_SLACK, notifications.recv()).await.unwrap().unwrap();
 
     let acked = match &notification {
         Notification::ReplicationProgress {

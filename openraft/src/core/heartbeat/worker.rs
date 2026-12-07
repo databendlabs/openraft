@@ -191,6 +191,7 @@ where
                         hint: None,
                     },
                     inflight_id: None,
+                    sending_time: None,
                 };
 
                 self.send_notification(noti, "Seeing conflict").await?;

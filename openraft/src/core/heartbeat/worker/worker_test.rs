@@ -491,12 +491,17 @@ fn test_success_and_conflict_are_reported_once() {
                 stream_id,
                 progress,
                 inflight_id,
+                sending_time,
             } = &notifications[0]
             else {
                 panic!("expected ReplicationProgress, got: {}", notifications[0]);
             };
             assert_eq!(StreamId::new(1), *stream_id);
             assert_eq!(None, *inflight_id);
+            assert_eq!(
+                None, *sending_time,
+                "the HeartbeatProgress after it carries the send time"
+            );
             assert_eq!(2, progress.target);
             let Ok(ReplicationResult(Err(conflict))) = &progress.result else {
                 panic!("expected a conflict, got: {}", progress);

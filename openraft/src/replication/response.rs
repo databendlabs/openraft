@@ -9,9 +9,9 @@ use crate::type_config::alias::LogIdOf;
 
 /// A log or snapshot replication outcome, or a conflict reported by the heartbeat worker.
 ///
-/// [`Notification::ReplicationProgress`] carries the stream ID and optional inflight ID.
-/// Leader-clock updates use the request's send time carried separately by
-/// [`Notification::HeartbeatProgress`].
+/// [`Notification::ReplicationProgress`] carries the stream ID, the optional inflight ID, and the
+/// answered request's send time for the leader clock. The heartbeat worker reports the send time
+/// of a heartbeat separately, in a [`Notification::HeartbeatProgress`].
 ///
 /// [`Notification::ReplicationProgress`]: crate::core::notification::Notification::ReplicationProgress
 /// [`Notification::HeartbeatProgress`]: crate::core::notification::Notification::HeartbeatProgress

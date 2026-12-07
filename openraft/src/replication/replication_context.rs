@@ -213,7 +213,9 @@ where C: RaftTypeConfig
     /// Report the outcome of the payload identified by `inflight_id`, with optional conflict hints.
     ///
     /// `inflight_id` is `None` when nothing was sent that [`RaftCore`] is waiting on, such as a
-    /// bare committed-index update.
+    /// bare committed-index update. `sending_time` is when the answered request was sent, if the
+    /// answer shows that the target still accepts this leader; [`RaftCore`] advances the leader
+    /// clock with it, as for [`Self::notify_heartbeat_progress()`].
     ///
     /// [`RaftCore`]: crate::core::RaftCore
     pub(crate) async fn notify_progress(
@@ -221,6 +223,7 @@ where C: RaftTypeConfig
         result: Result<ReplicationResult<C>, String>,
         inflight_id: Option<InflightId>,
         hint: Option<ConflictHint<C>>,
+        sending_time: Option<InstantOf<C>>,
     ) {
         self.tx_notify
             .send(Notification::ReplicationProgress {
@@ -231,6 +234,7 @@ where C: RaftTypeConfig
                     hint,
                 },
                 inflight_id,
+                sending_time: sending_time.map(|time| SendStamp::new(time, 0)),
             })
             .await
             .ok();

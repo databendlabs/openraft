@@ -594,10 +594,6 @@ where
                         inflight_queue.drain_acked(&matching)
                     };
 
-                    if let Some(last) = last_acked_sending_time {
-                        self.notify_heartbeat_progress(last).await;
-                    }
-
                     acked = acked.max(Some(matching.clone()));
 
                     let greatest_acked = match &acked {
@@ -605,7 +601,7 @@ where
                         None => unreachable!("acked was just updated"),
                     };
                     let result = ReplicationResult(Ok(greatest_acked));
-                    self.notify_progress(result, None).await;
+                    self.notify_progress(result, None, last_acked_sending_time).await;
                 }
                 Err(append_err) => {
                     match append_err {
@@ -614,12 +610,8 @@ where
                                 let mut inflight_queue = inflight_queue.lock().unwrap();
                                 inflight_queue.drain_conflicted(&log_id)
                             };
-                            if let Some(sending_time) = sending_time {
-                                self.notify_heartbeat_progress(sending_time).await;
-                            }
-
                             let result = ReplicationResult(Err(log_id));
-                            self.notify_progress(result, hint).await;
+                            self.notify_progress(result, hint, sending_time).await;
                         }
                         AppendError::HigherVote(higher) => {
                             self.replication_context
@@ -654,20 +646,18 @@ where
         if self.inflight_id.is_none() {
             return;
         }
-        self.replication_context.notify_progress(Err(err.to_string()), self.inflight_id, None).await;
+        self.replication_context.notify_progress(Err(err.to_string()), self.inflight_id, None, None).await;
     }
 
     /// A successful replication implies a successful heartbeat.
     /// This method notifies [`RaftCore`] with a heartbeat progress.
     ///
-    /// A response that acknowledges or conflicts with a log is thus reported with two
-    /// notifications: this `HeartbeatProgress`, then a `ReplicationProgress`. Carrying the send
-    /// time in the `ReplicationProgress` instead, as #2603 proposes, was measured in the
-    /// [coalesced replication progress report](https://github.com/databendlabs/openraft/blob/main/benchmarks/reports/2026-12-03-coalesced-replication-progress/report-full.md):
-    /// the leader handled 35 to 40% fewer notifications and `RaftCore` was up to 5% less busy, but
-    /// writes/s and latency changed in no row of `benchmarks/minimal`. Many groups in one process,
-    /// where the CPU saving could matter, were not measured. The experiment's diff is in that
-    /// report's `results/coalesce.diff`.
+    /// A response that acknowledges or conflicts with a log carries its send time in the
+    /// `ReplicationProgress` that reports it, so it costs one notification. This one is sent only
+    /// for an answer that RaftCore needs no progress for, see [`Self::notify_progress()`]. The
+    /// [coalesced replication progress report](https://github.com/databendlabs/openraft/blob/main/benchmarks/reports/2026-12-03-coalesced-replication-progress/report-full.md)
+    /// measured the change: the leader handled 35 to 40% fewer notifications and `RaftCore` was up
+    /// to 5% less busy, with writes/s and latency unchanged.
     ///
     /// [`RaftCore`]: crate::core::RaftCore
     async fn notify_heartbeat_progress(&mut self, sending_time: InstantOf<C>) {
@@ -677,8 +667,15 @@ where
 
     /// Notify RaftCore with the success replication result (log matching or conflict).
     ///
-    /// `hint` is the conflict hint the target returned with a conflict.
-    async fn notify_progress(&mut self, replication_result: ReplicationResult<C>, hint: Option<ConflictHint<C>>) {
+    /// `hint` is the conflict hint the target returned with a conflict. `sending_time` is when the
+    /// answered request was sent, if the target answered it; the notification carries it, and
+    /// RaftCore advances the leader clock with it.
+    async fn notify_progress(
+        &mut self,
+        replication_result: ReplicationResult<C>,
+        hint: Option<ConflictHint<C>>,
+        sending_time: Option<InstantOf<C>>,
+    ) {
         tracing::debug!(
             "{}: target={}, curr_matching={}, result={}, inflight_id={}",
             func_name!(),
@@ -692,8 +689,11 @@ where
             Ok(matching) => {
                 self.remote_matched = matching.clone();
 
-                // No need to notify
+                // No progress to report, but the answer still advances the leader clock.
                 if matching.is_none() && self.inflight_id.is_none() {
+                    if let Some(sending_time) = sending_time {
+                        self.notify_heartbeat_progress(sending_time).await;
+                    }
                     return;
                 }
             }
@@ -704,7 +704,9 @@ where
 
         // always send Conflict error back, even when the inflight id is None
         // for heartbeat to detect log reversion
-        self.replication_context.notify_progress(Ok(replication_result), self.inflight_id, hint).await;
+        self.replication_context
+            .notify_progress(Ok(replication_result), self.inflight_id, hint, sending_time)
+            .await;
     }
 
     /// Receive and process events from RaftCore and set `next_action` and `inflight_id`.

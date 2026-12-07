@@ -86,6 +86,15 @@ where C: RaftTypeConfig
         ///   conflict below the known matching log still resets the matching log and drops the
         ///   operation in flight.
         inflight_id: Option<InflightId>,
+
+        /// When the answered request was sent, if the answer shows that the target still accepts
+        /// this leader.
+        ///
+        /// RaftCore advances the leader clock with it, as for a [`Self::HeartbeatProgress`], before
+        /// it updates the progress, so one answer costs one notification. `None` for an answer that
+        /// carries no send time: an RPC error, or a conflict that the heartbeat worker reports,
+        /// which sends its own `HeartbeatProgress`.
+        sending_time: Option<SendStamp<InstantOf<C>>>,
     },
 
     /// The replication task of `target` no longer reads the log for the plan the leader dropped.
@@ -202,13 +211,15 @@ where C: RaftTypeConfig
                 stream_id,
                 progress,
                 inflight_id,
+                sending_time,
             } => {
                 write!(
                     f,
-                    "{}, stream_id: {}, inflight_id: {}",
+                    "{}, stream_id: {}, inflight_id: {}, sending_time: {}",
                     progress,
                     stream_id,
-                    inflight_id.display()
+                    inflight_id.display(),
+                    sending_time.display()
                 )
             }
             Self::HeartbeatProgress {

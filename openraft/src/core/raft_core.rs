@@ -2394,10 +2394,16 @@ where
                 stream_id,
                 progress,
                 inflight_id,
+                sending_time,
             } => {
                 tracing::debug!("recv Notification::ReplicationProgress: progress: {}", progress);
 
                 if let Some(mut rh) = self.engine.try_replication_handler() {
+                    // The clock first, as when the send time came in a `HeartbeatProgress` before
+                    // the progress.
+                    if let Some(sending_time) = sending_time {
+                        rh.try_update_leader_clock(stream_id, progress.target.clone(), sending_time);
+                    }
                     rh.update_progress(stream_id, progress, inflight_id);
                 }
             }
