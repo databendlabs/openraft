@@ -48,6 +48,18 @@ pub(crate) fn now() -> Option<u64> {
     TRACE.get().map(|_| monotonic_ns())
 }
 
+/// Record a step that happened at one instant, `at`, on the host's monotonic clock.
+pub(crate) fn mark_at(step: &'static str, first: u64, last: u64, at: u64) {
+    push(Step {
+        step,
+        first,
+        last,
+        peer: None,
+        start_ns: at,
+        end_ns: at,
+    });
+}
+
 /// Record a step that happens at one instant, now.
 pub(crate) fn mark(step: &'static str, first: u64, last: u64) {
     if let Some(now) = now() {
@@ -108,7 +120,8 @@ const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
 #[cfg(not(target_os = "macos"))]
 const CLOCK_NAME: &str = "CLOCK_MONOTONIC";
 
-fn monotonic_ns() -> u64 {
+/// The current time on the host's monotonic clock, in nanoseconds.
+pub(crate) fn monotonic_ns() -> u64 {
     let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: `time` is a valid `timespec` for the call to write, and `CLOCK` is a clock that
     // every supported host provides.
@@ -145,5 +158,17 @@ mod tests {
         assert_eq!("2", replicate["peer"]);
         assert!(replicate["start_ns"].as_u64() <= replicate["end_ns"].as_u64());
         assert_eq!(CLOCK_NAME, report["clock"]);
+    }
+
+    #[test]
+    fn a_step_can_be_recorded_at_a_given_time() {
+        enable();
+        mark_at("persisted", 9, 9, 1_234);
+
+        let report = report();
+        let steps = report["steps"].as_array().unwrap();
+        let persisted = steps.iter().find(|step| step["step"] == "persisted" && step["first"] == 9).unwrap();
+        assert_eq!(1_234, persisted["start_ns"]);
+        assert_eq!(1_234, persisted["end_ns"]);
     }
 }

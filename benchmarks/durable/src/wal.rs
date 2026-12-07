@@ -27,19 +27,28 @@ const DEFAULT_FLUSH_BATCH_WAIT_US: u64 = 1_000;
 type Machine = SlowApply<wal::StateMachineStore>;
 type App = app_http::App<TypeConfig, Machine, wal::StateMachineStore>;
 
+/// The ranges of log stages a node keeps with the write trace on: enough for every write of a
+/// traced run, so that each write's Persisted time can be matched.
+const TRACED_LOG_STAGE_CAPACITY: u64 = 16_384;
+
 pub(crate) async fn run(options: &Options, faults: Arc<Faults>) -> std::io::Result<()> {
-    let app = app(options, faults).await?;
+    let (app, store) = app(options, faults).await?;
     let rpc = network_v2_http::Server::new(app.raft.clone()).run(options.raft_addr.clone());
-    let http = http(app, options).run(options.api_addr.clone());
+    let http = http(app, store, options).run(options.api_addr.clone());
     tokio::try_join!(http, rpc)?;
     Ok(())
 }
 
-async fn app(options: &Options, faults: Arc<Faults>) -> std::io::Result<Arc<App>> {
-    let config = wal::example_config().validate().map_err(std::io::Error::other)?;
+async fn app(options: &Options, faults: Arc<Faults>) -> std::io::Result<(Arc<App>, wal::LogStore)> {
+    let mut config = wal::example_config();
+    if options.write_trace {
+        config.log_stage_capacity = Some(TRACED_LOG_STAGE_CAPACITY);
+    }
+    let config = config.validate().map_err(std::io::Error::other)?;
     let mut log_config = raft_log::Config::new(options.data_dir.display());
     log_config.wal.flush_batch_wait = options.wal_flush_batch_wait_us.map(Duration::from_micros);
-    let log = TracedLog::new(wal::LogStore::open_with_config(log_config)?);
+    let store = wal::LogStore::open_with_config(log_config)?;
+    let log = TracedLog::new(store.clone());
     let data = wal::StateMachineStore::default();
     let machine = SlowApply::new(data.clone(), Duration::from_micros(options.apply_delay_us));
     let network = Factory::new(network_v2_http::NetworkFactory::new(), faults);
@@ -53,10 +62,10 @@ async fn app(options: &Options, faults: Arc<Faults>) -> std::io::Result<Arc<App>
         raft,
         data,
     );
-    Ok(Arc::new(app))
+    Ok((Arc::new(app), store))
 }
 
-fn http(app: Arc<App>, options: &Options) -> Server<App> {
+fn http(app: Arc<App>, store: wal::LogStore, options: &Options) -> Server<App> {
     let storage = serde_json::json!({"backend":"wal", "durability":"sync_WAL_append_flush",
         "state_machine":"volatile_replayed_from_retained_WAL", "snapshots":"disabled",
         "apply_delay_us":options.apply_delay_us,
@@ -66,9 +75,42 @@ fn http(app: Arc<App>, options: &Options) -> Server<App> {
         .benchmark_routes(storage)
         // Replaces the `/write` route of `add_openraft_routes()`, to time each write.
         .post_raft("/write", write)
+        .get("/benchmark/write_trace", move |app: Arc<App>| {
+            let store = store.clone();
+            async move { write_trace_report(&app, &store).await }
+        })
         .post("/read", read)
         .post_raft("/linearizable_read", linearizable_read)
         .post("/follower_read", follower_read)
+}
+
+/// The recorded write steps with each log range's `persisted` step, and the WAL flush worker's
+/// metrics; `null` when the write trace is off.
+async fn write_trace_report(app: &App, store: &wal::LogStore) -> Result<serde_json::Value, String> {
+    if !write_trace::enabled() {
+        return Ok(serde_json::Value::Null);
+    }
+    crate::runtime_stats::record_persisted(&app.raft).await?;
+    let mut report = write_trace::report();
+    report["wal_flush"] = flush_metrics(&store.flush_metrics().await);
+    Ok(report)
+}
+
+/// The flush worker's counters and latency percentiles, in µs. `queued_wait` is per write request,
+/// from its enqueue to the start of its batch's write; the others are per batch, and `batch` spans
+/// the write and the sync but not the callbacks.
+fn flush_metrics(metrics: &raft_log::FlushMetrics) -> serde_json::Value {
+    let percentiles = |p: &raft_log::FlushLatencyPercentiles| serde_json::json!({"p50_us": p.p50_us, "p90_us": p.p90_us, "p99_us": p.p99_us});
+    serde_json::json!({
+        "batch_count": metrics.batch_count, "sync_batch_count": metrics.sync_batch_count,
+        "write_request_count": metrics.write_request_count, "callback_count": metrics.callback_count,
+        "group_wait_count": metrics.group_wait_count,
+        "sum_us": {"group_wait": metrics.group_wait_us, "queued_wait": metrics.queued_wait_us,
+            "write": metrics.write_us, "sync": metrics.sync_us, "batch": metrics.batch_us},
+        "percentiles": {"group_wait": percentiles(&metrics.group_wait_percentiles),
+            "queued_wait": percentiles(&metrics.queued_wait_percentiles),
+            "write": percentiles(&metrics.write_percentiles), "sync": percentiles(&metrics.sync_percentiles),
+            "batch": percentiles(&metrics.batch_percentiles)}})
 }
 
 /// `App::write`, with a `write` step from the handler's start to its end when the write trace is

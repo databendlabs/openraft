@@ -28,6 +28,7 @@ use openraft::entry::RaftEntry;
 use openraft::storage::IOFlushed;
 use openraft::storage::RaftLogStorage;
 use raft_log::Config;
+use raft_log::FlushMetrics;
 use raft_log::RaftLog;
 use raft_log::api::raft_log_writer::RaftLogWriter;
 use tokio::sync::RwLock;
@@ -85,6 +86,13 @@ where
         Ok(Self {
             inner: Arc::new(RwLock::new(raft_log)),
         })
+    }
+
+    /// Return the flush worker's metrics since the log was opened: how many batches it wrote and
+    /// synced, and how long requests waited in its queue and batches took to write and sync.
+    pub async fn flush_metrics(&self) -> FlushMetrics {
+        let log = self.inner.read().await;
+        log.stat().flush_metrics
     }
 }
 

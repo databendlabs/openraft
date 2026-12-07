@@ -13,8 +13,9 @@ use openraft::storage::RaftLogStorage;
 
 use crate::write_trace;
 
-/// Record an `append` step, with the indexes of its entries, whenever RaftCore submits an append
-/// to `inner`, then pass the append on unchanged.
+/// Record an `append` step, with the indexes of its entries, for every append RaftCore submits to
+/// `inner`: from the call to its return, when `log-wal` has queued the flush request. The append is
+/// passed on unchanged.
 ///
 /// Recording happens in the call itself, so it adds no task switch; with the write trace off, the
 /// entries are passed on without being collected first.
@@ -65,10 +66,16 @@ where
         }
 
         let entries = entries.into_iter().collect::<Vec<_>>();
-        if let (Some(first), Some(last)) = (entries.first(), entries.last()) {
-            write_trace::mark("append", first.log_id().index(), last.log_id().index());
+        let indexes = match (entries.first(), entries.last()) {
+            (Some(first), Some(last)) => Some((first.log_id().index(), last.log_id().index())),
+            _ => None,
+        };
+        let start = write_trace::now();
+        let result = self.inner.append(entries, callback).await;
+        if let Some((first, last)) = indexes {
+            write_trace::span("append", first, last, None, start);
         }
-        self.inner.append(entries, callback).await
+        result
     }
 
     async fn truncate_after(&mut self, last_log_id: Option<LogIdOf<C>>) -> Result<(), io::Error> {

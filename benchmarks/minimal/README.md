@@ -803,6 +803,11 @@ python3 benchmarks/minimal/scripts/process_profile.py --output /tmp/hops --write
 python3 benchmarks/minimal/scripts/write_trace.py /tmp/hops
 ```
 
+With the trace on, each node also reports when RaftCore handled the flush of each log range,
+from its runtime stats, and the WAL flush worker's metrics. `write_trace.py` then splits every
+node's append, from RaftCore's submission to RaftCore handling its flush, into `log-wal`'s
+`append()` and the rest, and sets the worker's queue wait, write and sync beside them.
+
 The trace compares stamps from different processes, so all nodes and the client must run on one
 host. `--wal-flush-batch-wait-us N` sets how long each WAL node's flush worker waits for more
 writes before it syncs a batch; `raft-log` waits 1,000 µs when it is unset.

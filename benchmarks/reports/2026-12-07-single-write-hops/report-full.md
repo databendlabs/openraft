@@ -195,7 +195,8 @@ flushes the drive's cache, and the VM's disk is virtual.
 - **Concurrent writers.** With more clients, the flush batch wait groups appends, and the hops
   queue behind each other.
 - **Inside the flush path.** The 190 µs from a RAM-disk append to RaftCore handling its flush is
-  one hop here.
+  one hop here; the [WAL append-to-persisted report](../2026-12-07-wal-append-to-persisted/report-full.md)
+  splits it on Linux.
 - **Quiet-host numbers on real hardware.** Other work ran on the Mac. The Linux VM was quiet,
   but its neighbors on the physical host are unknown. Each row is a single run.
 

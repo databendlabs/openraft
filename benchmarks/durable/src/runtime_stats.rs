@@ -43,6 +43,47 @@ where
     Ok(serde_json::Value::Null)
 }
 
+/// The position of the Persisted stage in each range's stage values: the stages are Proposed,
+/// Received, Submitted, Persisted, Committed and Applied, as `RuntimeStats::log_stage` lists them.
+#[cfg(feature = "runtime-stats")]
+const PERSISTED: usize = 3;
+
+/// Record a `persisted` write-trace step for each log range in the node's stage history: when
+/// RaftCore handled the flush of the range's entries.
+///
+/// The history records Tokio instants, which this maps to the host's monotonic clock through one
+/// pair of readings of both clocks. Does nothing when the node is built without the
+/// `runtime-stats` feature.
+#[cfg(feature = "runtime-stats")]
+pub(crate) async fn record_persisted<C, SM>(raft: &Raft<C, SM>) -> Result<(), String>
+where
+    C: RaftTypeConfig,
+    SM: RaftStateMachine<C>,
+{
+    use openraft::Instant;
+    use openraft::alias::InstantOf;
+
+    let stats = raft.runtime_stats().await.map_err(|error| error.to_string())?;
+    let now = InstantOf::<C>::now();
+    let now_ns = crate::write_trace::monotonic_ns();
+    for segment in stats.log_stage.segments() {
+        let persisted = segment.values[PERSISTED];
+        let ago = now.saturating_duration_since(persisted).as_nanos() as u64;
+        let last = segment.range.end - 1;
+        crate::write_trace::mark_at("persisted", segment.range.start, last, now_ns - ago);
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "runtime-stats"))]
+pub(crate) async fn record_persisted<C, SM>(_raft: &Raft<C, SM>) -> Result<(), String>
+where
+    C: RaftTypeConfig,
+    SM: RaftStateMachine<C>,
+{
+    Ok(())
+}
+
 #[cfg(feature = "runtime-stats")]
 fn percentiles(histogram: &openraft::stats::Histogram) -> serde_json::Value {
     let stats = histogram.percentile_stats();

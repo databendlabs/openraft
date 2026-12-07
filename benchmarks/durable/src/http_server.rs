@@ -169,9 +169,6 @@ where
         .get("/benchmark/runtime_stats", |app: Arc<App<C, SM, Data>>| async move {
             crate::runtime_stats::report(&app.raft).await
         })
-        .get("/benchmark/write_trace", |_app: Arc<App<C, SM, Data>>| async move {
-            Ok::<_, String>(crate::write_trace::report())
-        })
         .post(
             "/benchmark/transfer",
             |app: Arc<App<C, SM, Data>>, target: C::NodeId| async move {
