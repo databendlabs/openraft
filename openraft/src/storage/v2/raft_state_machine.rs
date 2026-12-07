@@ -131,9 +131,72 @@ where C: RaftTypeConfig
     /// retained committed logs must reconstruct every acknowledged entry. The membership-ahead
     /// allowance in [`Self::applied_state`] still applies when the required logs remain available.
     ///
+    /// ### Persisting in the background
+    ///
+    /// Openraft calls `apply()` for the next batch only after the current call returns, so a call
+    /// that waits for its own I/O keeps the next batch from starting. A state machine can overlap
+    /// the I/O of successive calls with the current API, using bounded background work:
+    ///
+    /// 1. Apply the entries in log order and publish their effects to readers, then release the
+    ///    state-machine lock.
+    /// 2. Wait until fewer than a fixed number of tasks are pending, then hand the persistence of
+    ///    the published entries and their responders to a new background task, and return.
+    /// 3. In each task, send the responses only once its entries meet the store's visibility and
+    ///    durability requirements above, and only after every earlier task has sent its own, so the
+    ///    acknowledged entries are always a prefix of the log.
+    ///
+    /// Returning from `apply()` advances Openraft's applied progress: a read that waits for an
+    /// applied index reads the state machine then, and Openraft may build a snapshot of it. It does
+    /// not tell Openraft that the entries are durable. Keep waiting inside `apply()` when an
+    /// entry's effects cannot be published before its I/O finishes, for example when an update must
+    /// read stored data to compute its new value.
+    ///
+    /// A restart must still recover every acknowledged entry, and replay must not skip any entry:
+    ///
+    /// - Durable state must always reflect a prefix of the log. Tasks may overlap their I/O, but a
+    ///   task's apply position may become durable only after the effects of every earlier task are
+    ///   durable, and a late write of an earlier task must not overwrite the effects of a later
+    ///   one. For example, submit the writes in log order to a backend that keeps that order and
+    ///   overlap only their flushes, or record the range of each task and recover the end of the
+    ///   longest durable prefix.
+    /// - [`Self::applied_state`] waits for the pending tasks, then reports the end of that prefix.
+    ///   Openraft calls it at startup, also right after replaying logs through `apply()`, and
+    ///   [`Suite`] expects it to cover every `apply()` call that has returned. On restart Openraft
+    ///   replays the committed logs after that position, which needs
+    ///   [`RaftLogStorage::save_committed()`].
+    /// - Openraft purges only logs that the current snapshot covers, so
+    ///   [`RaftSnapshotBuilder::build_snapshot()`] must let a restart recover without them. A
+    ///   snapshot built from published state can cover entries whose background I/O has not
+    ///   finished: make that snapshot durable and select it for recovery, or wait for the pending
+    ///   tasks before returning.
+    /// - [`Self::install_snapshot`] replaces the state, and work for earlier entries must not
+    ///   overwrite it. First wait for the pending tasks, or fence them so that their writes cannot
+    ///   land. Aborting a task does not fence it: a write that the task has already submitted still
+    ///   lands.
+    ///
+    /// The API has no dedicated way to report a background failure. A store can drop the responders
+    /// of the failed task and of every later one, and return the failure from its next method call,
+    /// such as the next `apply()`. The clients of the dropped responders get the error that
+    /// [Missing response](crate::storage::ApplyResponder#missing-response) describes. If no call
+    /// arrives while the worker is idle, nothing reports the failure to Openraft.
+    ///
+    /// The bound sets how many batches' I/O can overlap. In the [background apply I/O
+    /// benchmark](https://github.com/databendlabs/openraft/blob/main/benchmarks/reports/2026-12-03-background-apply-io/report-full.md),
+    /// 256 clients wrote with 500 to 2,000 µs of simulated, independent I/O per call:
+    ///
+    /// - A bound of one task gave about 33% fewer writes per second than waiting inside `apply()`:
+    ///   each call waited for the previous task, so its entries waited for two I/O delays.
+    /// - A bound of two gave 9% to 13% more writes per second, and four gave 62% to 65% more.
+    ///
+    /// These are results of one benchmark, not a default. Measure the real backend, especially
+    /// one that serializes flushes or uses group commit, where concurrent tasks may not overlap
+    /// their I/O.
+    ///
     /// [`EntryPayload`]: crate::entry::EntryPayload
     /// [`RaftPayload::with_membership()`]: crate::entry::RaftPayload::with_membership
     /// [`RaftLogStorage::save_committed()`]: crate::storage::RaftLogStorage::save_committed
+    /// [`RaftSnapshotBuilder::build_snapshot()`]: crate::storage::RaftSnapshotBuilder::build_snapshot
+    /// [`Suite`]: crate::testing::log::Suite
     /// [`MetricsRecorder::record_apply_batch()`]: crate::metrics::MetricsRecorder::record_apply_batch
     /// [`RaftLogReader::try_get_log_entries()`]: crate::storage::RaftLogReader::try_get_log_entries
     #[since(
