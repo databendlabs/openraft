@@ -20,11 +20,15 @@ When the nodes also report `persisted` steps and the WAL flush worker's metrics,
 append, on every node, from RaftCore's submission to RaftCore handling its flush:
 
   submit_to_enqueued    append() runs: the store lock, encoding, and queuing the flush request
-  enqueued_to_persisted the flush worker, the callback, and RaftCore's wakeup and handling
+  enqueued_to_flushed   the flush worker picks the request up, writes and syncs it, and calls its
+                        callback
+  flushed_to_persisted  the callback reports the flush; RaftCore wakes and handles it
 
 and sets the worker's own metrics beside them: `queued_wait` (enqueue to the start of the
-batch's write), `write` and `sync`. What the worker metrics leave of `enqueued_to_persisted` is
-the callback and RaftCore's side; it is a difference of means, since the worker reports per batch.
+batch's write), `write` and `sync`, the parts of `enqueued_to_flushed`. The worker reports per
+batch, so these rows are distributions beside the per-append ones. A run whose nodes report no
+`flushed` steps, from before the callback was stamped, has `enqueued_to_persisted` in place of
+the two middle stages, and the callback and RaftCore's side only as a difference of means.
 
 Usage: write_trace.py RUN_DIR [--json OUT]
 """
@@ -101,7 +105,8 @@ def split(run):
     return rows, missing
 
 
-FLUSH_STAGES = ("submit_to_enqueued", "enqueued_to_persisted", "submit_to_persisted")
+FLUSH_STAGES = ("submit_to_enqueued", "enqueued_to_flushed", "flushed_to_persisted", "submit_to_persisted")
+UNSTAMPED_FLUSH_STAGES = ("submit_to_enqueued", "enqueued_to_persisted", "submit_to_persisted")
 
 
 def flush_split(run):
@@ -114,18 +119,29 @@ def flush_split(run):
     writes = {node: first_step_by_index(trace["steps"], "write") for node, trace in nodes.items()}
     appends = {node: first_step_by_index(trace["steps"], "append") for node, trace in nodes.items()}
     persisted = {node: first_step_by_index(trace["steps"], "persisted") for node, trace in nodes.items()}
+    stamped = all(any(s["step"] == "flushed" for s in trace["steps"]) for trace in nodes.values())
+    flushed = {node: first_step_by_index(trace["steps"], "flushed") for node, trace in nodes.items()}
     rows, missing = [], 0
     for index, _, _ in client_writes(run):
         leader = next((node for node in nodes if index in writes[node]), None)
         for node in nodes:
             append, done = appends[node].get(index), persisted[node].get(index)
-            if leader is None or append is None or done is None or done["start_ns"] < append["end_ns"]:
+            flush = flushed[node].get(index)
+            if (leader is None or append is None or done is None or (stamped and flush is None)
+                    or done["start_ns"] < append["end_ns"]):
                 missing += 1
                 continue
-            rows.append({"index": index, "node": node, "role": "leader" if node == leader else "follower",
-                         "submit_to_enqueued": append["end_ns"] - append["start_ns"],
-                         "enqueued_to_persisted": done["start_ns"] - append["end_ns"],
-                         "submit_to_persisted": done["start_ns"] - append["start_ns"]})
+            row = {"index": index, "node": node, "role": "leader" if node == leader else "follower",
+                   "submit_to_enqueued": append["end_ns"] - append["start_ns"],
+                   "submit_to_persisted": done["start_ns"] - append["start_ns"]}
+            if stamped:
+                # A flush can finish before append() returns, which makes `enqueued_to_flushed`
+                # negative: the append span ends after the request is queued.
+                row.update(enqueued_to_flushed=flush["start_ns"] - append["end_ns"],
+                           flushed_to_persisted=done["start_ns"] - flush["start_ns"])
+            else:
+                row["enqueued_to_persisted"] = done["start_ns"] - append["end_ns"]
+            rows.append(row)
     flush = {node: trace.get("wal_flush") for node, trace in nodes.items()}
     return rows, missing, flush
 
@@ -150,9 +166,10 @@ def flush_markdown(rows, missing, flush):
         worker = {name: sum(m[name] for m in means) / len(means) for name in ("queued_wait", "write", "sync")}
         pct = {name: [flush[node]["percentiles"][name] for node in nodes if flush.get(node)]
                for name in ("queued_wait", "write", "sync")}
+        stamped = "enqueued_to_flushed" in items[0]
         lines += [f"**{role}** (node {', '.join(nodes)}), µs:", "",
                   "| stage | p50 | p99 | mean |", "| :-- | --: | --: | --: |"]
-        for name in FLUSH_STAGES:
+        for name in FLUSH_STAGES if stamped else UNSTAMPED_FLUSH_STAGES:
             values = [row[name] for row in items]
             lines.append(f"| `{name}` | {percentile(values, 50) / 1000:,.1f} | {percentile(values, 99) / 1000:,.1f} "
                          f"| {sum(values) / len(values) / 1000:,.1f} |")
@@ -160,8 +177,10 @@ def flush_markdown(rows, missing, flush):
             p50 = "–".join(f"{v:,}" for v in sorted({p["p50_us"] for p in pct[name]}))
             p99 = "–".join(f"{v:,}" for v in sorted({p["p99_us"] for p in pct[name]}))
             lines.append(f"| worker `{name}` | {p50} | {p99} | {worker[name]:,.1f} |")
-        rest = sum(row["enqueued_to_persisted"] for row in items) / len(items) / 1000 - sum(worker.values())
-        lines += [f"| callback and RaftCore, by difference | | | {rest:,.1f} |", ""]
+        if not stamped:
+            rest = sum(row["enqueued_to_persisted"] for row in items) / len(items) / 1000 - sum(worker.values())
+            lines.append(f"| callback and RaftCore, by difference | | | {rest:,.1f} |")
+        lines.append("")
         counts = {node: {k: flush[node][k] for k in ("batch_count", "sync_batch_count", "write_request_count",
                                                     "callback_count")} for node in nodes if flush.get(node)}
         lines += [f"Worker counts, whole run: {json.dumps(counts)}", ""]

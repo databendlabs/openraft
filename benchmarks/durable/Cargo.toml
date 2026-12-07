@@ -17,6 +17,7 @@ runtime-stats = ["openraft/runtime-stats"]
 
 [dependencies]
 app-http = { path = "../../examples/app-http" }
+log-wal = { path = "../../examples/log-wal" }
 network-v2-http = { path = "../../examples/network-v2-http" }
 raft-kv-log-wal-sm-mem = { path = "../../examples/raft-kv-log-wal-sm-mem" }
 raft-kv-rocksdb = { path = "../../examples/raft-kv-rocksdb", optional = true }
