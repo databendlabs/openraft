@@ -71,6 +71,9 @@ where
     ///
     /// Each node holds only `membership`, at log index 0, and no vote, so no node leads until the
     /// test triggers an election. `config` is validated and kept as given.
+    ///
+    /// The fixture does not support snapshots. Use [`SnapshotPolicy::Never`] and do not trigger
+    /// snapshots manually.
     pub async fn start(
         config: Config,
         node_ids: impl IntoIterator<Item = u64>,
@@ -81,6 +84,10 @@ where
         Fatal<C>: Send + Sync,
     {
         let config = config.validate()?;
+        anyhow::ensure!(
+            config.snapshot_policy == SnapshotPolicy::Never,
+            "custom-membership clusters do not support snapshots; set snapshot_policy to SnapshotPolicy::Never"
+        );
         let config = Arc::new(config);
         let delay_ms = configured_network_send_delay(0);
         let send_delay = Arc::new(AtomicU64::new(delay_ms));

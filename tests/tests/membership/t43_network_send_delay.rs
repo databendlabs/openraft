@@ -24,13 +24,34 @@ openraft::declare_raft_types!(
         AsyncRuntime = AsyncRuntimeOf<openraft_memstore::TypeConfig>,
 );
 
-/// A custom cluster keeps the snapshot policy it was started with.
+/// The custom fixture starts with automatic snapshots disabled.
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
 async fn custom_cluster_runs_snapshot_policy_never() -> Result<()> {
     let cluster = start_cluster(SnapshotPolicy::Never).await?;
     let policy = cluster.raft(1).config().snapshot_policy.clone();
     assert_eq!(SnapshotPolicy::Never, policy);
+    Ok(())
+}
+
+/// The custom fixture rejects an otherwise valid automatic snapshot policy at startup.
+#[tracing::instrument]
+#[test_harness::test(harness = ut_harness)]
+async fn custom_cluster_rejects_automatic_snapshots() -> Result<()> {
+    let policy = SnapshotPolicy::LogsSinceLast(1);
+    tracing::info!(
+        ?policy,
+        "--- reject the unsupported snapshot policy before starting nodes"
+    );
+    {
+        let Err(err) = start_cluster(policy).await else {
+            anyhow::bail!("custom cluster started with automatic snapshots enabled");
+        };
+        assert!(
+            err.to_string().contains("SnapshotPolicy::Never"),
+            "unexpected error: {err}"
+        );
+    }
     Ok(())
 }
 
