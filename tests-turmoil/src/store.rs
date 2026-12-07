@@ -100,16 +100,21 @@ impl LogDisk {
                     self.log.insert(entry.log_id.index, entry.clone());
                 }
             }
-            LogWrite::Truncate(last_log_id) => {
-                let start_index = match last_log_id {
-                    Some(log_id) => log_id.index + 1,
-                    None => 0,
-                };
-                self.log.split_off(&start_index);
-            }
+            LogWrite::Truncate(last_log_id) => match last_log_id {
+                Some(log_id) => {
+                    if let Some(start_index) = log_id.index.checked_add(1) {
+                        self.log.split_off(&start_index);
+                    }
+                }
+                None => self.log.clear(),
+            },
             LogWrite::Purge(log_id) => {
                 self.last_purged = Some(*log_id);
-                self.log = self.log.split_off(&(log_id.index + 1));
+                if let Some(start_index) = log_id.index.checked_add(1) {
+                    self.log = self.log.split_off(&start_index);
+                } else {
+                    self.log.clear();
+                }
             }
             LogWrite::Vote(vote) => self.vote = Some(*vote),
             LogWrite::Committed(committed) => self.committed = *committed,
@@ -226,6 +231,20 @@ impl LogStore {
             for (write, _) in &unflushed {
                 inner.durable.apply(write);
             }
+        } else if !unflushed.is_empty() {
+            // Only queued appends can disappear here. Ignore entries already
+            // removed from the live log, and unflushed copies of durable entries.
+            let mut history = self.entry_history.lock().unwrap();
+            for (write, _) in &unflushed {
+                if let LogWrite::Append(entries) = write {
+                    for entry in entries {
+                        let index = entry.log_id.index;
+                        if inner.live.log.get(&index) == Some(entry) && inner.durable.log.get(&index) != Some(entry) {
+                            history.record_loss(self.node_id, entry);
+                        }
+                    }
+                }
+            }
         }
         inner.live = inner.durable.clone();
     }
@@ -236,6 +255,12 @@ impl LogStore {
     /// `waiter` is notified after its callback delay.
     fn submit(self: &Arc<Self>, write: LogWrite, waiter: FlushWaiter) {
         let mut inner = self.inner.lock().unwrap();
+        if let LogWrite::Append(entries) = &write {
+            let mut history = self.entry_history.lock().unwrap();
+            for entry in entries {
+                history.record(self.node_id, entry);
+            }
+        }
         inner.live.apply(&write);
 
         if !self.model.async_flush {
@@ -367,14 +392,7 @@ impl RaftLogStorage<TypeConfig> for Arc<LogStore> {
     /// Returns once the entries are readable; the callback reports persistence.
     async fn append<I>(&mut self, entries: I, callback: IOFlushed<TypeConfig>) -> Result<(), io::Error>
     where I: IntoIterator<Item = Entry> + OptionalSend {
-        let entries: Vec<_> = entries.into_iter().collect();
-        {
-            let mut history = self.entry_history.lock().unwrap();
-            for entry in &entries {
-                history.record(self.node_id, entry);
-            }
-        }
-        let write = LogWrite::Append(entries);
+        let write = LogWrite::Append(entries.into_iter().collect());
         self.submit(write, FlushWaiter::Append(callback));
         Ok(())
     }
@@ -624,6 +642,40 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(20)).await;
         store.crash(true);
         assert_eq!(last_index(&mut store).await, Some(1));
+    }
+
+    #[tokio::test]
+    async fn truncate_and_purge_at_max_index() {
+        let max = log_id(u64::MAX);
+        let entries = [blank(2), blank(max.index)];
+        for model in [StorageModel::baseline(), async_flush(1)] {
+            let mut store = Arc::new(LogStore::new(model, 0));
+            store.purge(log_id(1)).await.unwrap();
+            store.append(entries.clone(), IOFlushed::noop()).await.unwrap();
+            let vote = Vote::new_committed(2, 1);
+
+            tracing::info!(index = max.index, mode = %store.model, "Check that truncate preserves the log and marker");
+            {
+                store.truncate_after(Some(max)).await.unwrap();
+                store.save_vote(&vote).await.unwrap();
+                let inner = store.inner.lock().unwrap();
+                for disk in [&inner.live, &inner.durable] {
+                    assert_eq!(disk.log.values().cloned().collect::<Vec<_>>(), entries);
+                    assert_eq!(disk.last_purged, Some(log_id(1)));
+                }
+            }
+
+            tracing::info!(index = max.index, mode = %store.model, "Check that purge empties the log and advances the marker");
+            {
+                store.purge(max).await.unwrap();
+                store.save_vote(&vote).await.unwrap();
+                let inner = store.inner.lock().unwrap();
+                for disk in [&inner.live, &inner.durable] {
+                    assert!(disk.log.is_empty());
+                    assert_eq!(disk.last_purged, Some(max));
+                }
+            }
+        }
     }
 
     #[tokio::test]
