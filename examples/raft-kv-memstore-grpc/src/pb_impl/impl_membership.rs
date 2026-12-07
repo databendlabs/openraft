@@ -1,19 +1,20 @@
 use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 
+use openraft::errors::NodeNotFound;
+use openraft::macros::since;
+
+use crate::NodeId;
 use crate::pb;
 use crate::typ;
 
-impl From<pb::Membership> for typ::Membership {
-    fn from(value: pb::Membership) -> Self {
-        let mut configs = vec![];
-        for c in value.configs {
-            let config: BTreeSet<u64> = c.node_ids.keys().copied().collect();
-            configs.push(config);
-        }
-        let nodes = value.nodes;
-        // TODO: do not unwrap()
-        typ::Membership::new(configs, nodes).unwrap()
+/// Decodes membership from the wire, rejecting voters that lack node metadata.
+#[since(version = "0.10.3", change = "replaced the infallible `From` conversion")]
+impl TryFrom<pb::Membership> for typ::Membership {
+    type Error = NodeNotFound<NodeId>;
+
+    fn try_from(value: pb::Membership) -> Result<Self, Self::Error> {
+        let configs = value.configs.into_iter().map(|c| c.node_ids.into_keys().collect()).collect();
+        Self::new(configs, value.nodes)
     }
 }
 

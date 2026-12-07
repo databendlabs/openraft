@@ -59,7 +59,8 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<StateMachineStore> {
 
             last_applied = state_machine.last_applied.map(From::from);
             let last_membership_log_id = state_machine.last_membership_log_id.map(|log_id| log_id.into());
-            let membership = state_machine.last_membership.clone().unwrap_or_default().into();
+            let membership = Membership::try_from(state_machine.last_membership.clone().unwrap_or_default())
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
             last_membership = StoredMembership::new(last_membership_log_id, membership);
 
             data = prost::Message::encode_to_vec(&state_machine);
@@ -114,7 +115,8 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
 
         let mem = StoredMembership::new(
             sm.last_membership_log_id.map(|x| x.into()),
-            sm.last_membership.clone().unwrap_or_default().into(),
+            Membership::try_from(sm.last_membership.clone().unwrap_or_default())
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
         );
 
         Ok((last_applied, mem))
@@ -194,13 +196,13 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
     }
 }
 
-/// Return an `InvalidData` error unless the decoded snapshot state has the applied log ID and the
-/// stored membership that the snapshot metadata states.
+/// Return an `InvalidData` error unless the decoded snapshot state has a valid membership and
+/// agrees with the snapshot metadata on the applied log ID and the stored membership.
 ///
 /// Both are derived from the state as `build_snapshot()` derives them. Installing a snapshot whose
 /// data and metadata disagree would make `applied_state()` and `get_current_snapshot()` describe
 /// different states.
-fn check_snapshot_meta(state: &pb::StateMachineData, meta: &SnapshotMeta) -> Result<(), io::Error> {
+pub(crate) fn check_snapshot_meta(state: &pb::StateMachineData, meta: &SnapshotMeta) -> Result<(), io::Error> {
     let last_applied: Option<LogId> = state.last_applied.map(From::from);
     if last_applied != meta.last_log_id {
         let message = format!(
@@ -212,7 +214,8 @@ fn check_snapshot_meta(state: &pb::StateMachineData, meta: &SnapshotMeta) -> Res
 
     let last_membership = StoredMembership::new(
         state.last_membership_log_id.map(From::from),
-        state.last_membership.clone().unwrap_or_default().into(),
+        Membership::try_from(state.last_membership.clone().unwrap_or_default())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
     );
     if last_membership != meta.last_membership {
         let message = format!(

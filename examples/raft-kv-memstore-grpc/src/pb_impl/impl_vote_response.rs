@@ -15,13 +15,12 @@ impl From<VoteResponse> for pb::VoteResponse {
 
 /// Decodes a vote or pre-vote response from the wire.
 ///
-/// Protobuf lets a message omit any field, so a response without the `vote` that
-/// [`VoteResponse`] requires is an error that names the missing field.
+/// A response without `vote` or `vote.leader_id` is an error that names the missing field.
 impl TryFrom<pb::VoteResponse> for VoteResponse {
     type Error = AnyError;
 
     fn try_from(proto_vote_resp: pb::VoteResponse) -> Result<Self, Self::Error> {
-        let vote = proto_vote_resp.vote.ok_or_else(|| AnyError::error("Missing `vote` in VoteResponse"))?;
+        let vote = pb::Vote::require_wire_vote(proto_vote_resp.vote, "VoteResponse")?;
         let last_log_id = proto_vote_resp.last_log_id.map(|log_id| log_id.into());
         Ok(VoteResponse::new(vote, last_log_id, proto_vote_resp.vote_granted))
     }
@@ -65,5 +64,19 @@ mod tests {
 
         let err = VoteResponse::try_from(no_vote).unwrap_err();
         assert_eq!("Missing `vote` in VoteResponse", err.to_string());
+    }
+
+    #[test]
+    fn vote_without_leader_id() {
+        tracing::info!("--- reject a vote response whose vote has no leader ID");
+        {
+            let response = pb::VoteResponse {
+                vote: Some(pb::Vote::default()),
+                vote_granted: false,
+                last_log_id: None,
+            };
+            let err = VoteResponse::try_from(response).unwrap_err();
+            assert_eq!("Missing `vote.leader_id` in VoteResponse", err.to_string());
+        }
     }
 }

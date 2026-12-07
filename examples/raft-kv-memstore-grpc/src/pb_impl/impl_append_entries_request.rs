@@ -12,17 +12,17 @@ use crate::typ::AppendEntriesRequest;
 /// Protobuf also lets an entry hold both `app_data` and `membership`, which Raft and the state
 /// machine would read as different payloads. A request with such an entry is an error that names
 /// the entry, as [`pb::Entry::check_payload`] describes. A blank entry, which holds neither, is
-/// valid.
+/// valid. A membership entry must provide node metadata for each voter.
 impl TryFrom<pb::AppendEntriesRequest> for AppendEntriesRequest {
     type Error = AnyError;
 
     fn try_from(proto_req: pb::AppendEntriesRequest) -> Result<Self, Self::Error> {
-        let vote = proto_req.vote.ok_or_else(|| AnyError::error("Missing `vote` in AppendEntriesRequest"))?;
-        if vote.leader_id.is_none() {
-            return Err(AnyError::error("Missing `vote.leader_id` in AppendEntriesRequest"));
-        }
+        let vote = pb::Vote::require_wire_vote(proto_req.vote, "AppendEntriesRequest")?;
         for entry in &proto_req.entries {
             entry.check_payload().map_err(|e| AnyError::error(format!("{} in AppendEntriesRequest", e)))?;
+            entry.try_membership().map_err(|e| {
+                AnyError::new(&e).add_context(|| format!("decoding membership of {} in AppendEntriesRequest", entry))
+            })?;
         }
 
         Ok(AppendEntriesRequest {

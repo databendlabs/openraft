@@ -109,6 +109,9 @@ impl NetworkConnection {
     /// conflict log id, and an optional `hint`.
     fn pb_to_stream_result(resp: pb::AppendEntriesResponse) -> Result<AppendResult, RPCError> {
         if let Some(higher_vote) = resp.rejected_by {
+            higher_vote
+                .check_leader_id("rejected_by", "AppendEntriesResponse")
+                .map_err(|e| RPCError::Network(NetworkError::<TypeConfig>::new(&e)))?;
             return Ok(Err(AppendError::HigherVote(higher_vote)));
         }
 
@@ -179,11 +182,9 @@ impl NetworkConnection {
             .map_err(|e| NetworkError::<TypeConfig>::new(&e))?;
         let message = response.into_inner();
 
-        Ok(SnapshotResponse {
-            vote: message.vote.ok_or_else(|| {
-                NetworkError::<TypeConfig>::new(&AnyError::error("Missing `vote` in snapshot response"))
-            })?,
-        })
+        let vote = pb::Vote::require_wire_vote(message.vote, "snapshot response")
+            .map_err(|e| NetworkError::<TypeConfig>::new(&e))?;
+        Ok(SnapshotResponse { vote })
     }
 }
 
@@ -428,6 +429,21 @@ mod tests {
             assert_eq!(expected, actual);
         }
         Ok(())
+    }
+
+    #[test]
+    fn stream_rejection_requires_a_leader_id() {
+        tracing::info!("--- reject a higher-vote reply whose vote lacks a leader ID");
+        {
+            let response = pb::AppendEntriesResponse {
+                rejected_by: Some(pb::Vote::default()),
+                ..Default::default()
+            };
+
+            let err = NetworkConnection::pb_to_stream_result(response).unwrap_err();
+            assert!(matches!(err, RPCError::Network(_)), "{err}");
+            assert!(err.to_string().contains("Missing `rejected_by.leader_id` in AppendEntriesResponse"));
+        }
     }
 
     /// A conflict from a peer that sends no hint decodes without one.

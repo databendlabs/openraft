@@ -78,7 +78,7 @@ impl RaftService for SnapshotReceiver {
             last_log_id: meta.last_log_id.map(Into::into),
             last_membership: StoredMembership::new(
                 meta.last_membership_log_id.map(Into::into),
-                meta.last_membership.unwrap().into(),
+                Membership::try_from(meta.last_membership.unwrap()).unwrap(),
             ),
         };
 
@@ -187,6 +187,36 @@ fn full_snapshot_delivers_the_snapshot() {
                 assert_eq!(receiver_vote, response.vote);
                 assert_eq!(Some((leader_vote(), meta, data)), received_rx.next().await);
             }
+        }
+    });
+}
+
+#[test]
+fn full_snapshot_rejects_a_reply_without_a_leader_id() {
+    TypeConfig::run(async {
+        let (mut connection, _received) = {
+            tracing::info!(node = 2, "--- serve a snapshot receiver with an incomplete reply vote");
+            let incoming = TcpIncoming::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let target = pb::Node {
+                node_id: 2,
+                rpc_addr: incoming.local_addr().unwrap().to_string(),
+            };
+            let (received, received_rx) = mpsc::unbounded();
+            let service = RaftServiceServer::new(SnapshotReceiver {
+                vote: pb::Vote::default(),
+                received,
+            });
+            TypeConfig::spawn(Server::builder().add_service(service).serve_with_incoming(incoming));
+            (NetworkConnection::new(1, target), received_rx)
+        };
+
+        tracing::info!(node = 2, "--- reject the snapshot reply as a network error");
+        {
+            let option = RPCOption::new(Duration::from_secs(10));
+            let result = connection.full_snapshot(leader_vote(), snapshot(vec![]), pending(), option).await;
+            let err = result.unwrap_err();
+            assert!(matches!(err, StreamingError::Network(_)), "{err}");
+            assert!(err.to_string().contains("Missing `vote.leader_id` in snapshot response"));
         }
     });
 }

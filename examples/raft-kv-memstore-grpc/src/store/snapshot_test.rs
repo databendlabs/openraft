@@ -3,10 +3,12 @@ use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 
 use futures::channel::oneshot;
+use maplit::btreemap;
 use maplit::btreeset;
 use openraft::AsyncRuntime;
 use openraft::RaftSnapshotBuilder;
 use openraft::RaftTypeConfig;
+use openraft::errors::NodeNotFound;
 use openraft::storage::RaftStateMachine;
 use openraft::testing::blank_ent;
 use openraft::type_config::TypeConfigExt;
@@ -162,10 +164,10 @@ fn test_build_snapshot_before_install() {
     });
 }
 
-/// An installation whose data and metadata disagree on the applied log ID or on the stored
-/// membership fails with `InvalidData`, and keeps the installed state and the selected snapshot.
+/// Invalid membership or a mismatch between snapshot data and metadata fails with `InvalidData`
+/// and keeps the installed state and the selected snapshot.
 #[test]
-fn test_install_snapshot_with_mismatched_meta_keeps_installed_snapshot() {
+fn test_invalid_snapshot_keeps_installed_snapshot() {
     TypeConfig::run(async {
         let mut sm = Arc::new(StateMachineStore::default());
         let (meta_10, data_10) = snapshot_at(10, "at-10");
@@ -205,6 +207,29 @@ fn test_install_snapshot_with_mismatched_meta_keeps_installed_snapshot() {
                 assert_eq!(meta_10, current.meta);
                 assert_eq!(data_10, current.snapshot);
             }
+        }
+
+        tracing::info!("--- snapshot 20 with no metadata for voter 2 must leave snapshot 10 installed");
+        {
+            let mut invalid: pb::StateMachineData = prost::Message::decode(data_20.as_slice()).unwrap();
+            invalid.last_membership = Some(pb::Membership {
+                configs: vec![pb::NodeIdSet {
+                    node_ids: btreemap! {2 => ()},
+                }],
+                nodes: btreemap! {},
+            });
+            let data = prost::Message::encode_to_vec(&invalid);
+            let err = sm.install_snapshot(&meta_20, data).await.unwrap_err();
+            assert_eq!(io::ErrorKind::InvalidData, err.kind());
+            assert_eq!(
+                2,
+                err.get_ref().unwrap().downcast_ref::<NodeNotFound<u64>>().unwrap().node_id
+            );
+            assert_eq!(installed_10, *sm.state_machine.lock().await);
+
+            let current = sm.get_current_snapshot().await.unwrap().unwrap();
+            assert_eq!(meta_10, current.meta);
+            assert_eq!(data_10, current.snapshot);
         }
 
         tracing::info!("--- install snapshot 20 with matching metadata: it replaces snapshot 10");

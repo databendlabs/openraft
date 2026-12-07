@@ -4,6 +4,7 @@ use std::pin::Pin;
 use futures::Stream;
 use futures::StreamExt;
 use futures::channel::oneshot;
+use prost::Message;
 use tonic::Request;
 use tonic::Response;
 use tonic::Status;
@@ -11,9 +12,8 @@ use tonic::Streaming;
 use tracing::debug;
 
 use crate::protobuf as pb;
-use crate::protobuf::VoteRequest;
-use crate::protobuf::VoteResponse;
 use crate::protobuf::raft_service_server::RaftService;
+use crate::store::check_snapshot_meta;
 use crate::typ::*;
 
 /// The largest encoded message, in bytes, that [`start_raft_app`] lets the Raft service decode.
@@ -64,12 +64,13 @@ impl RaftService for RaftServiceImpl {
     /// # Protocol Details
     /// This implements the RequestVote RPC from the Raft protocol.
     /// Nodes vote for candidates based on log completeness and term numbers.
-    async fn vote(&self, request: Request<VoteRequest>) -> Result<Response<VoteResponse>, Status> {
+    async fn vote(&self, request: Request<pb::VoteRequest>) -> Result<Response<pb::VoteResponse>, Status> {
         debug!("Processing vote request");
 
+        let req = VoteRequest::try_from(request.into_inner()).map_err(|e| Status::invalid_argument(e.to_string()))?;
         let vote_resp = self
             .raft_node
-            .vote(request.into_inner().into())
+            .vote(req)
             .await
             .map_err(|e| Status::internal(format!("Vote operation failed: {}", e)))?;
 
@@ -80,12 +81,13 @@ impl RaftService for RaftServiceImpl {
     /// Handles pre-vote requests without changing the node's term or persisted vote.
     ///
     /// Returns whether this node would grant the proposed vote in a real election.
-    async fn pre_vote(&self, request: Request<VoteRequest>) -> Result<Response<VoteResponse>, Status> {
+    async fn pre_vote(&self, request: Request<pb::VoteRequest>) -> Result<Response<pb::VoteResponse>, Status> {
         debug!("Processing pre-vote request");
 
+        let req = VoteRequest::try_from(request.into_inner()).map_err(|e| Status::invalid_argument(e.to_string()))?;
         let vote_resp = self
             .raft_node
-            .pre_vote(request.into_inner().into())
+            .pre_vote(req)
             .await
             .map_err(|e| Status::internal(format!("Pre-vote operation failed: {}", e)))?;
 
@@ -102,8 +104,8 @@ impl RaftService for RaftServiceImpl {
     /// * `Ok(Response)` - Response indicating success/failure of the append operation
     /// * `Err(Status)` - Error status if the append operation fails
     ///
-    /// A request that lacks `vote` or `vote.leader_id`, or holds an entry with both `app_data` and
-    /// `membership`, fails with `InvalidArgument` before it reaches Raft.
+    /// A request that lacks `vote` or `vote.leader_id`, or holds an entry with an invalid
+    /// membership or conflicting payloads, fails with `InvalidArgument` before it reaches Raft.
     ///
     /// # Protocol Details
     /// This implements the AppendEntries RPC from the Raft protocol.
@@ -138,7 +140,8 @@ impl RaftService for RaftServiceImpl {
     /// * `Err(Status)` - Error status if the snapshot operation fails
     ///
     /// A stream whose first message is not a meta, or whose meta lacks the vote, the vote's leader
-    /// ID, or the membership, fails with `InvalidArgument` before the service reads the data.
+    /// ID, or a valid membership, fails with `InvalidArgument` before the service reads the data.
+    /// The decoded snapshot data must also agree with the metadata before it reaches Raft.
     async fn snapshot(
         &self,
         request: Request<Streaming<pb::SnapshotRequest>>,
@@ -156,13 +159,10 @@ impl RaftService for RaftServiceImpl {
                 .into_meta()
                 .ok_or_else(|| Status::invalid_argument("First snapshot chunk must be metadata"))?;
 
-            debug!("Received snapshot metadata chunk: {:?}", meta);
-
             // Protobuf lets a message omit any field, but Raft needs these.
-            vote = meta.vote.ok_or_else(|| Status::invalid_argument("Missing `vote` in snapshot meta"))?;
-            if vote.leader_id.is_none() {
-                return Err(Status::invalid_argument("Missing `vote.leader_id` in snapshot meta"));
-            }
+            vote = pb::Vote::require_wire_vote(meta.vote, "snapshot meta")
+                .map_err(|e| Status::invalid_argument(e.to_string()))?;
+            debug!("Received snapshot metadata chunk: {:?}", meta);
             let last_membership = meta
                 .last_membership
                 .ok_or_else(|| Status::invalid_argument("Missing `last_membership` in snapshot meta"))?;
@@ -171,7 +171,9 @@ impl RaftService for RaftServiceImpl {
                 last_log_id: meta.last_log_id.map(|log_id| log_id.into()),
                 last_membership: StoredMembership::new(
                     meta.last_membership_log_id.map(|x| x.into()),
-                    last_membership.into(),
+                    Membership::try_from(last_membership).map_err(|e| {
+                        Status::invalid_argument(format!("Invalid `last_membership` in snapshot meta: {}", e))
+                    })?,
                 ),
             };
         }
@@ -183,6 +185,15 @@ impl RaftService for RaftServiceImpl {
             let data =
                 chunk?.into_data_chunk().ok_or_else(|| Status::invalid_argument("Snapshot chunk must be data"))?;
             snapshot_data_bytes.extend_from_slice(&data);
+        }
+
+        // Reject malformed snapshot data before Raft can change its vote or membership. The
+        // store also validates the data for callers that do not go through this service.
+        {
+            let state = pb::StateMachineData::decode(snapshot_data_bytes.as_slice())
+                .map_err(|e| Status::invalid_argument(format!("Invalid snapshot data: {}", e)))?;
+            check_snapshot_meta(&state, &snapshot_meta)
+                .map_err(|e| Status::invalid_argument(format!("Invalid snapshot data: {}", e)))?;
         }
 
         let snapshot = Snapshot {
@@ -211,8 +222,8 @@ impl RaftService for RaftServiceImpl {
     /// AppendEntries requests can be in-flight simultaneously.
     ///
     /// The input ends at the first request that the service fails to receive, such as one larger
-    /// than [`MAX_MESSAGE_SIZE`], or that lacks `vote` or `vote.leader_id` or holds an entry with
-    /// both `app_data` and `membership`, which fails with `InvalidArgument` and never reaches Raft.
+    /// than [`MAX_MESSAGE_SIZE`], or that fails the same validation as [`Self::append_entries`]
+    /// with `InvalidArgument` and never reaches Raft.
     /// The response stream then ends with that error, after the responses to the requests before
     /// it.
     async fn stream_append(

@@ -4,7 +4,9 @@ use openraft::AnyError;
 use openraft::EntryPayload;
 use openraft::alias::LogIdOf;
 use openraft::entry::RaftEntry;
+use openraft::errors::NodeNotFound;
 
+use crate::NodeId;
 use crate::TypeConfig;
 use crate::protobuf as pb;
 use crate::typ;
@@ -31,6 +33,10 @@ impl pb::Entry {
             )));
         }
         Ok(())
+    }
+
+    pub(crate) fn try_membership(&self) -> Result<Option<typ::Membership>, NodeNotFound<NodeId>> {
+        self.membership.clone().map(typ::Membership::try_from).transpose()
     }
 }
 
@@ -62,7 +68,9 @@ impl RaftEntry for pb::Entry {
     }
 
     fn get_membership(&self) -> Option<typ::Membership> {
-        self.membership.clone().map(Into::into)
+        // Locally built entries start with a typed membership. AppendEntries checks wire entries
+        // before passing them to Raft.
+        self.try_membership().expect("Raft entries must carry a validated membership")
     }
 }
 
