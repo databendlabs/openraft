@@ -33,6 +33,10 @@ mod oneshot;
 mod watch;
 
 /// Compio async runtime.
+#[since(
+    version = "0.10.3",
+    change = "build from a Compio runtime that the caller configured"
+)]
 #[since(version = "0.10.3", change = "add an optional spin window before blocking")]
 pub struct CompioRuntime {
     rt: compio::runtime::Runtime,
@@ -42,6 +46,36 @@ pub struct CompioRuntime {
 }
 
 impl CompioRuntime {
+    /// Run on `rt`, a Compio runtime the caller built, instead of one with Compio's defaults.
+    ///
+    /// [`AsyncRuntime::new`] builds its runtime with `compio::runtime::Runtime::new()`. Build it
+    /// with [`compio::runtime::RuntimeBuilder`] instead to set what that leaves at its default,
+    /// such as the CPUs the thread may run on, or the kernel thread that polls the io_uring
+    /// submission queue (SQPOLL), set through [`compio::driver::ProactorBuilder::sqpoll_idle`]:
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    ///
+    /// use openraft_rt::AsyncRuntime;
+    /// use openraft_rt_compio::CompioRuntime;
+    /// use openraft_rt_compio::compio::driver::ProactorBuilder;
+    /// use openraft_rt_compio::compio::runtime::RuntimeBuilder;
+    ///
+    /// let mut proactor = ProactorBuilder::new();
+    /// proactor.sqpoll_idle(Duration::from_millis(10));
+    /// let rt = RuntimeBuilder::new().with_proactor(proactor).build()?;
+    ///
+    /// let mut rt = CompioRuntime::from_runtime(rt).with_idle_spin(Duration::from_micros(50));
+    /// rt.block_on(async {
+    ///     // Start Raft and serve requests here.
+    /// });
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    #[since(version = "0.10.3")]
+    pub fn from_runtime(rt: compio::runtime::Runtime) -> Self {
+        CompioRuntime { rt, idle_spin: None }
+    }
+
     /// Keep polling for `window` after a task last ran, before blocking to wait for I/O or a
     /// timer.
     ///
@@ -210,7 +244,7 @@ impl AsyncRuntime for CompioRuntime {
     fn new(_threads: usize) -> Self {
         // Compio is single-threaded, ignores threads parameter
         let rt = compio::runtime::Runtime::new().expect("Failed to create Compio runtime");
-        CompioRuntime { rt, idle_spin: None }
+        Self::from_runtime(rt)
     }
 
     /// With [`CompioRuntime::with_idle_spin`] set, a task of its own keeps the loop polling for
@@ -244,6 +278,20 @@ mod tests {
     #[test]
     fn test_compio_rt() {
         Suite::<CompioRuntime>::test_all();
+    }
+
+    #[test]
+    fn test_from_runtime_runs_tasks_and_timers_on_the_given_runtime() {
+        let built = compio::runtime::RuntimeBuilder::new().event_interval(16).build().unwrap();
+        let mut rt = CompioRuntime::from_runtime(built).with_idle_spin(Duration::from_micros(50));
+        let value = rt.block_on(async {
+            let task = CompioRuntime::spawn(async {
+                CompioRuntime::sleep(Duration::from_millis(1)).await;
+                7
+            });
+            task.await.unwrap()
+        });
+        assert_eq!(value, 7);
     }
 
     #[test]
