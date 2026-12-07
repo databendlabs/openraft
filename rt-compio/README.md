@@ -26,3 +26,8 @@ rt.block_on(async {
 Due timers still fire while the thread polls. Spinning keeps a core busy for up to `window` after
 every burst of work, so it suits a thread that owns its core; it is off by default. It applies only
 while `CompioRuntime::block_on` runs, not to a runtime started with `#[compio::main]`.
+
+On an 8-vCPU KVM guest, a 50 µs window gave a 3-node cluster on Compio, one runtime thread per
+node, 3.0 times the writes per second with one client and 1.7 times with 16. It cost about one
+more core while writes flowed, and 0.15% more of a core on the leader of an idle cluster. See
+[the report](reports/2026-12-07-idle-spin/report-full.md).

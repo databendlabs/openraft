@@ -11,6 +11,8 @@ homepage = "https://github.com/databendlabs/openraft"
 keywords = ["consensus", "raft"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/databendlabs/openraft"
+# Benchmark reports stay in the repository, out of the published crate.
+exclude = ["reports/"]
 
 [dependencies]
 openraft-macros = { path = "../macros", version = "0.10.2" }

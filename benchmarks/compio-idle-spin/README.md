@@ -50,3 +50,6 @@ row in a fresh process:
 
 It takes about 12 minutes. `REPS` sets the repetitions. `scripts/summarize.py <out-dir>` prints the
 median of the repetitions as Markdown tables.
+
+The results of 2026-12-07 are in
+[rt-compio/reports/2026-12-07-idle-spin](../../rt-compio/reports/2026-12-07-idle-spin/report-full.md).
