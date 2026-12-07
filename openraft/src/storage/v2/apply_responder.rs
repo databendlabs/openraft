@@ -11,7 +11,10 @@ use crate::storage::v2::apply_responder_inner::ApplyResponderInner;
 ///
 /// This type cannot be constructed by user code. Instances are provided by
 /// Openraft when entries are passed to [`RaftStateMachine::apply`](super::RaftStateMachine::apply).
-/// State machine implementations must call [`send()`](Self::send) after applying each entry.
+/// State machine implementations must call [`send()`](Self::send) for each entry once its effects
+/// meet the store's visibility and durability requirements. The call may come from `apply()`, or
+/// after `apply()` returns, from background work that the responder was moved into: see
+/// "Persisting in the background" in [`RaftStateMachine::apply`](super::RaftStateMachine::apply).
 ///
 /// # Missing response
 ///
@@ -139,7 +142,9 @@ impl<C: RaftTypeConfig> ApplyResponder<C> {
     /// Send the response after applying an entry.
     ///
     /// The response will be returned by [`Raft::client_write`](crate::Raft::client_write).
-    /// This method must be called by [`RaftStateMachine::apply`](super::RaftStateMachine::apply).
+    /// Call it once the entry meets the visibility and durability requirements of
+    /// [`RaftStateMachine::apply`](super::RaftStateMachine::apply), either from `apply()` or, after
+    /// it returns, from background work that the responder was moved into.
     /// Without it, `client_write` waits as long as the responder is kept, and returns an error
     /// once the responder is dropped, as [Missing response](ApplyResponder#missing-response)
     /// describes. Neither outcome tells the client whether the entry was applied.
