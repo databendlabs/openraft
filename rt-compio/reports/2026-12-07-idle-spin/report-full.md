@@ -10,7 +10,8 @@ No delay is injected. RPCs go through in-process channels, and the log is in mem
 nothing, so a write's round trip is a few µs of work plus the wake-ups of the threads it passes
 through, the part the window removes. The gains below are a best case: where a reply or an
 `fsync` takes longer than the window, the runtime blocks before it arrives, and less is left to
-save.
+save. The [report with network delay](../2026-12-07-idle-spin-with-network-delay/report-full.md)
+measures how much is left.
 
 ## Summary
 

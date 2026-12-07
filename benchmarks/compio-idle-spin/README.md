@@ -57,9 +57,11 @@ row in a fresh process:
   without a window and with 100 µs.
 
 It takes about 12 minutes. With `PARTS=net-delay` it runs the cluster instead with one-way delays
-of 0, 20, 100 and 500 µs and windows of 0, 50 and 100 µs, which takes about 17 minutes;
+of 0, 20, 100 and 500 µs and windows of 0, 50 and 100 µs, which takes about 15 minutes;
 `PARTS="base net-delay"` runs both. `REPS` sets the repetitions. `scripts/summarize.py <out-dir>` prints the
 median of the repetitions as Markdown tables.
 
 The results of 2026-12-07 are in
-[rt-compio/reports/2026-12-07-idle-spin](../../rt-compio/reports/2026-12-07-idle-spin/report-full.md).
+[rt-compio/reports/2026-12-07-idle-spin](../../rt-compio/reports/2026-12-07-idle-spin/report-full.md),
+and with network delay in
+[rt-compio/reports/2026-12-07-idle-spin-with-network-delay](../../rt-compio/reports/2026-12-07-idle-spin-with-network-delay/report-full.md).
