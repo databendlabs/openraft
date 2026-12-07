@@ -3,6 +3,7 @@ use std::time::Duration;
 use anyhow::Result;
 use openraft::Config;
 use openraft::RaftLogReader;
+use openraft::storage::RaftLogStorage;
 use openraft::type_config::TypeConfigExt;
 use openraft_memstore::TypeConfig;
 
@@ -33,8 +34,6 @@ async fn purge_in_snapshot_logs() -> Result<()> {
     let leader = router.get_raft_handle(&0)?;
     let learner = router.get_raft_handle(&1)?;
 
-    let (mut sto0, mut _sm0) = router.get_storage_handle(&0)?;
-
     tracing::info!(log_index, "--- build snapshot on leader, check purged log");
     {
         let written = router.client_request_many(0, "0", 10).await?;
@@ -46,8 +45,9 @@ async fn purge_in_snapshot_logs() -> Result<()> {
         let purged = log_id(1, 0, purged_index);
         leader.wait(timeout()).purged(Some(purged), "purged after 1st snapshot").await?;
 
-        let (mut sto0, mut _sm0) = router.get_storage_handle(&0)?;
-        let logs = sto0.try_get_log_entries(..).await?;
+        let (mut store, _) = router.get_storage_handle(&0)?;
+        let mut reader = store.get_log_reader().await;
+        let logs = reader.try_get_log_entries(..).await?;
         let mut got = Vec::new();
         for entry in &logs {
             got.push(entry.log_id);
@@ -95,25 +95,29 @@ async fn purge_in_snapshot_logs() -> Result<()> {
         assert_eq!(0, logs.len());
     }
 
-    // finally logs are purged on leader.
-    let purged_index = log_index - max_keep;
-    let purged = log_id(1, 0, purged_index);
-    leader.wait(timeout()).purged(Some(purged), "purged after 2nd snapshot").await?;
+    tracing::info!(log_index, "--- check retained leader logs after the second purge");
+    {
+        let purged_index = log_index - max_keep;
+        let purged = log_id(1, 0, purged_index);
+        leader.wait(timeout()).purged(Some(purged), "purged after 2nd snapshot").await?;
 
-    let logs = sto0.try_get_log_entries(..).await?;
-    let mut got = Vec::new();
-    for entry in &logs {
-        got.push(entry.log_id);
-    }
+        let (mut store, _) = router.get_storage_handle(&0)?;
+        let mut reader = store.get_log_reader().await;
+        let logs = reader.try_get_log_entries(..).await?;
+        let mut got = Vec::new();
+        for entry in &logs {
+            got.push(entry.log_id);
+        }
 
-    let first = log_index + 1 - max_keep;
-    let mut want = Vec::new();
-    let mut index = first;
-    while index <= log_index {
-        want.push(log_id(1, 0, index));
-        index += 1;
+        let first = log_index + 1 - max_keep;
+        let mut want = Vec::new();
+        let mut index = first;
+        while index <= log_index {
+            want.push(log_id(1, 0, index));
+            index += 1;
+        }
+        assert_eq!(want, got, "leader's local logs are purged");
     }
-    assert_eq!(want, got, "leader's local logs are purged");
 
     Ok(())
 }

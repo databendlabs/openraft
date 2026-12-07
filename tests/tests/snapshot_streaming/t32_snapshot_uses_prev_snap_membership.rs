@@ -4,35 +4,24 @@ use openraft::Config;
 use openraft::Membership;
 use openraft::RaftLogReader;
 use openraft::SnapshotPolicy;
-use openraft::StorageHelper;
+use openraft::StoredMembership;
+use openraft::storage::RaftLogStorage;
+use openraft::storage::RaftStateMachine;
 
 use crate::fixtures::RaftRouter;
 use crate::fixtures::log_id;
 use crate::fixtures::ut_harness;
 
-/// Test a second compaction should not lose membership.
-/// To ensure the bug is fixed:
-/// - Snapshot stores membership when compaction.
-/// - But compaction does not extract membership config from Snapshot entry, only from
-///   MembershipConfig entry.
-///
-/// What does this test do?
-///
-/// - build a cluster of 2 nodes.
-/// - send enough requests to trigger a snapshot.
-/// - send just enough request to trigger another snapshot.
-/// - ensure membership is still valid.
-
+/// A second snapshot must preserve membership after the first snapshot purges its log entry.
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
 async fn snapshot_uses_prev_snap_membership() -> Result<()> {
     let snapshot_threshold: u64 = 10;
+    let max_keep = 3;
 
     let config = Config {
         snapshot_policy: SnapshotPolicy::LogsSinceLast(snapshot_threshold),
-        // Use 3, with 1 it triggers a compaction when replicating ent-1,
-        // because ent-0 is removed.
-        max_in_snapshot_log_to_keep: 3,
+        max_in_snapshot_log_to_keep: max_keep,
         purge_batch_size: 1,
         enable_tick: false,
         enable_elect: false,
@@ -41,10 +30,13 @@ async fn snapshot_uses_prev_snap_membership() -> Result<()> {
     let mut router = RaftRouter::new(config)?;
 
     let mut log_index = router.new_cluster([0, 1], []).await?;
+    let membership_log_id = log_id(1, 0, log_index);
+    let membership = StoredMembership::new(
+        Some(membership_log_id),
+        Membership::new_with_defaults(vec![btreeset! {0, 1}], []),
+    );
 
-    let (mut sto0, mut sm0) = router.get_storage_handle(&0)?;
-
-    tracing::info!(log_index, "--- send just enough logs to trigger snapshot");
+    tracing::info!(log_index, "--- check the first snapshot after purge");
     {
         router.client_request_many(0, "0", (snapshot_threshold - 1 - log_index) as usize).await?;
         log_index = snapshot_threshold - 1;
@@ -52,27 +44,24 @@ async fn snapshot_uses_prev_snap_membership() -> Result<()> {
         for id in [0, 1] {
             router.wait(&id).applied_index(Some(log_index), "send log to trigger snapshot").await?;
         }
-        router.wait(&0).snapshot(log_id(1, 0, log_index), "1st snapshot").await?;
+        let snapshot_log_id = log_id(1, 0, log_index);
+        let purged_index = log_index - max_keep;
+        router.wait(&0).snapshot(snapshot_log_id, "1st snapshot").await?;
+        router.wait(&0).purged(Some(log_id(1, 0, purged_index)), "purge after 1st snapshot").await?;
 
-        {
-            let logs = sto0.try_get_log_entries(..).await?;
-            assert_eq!(3, logs.len(), "only one applied log is kept");
-        }
-        let m = StorageHelper::new(&mut sto0, &mut sm0).get_membership().await?;
+        let (mut store, mut sm) = router.get_storage_handle(&0)?;
+        let logs = store.get_log_reader().await.try_get_log_entries(..).await?;
+        let retained = logs.iter().map(|entry| entry.log_id).collect::<Vec<_>>();
+        let expected = (purged_index + 1..=log_index).map(|index| log_id(1, 0, index)).collect::<Vec<_>>();
+        assert_eq!(expected, retained, "retained log IDs after the first snapshot");
+        assert!(!retained.contains(&membership_log_id), "membership log must be purged");
 
-        assert_eq!(
-            &Membership::new_with_defaults(vec![btreeset! {0,1}], []),
-            m.committed().membership(),
-            "membership "
-        );
-        assert_eq!(
-            &Membership::new_with_defaults(vec![btreeset! {0,1}], []),
-            m.effective().membership(),
-            "membership "
-        );
+        let snapshot = sm.get_current_snapshot().await?.expect("first snapshot is stored");
+        assert_eq!(Some(snapshot_log_id), snapshot.meta.last_log_id);
+        assert_eq!(membership, snapshot.meta.last_membership, "first snapshot membership");
     }
 
-    tracing::info!(log_index, "--- send just enough logs to trigger the 2nd snapshot");
+    tracing::info!(log_index, "--- check membership in the second snapshot");
     {
         router.client_request_many(0, "0", (snapshot_threshold * 2 - 1 - log_index) as usize).await?;
         log_index = snapshot_threshold * 2 - 1;
@@ -80,27 +69,20 @@ async fn snapshot_uses_prev_snap_membership() -> Result<()> {
         for id in [0, 1] {
             router.wait(&id).applied_index(Some(log_index), "send log to trigger snapshot").await?;
         }
-        router.wait(&0).snapshot(log_id(1, 0, log_index), "2nd snapshot").await?;
-    }
+        let snapshot_log_id = log_id(1, 0, log_index);
+        let purged_index = log_index - max_keep;
+        router.wait(&0).snapshot(snapshot_log_id, "2nd snapshot").await?;
+        router.wait(&0).purged(Some(log_id(1, 0, purged_index)), "purge after 2nd snapshot").await?;
 
-    tracing::info!(log_index, "--- check membership");
-    {
-        {
-            let logs = sto0.try_get_log_entries(..).await?;
-            assert_eq!(3, logs.len(), "only one applied log");
-        }
-        let m = StorageHelper::new(&mut sto0, &mut sm0).get_membership().await?;
+        let (mut store, mut sm) = router.get_storage_handle(&0)?;
+        let logs = store.get_log_reader().await.try_get_log_entries(..).await?;
+        let retained = logs.iter().map(|entry| entry.log_id).collect::<Vec<_>>();
+        let expected = (purged_index + 1..=log_index).map(|index| log_id(1, 0, index)).collect::<Vec<_>>();
+        assert_eq!(expected, retained, "retained log IDs after the second snapshot");
 
-        assert_eq!(
-            &Membership::new_with_defaults(vec![btreeset! {0,1}], []),
-            m.committed().membership(),
-            "membership "
-        );
-        assert_eq!(
-            &Membership::new_with_defaults(vec![btreeset! {0,1}], []),
-            m.effective().membership(),
-            "membership "
-        );
+        let snapshot = sm.get_current_snapshot().await?.expect("second snapshot is stored");
+        assert_eq!(Some(snapshot_log_id), snapshot.meta.last_log_id);
+        assert_eq!(membership, snapshot.meta.last_membership, "second snapshot membership");
     }
 
     Ok(())
