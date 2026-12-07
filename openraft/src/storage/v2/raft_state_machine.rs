@@ -131,9 +131,61 @@ where C: RaftTypeConfig
     /// retained committed logs must reconstruct every acknowledged entry. The membership-ahead
     /// allowance in [`Self::applied_state`] still applies when the required logs remain available.
     ///
+    /// ### Persisting in the background
+    ///
+    /// Openraft calls `apply()` for the next batch only after the current call returns, so a call
+    /// that waits for its own I/O keeps the next batch from starting. A state machine can overlap
+    /// the I/O of successive calls with the current API, using bounded background work:
+    ///
+    /// 1. Apply the entries in log order and publish their effects to readers, then release the
+    ///    state-machine lock.
+    /// 2. Hand the persistence of the published entries and their responders to a background task,
+    ///    and return once fewer than a fixed number of tasks are pending.
+    /// 3. In each task, send the responses only once its entries meet the store's visibility and
+    ///    durability requirements above, and only after every earlier task has sent its own, so the
+    ///    acknowledged entries are always a prefix of the log.
+    ///
+    /// Returning from `apply()` advances Openraft's applied progress: a read that waits for an
+    /// applied index reads the state machine then, and Openraft may build a snapshot of it. It does
+    /// not tell Openraft that the entries are durable. Keep waiting inside `apply()` when an
+    /// entry's effects cannot be published before its I/O finishes, for example when an update must
+    /// read stored data to compute its new value.
+    ///
+    /// A restart must still recover every acknowledged entry:
+    ///
+    /// - Each task persists its entries' effects together with their apply position, and
+    ///   [`Self::applied_state`] reports the position that the durable state reflects, not the
+    ///   published one. On restart Openraft replays the committed logs after that position, which
+    ///   needs [`RaftLogStorage::save_committed()`].
+    /// - Openraft purges only logs that the current snapshot covers, so
+    ///   [`RaftSnapshotBuilder::build_snapshot()`] must let a restart recover without them. A
+    ///   snapshot built from published state can cover entries whose background I/O has not
+    ///   finished: make that snapshot durable and select it for recovery, or wait for the pending
+    ///   tasks before returning.
+    /// - [`Self::install_snapshot`] replaces the state. Wait for or cancel the pending tasks first,
+    ///   so that work for earlier entries cannot overwrite the installed snapshot.
+    ///
+    /// The API has no dedicated way to report a background failure. A store can return it from its
+    /// next method call, such as the next `apply()`, and drop the responders of the failed tasks
+    /// and of every later one. If no call arrives while the worker is idle, nothing reports the
+    /// failure, and those clients get an error that no response arrived.
+    ///
+    /// The bound sets how many batches' I/O can overlap. In the [background apply I/O
+    /// benchmark](https://github.com/databendlabs/openraft/blob/main/benchmarks/reports/2026-12-03-background-apply-io/report-full.md),
+    /// 256 clients wrote with 500 to 2,000 µs of simulated, independent I/O per call:
+    ///
+    /// - One pending task gave about 33% fewer writes per second than waiting inside `apply()`:
+    ///   each call waited for the previous task, so its entries waited for two I/O delays.
+    /// - Two pending tasks gave 9% to 13% more writes per second, and four gave 62% to 65% more.
+    ///
+    /// These are results of one benchmark, not a default. Measure the real backend, especially
+    /// one that serializes flushes or uses group commit, where concurrent tasks may not overlap
+    /// their I/O.
+    ///
     /// [`EntryPayload`]: crate::entry::EntryPayload
     /// [`RaftPayload::with_membership()`]: crate::entry::RaftPayload::with_membership
     /// [`RaftLogStorage::save_committed()`]: crate::storage::RaftLogStorage::save_committed
+    /// [`RaftSnapshotBuilder::build_snapshot()`]: crate::storage::RaftSnapshotBuilder::build_snapshot
     /// [`MetricsRecorder::record_apply_batch()`]: crate::metrics::MetricsRecorder::record_apply_batch
     /// [`RaftLogReader::try_get_log_entries()`]: crate::storage::RaftLogReader::try_get_log_entries
     #[since(
