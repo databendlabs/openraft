@@ -6,7 +6,8 @@ use crate::typ::*;
 /// Decodes a write response from the wire.
 ///
 /// Protobuf lets a message omit any field, so a response without the `log_id` or `data` that
-/// [`ClientWriteResponse`] requires is an error that names the missing field.
+/// [`ClientWriteResponse`] requires is an error that names the missing field. If present,
+/// `membership` must provide node metadata for each voter.
 impl TryFrom<pb::ClientWriteResponse> for ClientWriteResponse {
     type Error = AnyError;
 
@@ -17,7 +18,11 @@ impl TryFrom<pb::ClientWriteResponse> for ClientWriteResponse {
         Ok(ClientWriteResponse {
             log_id: log_id.into(),
             data,
-            membership: r.membership.map(|mem| mem.into()),
+            membership: r
+                .membership
+                .map(Membership::try_from)
+                .transpose()
+                .map_err(|e| AnyError::new(&e).add_context(|| "decoding membership in ClientWriteResponse"))?,
         })
     }
 }
@@ -36,6 +41,7 @@ impl From<ClientWriteResponse> for pb::ClientWriteResponse {
 mod tests {
     use maplit::btreemap;
     use maplit::btreeset;
+    use openraft::errors::NodeNotFound;
     use prost::Message;
 
     use crate::pb;
@@ -50,7 +56,11 @@ mod tests {
             rpc_addr: format!("127.0.0.1:{}", 5050 + node_id),
             node_id,
         };
-        let membership = Membership::new(vec![btreeset! {1, 2}], btreemap! {1 => node(1), 2 => node(2)}).unwrap();
+        let membership = Membership::new(
+            vec![btreeset! {1, 2}, btreeset! {2, 3}],
+            btreemap! {1 => node(1), 2 => node(2), 3 => node(3), 4 => node(4)},
+        )
+        .unwrap();
 
         for membership in [None, Some(membership)] {
             let log_id = LogId::new(3, 7);
@@ -96,5 +106,23 @@ mod tests {
         };
         let err = ClientWriteResponse::try_from(no_data).unwrap_err();
         assert_eq!("Missing `data` in ClientWriteResponse", err.to_string());
+    }
+
+    #[test]
+    fn response_preserves_membership_error() {
+        let response = pb::ClientWriteResponse {
+            log_id: Some(LogId::new(3, 7).into()),
+            data: Some(pb::Response { value: None }),
+            membership: Some(pb::Membership {
+                configs: vec![pb::NodeIdSet {
+                    node_ids: btreemap! {2 => ()},
+                }],
+                nodes: btreemap! {},
+            }),
+        };
+
+        let err = ClientWriteResponse::try_from(response).unwrap_err();
+        assert_eq!(Some(std::any::type_name::<NodeNotFound<u64>>()), err.get_type());
+        assert!(err.to_string().contains("Node 2 not found"), "{err}");
     }
 }
