@@ -1,6 +1,7 @@
 use anyhow::Result;
 use openraft::Config;
 use openraft::LogIdOptionExt;
+use openraft::storage::RaftLogReader;
 
 use crate::fixtures::RaftRouter;
 use crate::fixtures::ut_harness;
@@ -11,6 +12,7 @@ use crate::fixtures::ut_harness;
 async fn stop_replication_to_removed_follower() -> Result<()> {
     let config = Config {
         enable_heartbeat: true,
+        enable_elect: false,
         ..Default::default()
     };
     let mut router = RaftRouter::new(config)?;
@@ -72,7 +74,19 @@ async fn stop_replication_to_removed_follower() -> Result<()> {
         );
     }
 
-    tracing::info!(log_index, "--- write to new cluster, current log={}", log_index);
+    tracing::info!(log_index, "--- wait for leader 0 to drop replication targets 1 and 2");
+    {
+        router
+            .wait(&0)
+            .metrics(
+                |m| m.replication.as_ref().is_some_and(|r| !r.contains_key(&1) && !r.contains_key(&2)),
+                "leader stopped replication to both removed followers",
+            )
+            .await?;
+    }
+
+    let first_write_index = log_index + 1;
+    tracing::info!(first_write_index, "--- write to new cluster");
     {
         let n = 10;
         router.client_request_many(0, "after_change", n).await?;
@@ -89,14 +103,20 @@ async fn stop_replication_to_removed_follower() -> Result<()> {
         }
     }
 
-    for i in &[1, 2] {
-        router
-            .wait(i)
-            .metrics(
-                |x| x.last_applied.index() < Some(log_index),
-                "old cluster does not recv new logs",
-            )
-            .await?;
+    tracing::info!(
+        first_write_index,
+        log_index,
+        "--- check that nodes 1 and 2 stored none of the new writes"
+    );
+    {
+        for id in [1, 2] {
+            let (mut store, _) = router.get_storage_handle(&id)?;
+            let entries = store.try_get_log_entries(first_write_index..=log_index).await?;
+            assert!(
+                entries.is_empty(),
+                "removed node {id} stored post-removal entries: {entries:?}"
+            );
+        }
     }
 
     Ok(())

@@ -1,79 +1,53 @@
+use std::collections::BTreeSet;
+use std::pin::pin;
 use std::time::Duration;
 
+use anyhow::Context;
 use anyhow::Result;
+use futures::future::Either;
+use futures::future::select;
+use maplit::btreeset;
 use openraft::Config;
+use openraft::EntryPayload;
 use openraft::LogIdOptionExt;
+use openraft::storage::RaftLogReaderExt;
 use openraft::type_config::TypeConfigExt;
+use openraft_memstore::MemNodeId;
 use openraft_memstore::TypeConfig;
-use tracing::Instrument;
 
 use crate::fixtures::RaftRouter;
 use crate::fixtures::expect_timeout;
+use crate::fixtures::timeout;
 use crate::fixtures::ut_harness;
 
-/// A leader must wait for learner to commit member-change from [0] to [0,1,2].
-/// There is a bug that leader commit a member change log directly because it only checks
-/// the replication of voters and believes itself is the only voter.
-///
-/// - Init 1 leader and 2 learner.
-/// - Isolate learner.
-/// - Asserts that membership change won't success.
+/// The old single-voter quorum cannot commit the joint entry while both promoted learners are
+/// isolated.
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
 async fn commit_joint_config_during_0_to_012() -> Result<()> {
-    // Setup test dependencies.
     let config = Config {
         enable_heartbeat: false,
+        enable_elect: false,
         ..Default::default()
     };
-
     let mut router = RaftRouter::new(config)?;
 
-    tracing::info!("--- bring up node 0 as leader, with node 1,2 as learners");
+    tracing::info!("--- bring up node 0 as leader, with nodes 1 and 2 as learners");
     let log_index = router.new_cluster([0], [1, 2]).await?;
 
-    tracing::info!(
-        log_index,
-        "--- isolate node 1,2, so that membership [0,1,2] wont commit"
-    );
+    tracing::info!(log_index, "--- isolate nodes 1 and 2 to prevent a quorum of [0,1,2]");
+    {
+        router.set_network_error(1, true);
+        router.set_network_error(2, true);
+    }
 
-    router.set_network_error(1, true);
-    router.set_network_error(2, true);
-
-    tracing::info!(log_index, "--- changing cluster config, should timeout");
-
-    TypeConfig::spawn({
-        let router = router.clone();
-        async move {
-            let node = router.get_raft_handle(&0).unwrap();
-            let _x = node.change_membership([0, 1, 2], false).await;
-        }
-        .instrument(tracing::debug_span!("spawn-change-membership"))
-    });
-
-    let res = router
-        .wait_with_timeout(&0, Duration::from_millis(1_000))
-        .metrics(
-            |x| x.last_applied.index() > Some(log_index),
-            "the next joint log should not commit",
-        )
-        .await;
-    expect_timeout(res)?;
-
-    Ok(())
+    assert_joint_change_stalls(&router, log_index + 1, btreeset! {0}, btreeset! {0, 1, 2}).await
 }
 
-/// Replace membership with another one with only one common node.
-/// To reproduce the bug that new config does not actually examine the term/index of learner, but
-/// instead only examining the followers
-///
-/// - bring a cluster of node 0,1,2 online.
-/// - isolate 3,4; change config to 2,3,4
-/// - since new config cannot form a quorum, the joint config should not be committed.
+/// The old quorum cannot commit joint consensus when only the shared voter can vote in the new set.
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
 async fn commit_joint_config_during_012_to_234() -> Result<()> {
-    // Setup test dependencies.
     let config = Config {
         enable_tick: false,
         enable_elect: false,
@@ -81,44 +55,94 @@ async fn commit_joint_config_during_012_to_234() -> Result<()> {
     };
     let mut router = RaftRouter::new(config)?;
 
-    let mut log_index = router.new_cluster([0, 1, 2, 3, 4], []).await?;
+    tracing::info!("--- bring up all five nodes as voters before partitioning the cluster");
+    let log_index = router.new_cluster([0, 1, 2, 3, 4], []).await?;
 
-    tracing::info!(log_index, "--- isolate 3,4");
-
-    router.set_network_error(3, true);
-    router.set_network_error(4, true);
-
-    tracing::info!(log_index, "--- changing config to 0,1,2");
-    let node = router.get_raft_handle(&0)?;
-    node.change_membership([0, 1, 2], false).await?;
-    log_index += 2;
-
-    for id in [0, 1, 2] {
-        router.wait(&id).applied_index(Some(log_index), "cluster of 0,1,2").await?;
-    }
-
-    tracing::info!(log_index, "--- changing config to 2,3,4");
+    tracing::info!(log_index, "--- isolate nodes 3 and 4 to prevent a quorum of [2,3,4]");
     {
-        let router = router.clone();
-        // this is expected to be blocked since 3 and 4 are isolated.
-        TypeConfig::spawn(
-            async move {
-                let node = router.get_raft_handle(&0)?;
-                node.change_membership([2, 3, 4], false).await?;
-                Ok::<(), anyhow::Error>(())
-            }
-            .instrument(tracing::debug_span!("spawn-change-membership")),
-        );
+        router.set_network_error(3, true);
+        router.set_network_error(4, true);
     }
-    log_index += 2;
 
-    let wait_rst = router
-        .wait_with_timeout(&0, Duration::from_millis(1_000))
-        .applied_index(Some(log_index), "cluster of joint")
-        .await;
+    tracing::info!(
+        log_index,
+        "--- establish [0,1,2] as voters and retain nodes 3 and 4 as learners"
+    );
+    let log_index = {
+        let leader = router.get_raft_handle(&0)?;
+        let response = leader.change_membership([0, 1, 2], true).await?;
+        let index = response.log_id.index();
+        router.wait_applied_at_least([0, 1, 2], index, "cluster of 0,1,2").await?;
+        index
+    };
 
-    // the first step of joint should not pass because the new config cannot constitute a quorum
-    expect_timeout(wait_rst)?;
+    assert_joint_change_stalls(&router, log_index + 1, btreeset! {0, 1, 2}, btreeset! {2, 3, 4}).await
+}
 
-    Ok(())
+async fn assert_joint_change_stalls(
+    router: &RaftRouter,
+    joint_index: u64,
+    old_voters: BTreeSet<MemNodeId>,
+    new_voters: BTreeSet<MemNodeId>,
+) -> Result<()> {
+    let leader = router.get_raft_handle(&0)?;
+    let proposal = leader.change_membership(new_voters.clone(), false);
+    let observe = async {
+        tracing::info!(
+            joint_index,
+            ?old_voters,
+            ?new_voters,
+            "--- require the joint entry in the effective configuration and log"
+        );
+        {
+            let metrics = router
+                .wait(&0)
+                .metrics(
+                    |m| m.membership_config.log_id().index() == Some(joint_index),
+                    "joint membership becomes effective",
+                )
+                .await?;
+            let effective = &metrics.membership_config;
+            let joint_log_id = effective.log_id().as_ref().context("effective joint membership has no log ID")?;
+            assert_eq!(effective.get_joint_config().as_slice(), &[old_voters, new_voters]);
+
+            let mut progress = leader.watch_log_progress();
+            TypeConfig::timeout(
+                timeout().unwrap(),
+                progress.wait_until(|point| {
+                    point.as_ref().is_some_and(|point| point.last_log_id.as_ref() == Some(joint_log_id))
+                }),
+            )
+            .await
+            .context("leader did not flush the joint entry")??;
+
+            let (mut store, _) = router.get_storage_handle(&0)?;
+            let entry = store.try_get_log_entry(joint_index).await?.context("joint entry missing from leader log")?;
+            assert_eq!(&entry.log_id, joint_log_id);
+            let EntryPayload::Membership(membership) = entry.payload else {
+                anyhow::bail!("expected a membership entry at {joint_index}, got {:?}", entry.payload);
+            };
+            assert_eq!(&membership, effective.membership());
+        }
+
+        tracing::info!(
+            joint_index,
+            "--- require the leader's commit frontier to stay below the joint entry"
+        );
+        {
+            expect_timeout(
+                router
+                    .wait_with_timeout(&0, Duration::from_secs(1))
+                    .committed_index_at_least(Some(joint_index), "joint entry committed without a new quorum")
+                    .await,
+            )
+        }
+    };
+
+    match select(pin!(proposal), pin!(observe)).await {
+        Either::Left((result, _)) => {
+            anyhow::bail!("membership proposal completed while the new quorum was unavailable: {result:?}")
+        }
+        Either::Right((result, _)) => result,
+    }
 }
