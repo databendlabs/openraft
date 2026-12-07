@@ -4,6 +4,28 @@ compio [`AsyncRuntime`][rt_link] support for Openraft.
 
 [rt_link]: https://docs.rs/openraft/latest/openraft/async_runtime/trait.AsyncRuntime.html
 
+## Configuring the Compio runtime
+
+`CompioRuntime::new()` builds its Compio runtime with Compio's defaults. To set something else,
+such as the CPUs the thread may run on or io_uring's submission-queue polling thread (SQPOLL),
+build the runtime with Compio's `RuntimeBuilder` and pass it to `CompioRuntime::from_runtime()`:
+
+```rust,ignore
+use std::time::Duration;
+
+use openraft_rt_compio::CompioRuntime;
+use openraft_rt_compio::compio::driver::ProactorBuilder;
+use openraft_rt_compio::compio::runtime::RuntimeBuilder;
+
+let mut proactor = ProactorBuilder::new();
+proactor.sqpoll_idle(Duration::from_millis(10));
+let rt = RuntimeBuilder::new().with_proactor(proactor).build()?;
+let rt = CompioRuntime::from_runtime(rt);
+```
+
+No measurement here shows what SQPOLL saves yet;
+[#2654](https://github.com/databendlabs/openraft/issues/2654) tracks it.
+
 ## Spinning before blocking
 
 When no task is ready, Compio blocks the thread in the kernel until an event or a timer arrives,
