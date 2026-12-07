@@ -7,23 +7,26 @@ use openraft::type_config::TypeConfigExt;
 use openraft::type_config::alias::AsyncRuntimeOf;
 use rand::RngExt;
 
-/// The delay in milliseconds from one `OPENRAFT_NETWORK_SEND_DELAY` value.
-///
-/// `None` keeps `fallback_ms`. A decimal string replaces it.
-fn delay_from_env(raw: Option<&str>, fallback_ms: u64) -> u64 {
-    let Some(raw) = raw else {
-        return fallback_ms;
+const NETWORK_SEND_DELAY_ENV: &str = "OPENRAFT_NETWORK_SEND_DELAY";
+
+fn delay_from_env(raw: Result<String, env::VarError>, fallback_ms: u64) -> u64 {
+    let raw = match raw {
+        Ok(raw) => raw,
+        Err(env::VarError::NotPresent) => return fallback_ms,
+        Err(err) => panic!("cannot read {NETWORK_SEND_DELAY_ENV}: {err}"),
     };
-    raw.parse::<u64>().unwrap()
+    let delay_ms = raw.parse::<u64>().unwrap_or_else(|err| {
+        panic!("invalid {NETWORK_SEND_DELAY_ENV}={raw:?}: expected a non-negative integer in milliseconds ({err})")
+    });
+    tracing::info!("{NETWORK_SEND_DELAY_ENV} set send-delay to {raw} ms");
+    delay_ms
 }
 
 /// Read `OPENRAFT_NETWORK_SEND_DELAY`, or keep `fallback_ms` when it is absent.
+///
+/// Panics if the setting is present but cannot be read as a `u64`.
 pub(super) fn configured_network_send_delay(fallback_ms: u64) -> u64 {
-    let raw = env::var("OPENRAFT_NETWORK_SEND_DELAY").ok();
-    if let Some(ref value) = raw {
-        tracing::info!("OPENRAFT_NETWORK_SEND_DELAY set send-delay to {} ms", value);
-    }
-    delay_from_env(raw.as_deref(), fallback_ms)
+    delay_from_env(env::var(NETWORK_SEND_DELAY_ENV), fallback_ms)
 }
 
 /// Sleep for one send delay on `C`'s runtime.
@@ -47,16 +50,32 @@ where C: RaftTypeConfig {
 
 #[cfg(test)]
 mod tests {
+    use std::env::VarError;
+
     use super::delay_from_env;
 
     /// `OPENRAFT_NETWORK_SEND_DELAY` keeps the caller default when absent and overrides it when
     /// set.
     #[test]
     fn delay_from_env_keeps_fallback_or_uses_decimal() {
-        let absent = delay_from_env(None, 15);
-        assert_eq!(15, absent);
+        assert_eq!(15, delay_from_env(Err(VarError::NotPresent), 15));
+        assert_eq!(0, delay_from_env(Ok("0".to_string()), 15));
+        assert_eq!(40, delay_from_env(Ok("40".to_string()), 15));
+    }
 
-        let present = delay_from_env(Some("40"), 15);
-        assert_eq!(40, present);
+    #[test]
+    #[should_panic(expected = "invalid OPENRAFT_NETWORK_SEND_DELAY=\"fast\"")]
+    fn delay_from_env_reports_invalid_decimal() {
+        delay_from_env(Ok("fast".to_string()), 15);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[should_panic(expected = "cannot read OPENRAFT_NETWORK_SEND_DELAY")]
+    fn delay_from_env_reports_non_unicode() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        delay_from_env(Err(VarError::NotUnicode(OsString::from_vec(vec![0xff]))), 15);
     }
 }
