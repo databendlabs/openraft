@@ -127,6 +127,7 @@ jobs:
           - crate: 'benchmarks/durable'
           - crate: 'benchmarks/grpc-groups'
           - crate: 'benchmarks/idle-groups'
+          - crate: 'benchmarks/compio-idle-spin'
 
     steps:
       - name: Setup | Checkout

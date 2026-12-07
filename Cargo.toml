@@ -86,6 +86,7 @@ exclude = [
     "benchmarks/durable",
     "benchmarks/grpc-groups",
     "benchmarks/idle-groups",
+    "benchmarks/compio-idle-spin",
     "metrics-otel",
     "tests-turmoil",
 

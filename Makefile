@@ -14,7 +14,7 @@ verify: fmt_check clippy-basic
 
 # Complete, read-only check: adds isolated features, full lint coverage,
 # documentation, integrations, benchmarks, and runtime tests.
-verify-full: verify feature-check clippy docs-check test-membership test-bench-minimal verify-bench-durable verify-bench-grpc-groups verify-bench-idle-groups test-runtime
+verify-full: verify feature-check clippy docs-check test-membership test-bench-minimal verify-bench-durable verify-bench-grpc-groups verify-bench-idle-groups verify-bench-compio-idle-spin test-runtime
 	cargo test --test '*'
 	# cargo test --features single-threaded --lib
 
@@ -271,6 +271,7 @@ fmt:
 	cargo fmt --manifest-path benchmarks/durable/Cargo.toml $(FMT_ARGS)
 	cargo fmt --manifest-path benchmarks/grpc-groups/Cargo.toml $(FMT_ARGS)
 	cargo fmt --manifest-path benchmarks/idle-groups/Cargo.toml $(FMT_ARGS)
+	cargo fmt --manifest-path benchmarks/compio-idle-spin/Cargo.toml $(FMT_ARGS)
 	cargo fmt --manifest-path examples/app-http/Cargo.toml $(FMT_ARGS)
 	cargo fmt --manifest-path examples/network-v1-http/Cargo.toml $(FMT_ARGS)
 	cargo fmt --manifest-path examples/network-v2-http/Cargo.toml $(FMT_ARGS)
@@ -492,3 +493,9 @@ verify-bench-idle-groups:
 	cargo test --manifest-path benchmarks/idle-groups/Cargo.toml --all-targets --features runtime-stats
 	cargo clippy --no-deps --manifest-path benchmarks/idle-groups/Cargo.toml --all-targets -- -D warnings
 	cargo clippy --no-deps --manifest-path benchmarks/idle-groups/Cargo.toml --all-targets --features runtime-stats -- -D warnings
+
+# Hand-off latency and 3-node writes on CompioRuntime, with and without its idle spin window (#2609).
+verify-bench-compio-idle-spin:
+	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s benchmarks/compio-idle-spin/scripts -p '*_test.py'
+	cargo test --manifest-path benchmarks/compio-idle-spin/Cargo.toml --all-targets
+	cargo clippy --no-deps --manifest-path benchmarks/compio-idle-spin/Cargo.toml --all-targets -- -D warnings

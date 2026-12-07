@@ -1,0 +1,52 @@
+# Compio idle spin
+
+This benchmark measures what `CompioRuntime::with_idle_spin(window)` of `openraft-rt-compio`
+changes, for [#2609](https://github.com/databendlabs/openraft/issues/2609). With a window, a
+runtime keeps polling for that long after a task last ran, instead of blocking in the kernel right
+away, so a message that arrives within the window needs no wake-up. The benchmark has two parts,
+and each run prints one JSON line.
+
+- `handoff`: a task spawned with `CompioRuntime::spawn` waits on a flume channel, as Openraft's
+  tasks wait on `AsyncRuntime` channels. A plain thread waits until the task has handled the
+  previous message, waits `--gap-us` more, then sends the current time. The run reports the
+  delay from just before `send()` until the task ran, how long `send()` took, and the CPU time of
+  the runtime thread and how often it blocked.
+- `cluster`: three Raft nodes, each a `CompioRuntime` on its own thread, with an in-memory log and
+  a state machine that keeps no data. RPCs go through flume channels and replies through oneshot
+  channels, so every RPC crosses threads. The clients are tasks on the leader's runtime and write
+  in a closed loop. The run reports writes/s, latency percentiles, and the CPU time of each node
+  thread and how often it blocked.
+
+CPU time and blocks come from each thread's POSIX CPU-time clock and its voluntary context
+switches in `/proc`, so they are zero off Linux. Compio uses io_uring on Linux.
+
+## Running
+
+```sh
+cargo run --release --manifest-path benchmarks/compio-idle-spin/Cargo.toml -- handoff --window-us 50 --gap-us 20
+cargo run --release --manifest-path benchmarks/compio-idle-spin/Cargo.toml -- cluster --window-us 50 --clients 16
+```
+
+| Option        | Benchmark | Default | Meaning                                                           |
+|---------------|-----------|---------|-------------------------------------------------------------------|
+| `--window-us` | both      | 0       | The spin window of every runtime; 0 turns spinning off.           |
+| `--control`   | both      | `none`  | A label copied to the output, such as `busy`.                     |
+| `--gap-us`    | handoff   | 0       | The wait after the task handled the previous message.             |
+| `--samples`   | handoff   | 2000    | The number of messages.                                           |
+| `--clients`   | cluster   | 1       | The clients writing in a closed loop; 0 leaves the cluster idle.  |
+| `--warmup-s`  | cluster   | 2       | Seconds of writes before the measured window.                     |
+| `--secs`      | cluster   | 10      | Seconds of the measured window.                                   |
+
+## The grid
+
+`scripts/run_grid.sh <out-dir>` builds the benchmark and runs it three times, interleaved, each
+row in a fresh process:
+
+- the hand-off at gaps of 0, 5, 20, 50, 80, 200, 1,000 and 5,000 µs, and the cluster with 1 and
+  16 clients, for windows of 0, 10, 50 and 100 µs;
+- both again with no window while one `nice -n 19` busy loop per vCPU runs, labelled `busy`;
+- an idle cluster for each window, and the hand-off at gaps of 0.5, 1 and 2 ms six times each,
+  without a window and with 100 µs.
+
+It takes about 12 minutes. `REPS` sets the repetitions. `scripts/summarize.py <out-dir>` prints the
+median of the repetitions as Markdown tables.

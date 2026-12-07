@@ -1,0 +1,22 @@
+[package]
+name = "bench-compio-idle-spin"
+description = "Measure what CompioRuntime's idle spin window changes for hand-offs and Raft writes"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[[bin]]
+name = "compio-idle-spin"
+path = "src/main.rs"
+
+[dependencies]
+openraft           = { path = "../../openraft", features = ["single-threaded", "type-alias"] }
+openraft-rt-compio = { path = "../../rt-compio" }
+
+clap       = { version = "4.2", features = ["derive"] }
+flume      = { version = "0.11.1", default-features = false, features = ["async"] }
+futures    = { version = "0.3" }
+libc       = { version = "0.2" }
+serde      = { version = "1.0.114", features = ["derive"] }
+serde_json = { version = "1.0.57" }
