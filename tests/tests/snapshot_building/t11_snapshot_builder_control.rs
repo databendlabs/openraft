@@ -41,7 +41,7 @@ async fn sm_can_refuse_snapshot_building() -> Result<()> {
     let mut log_index = router.new_cluster([0], []).await?;
 
     tracing::info!(log_index, "--- send some logs");
-    let written = router.client_request_many(0, "0", 10).await?;
+    let written = router.client_request_many(0, "0", 9).await?;
     log_index += written.count;
 
     router.wait(&0).applied_index(Some(log_index), "write logs").await?;
@@ -62,13 +62,22 @@ async fn sm_can_refuse_snapshot_building() -> Result<()> {
     {
         let n0 = router.get_raft_handle(&0)?;
         let snapshot_progress = n0.watch_snapshot_progress();
+        let (_, mut sm) = router.get_storage_handle(&0)?;
+        let before = sm.try_create_snapshot_builder_count.load(Ordering::Relaxed);
         n0.trigger().snapshot().await?;
 
-        // Wait a bit to ensure the snapshot building attempt completes
-        TypeConfig::sleep(Duration::from_millis(200)).await;
+        // The worker handles the builder request before applying this write. Its refusal
+        // notification also precedes the apply notification that advances RaftCore's metrics.
+        router.client_request(0, "0", 9).await?;
+        log_index += 1;
+        router.wait(&0).applied_index(Some(log_index), "write after first refusal").await?;
+        assert_eq!(
+            before + 1,
+            sm.try_create_snapshot_builder_count.load(Ordering::Relaxed),
+            "the first disabled trigger should ask for a builder"
+        );
 
         // Verify no snapshot was created in storage
-        let (_, mut sm) = router.get_storage_handle(&0)?;
         let snapshot = sm.get_current_snapshot().await?;
         assert!(
             snapshot.is_none(),
@@ -97,13 +106,20 @@ async fn sm_can_refuse_snapshot_building() -> Result<()> {
     tracing::info!(log_index, "--- trigger snapshot with building enabled, should succeed");
     {
         let n0 = router.get_raft_handle(&0)?;
+        let (_, sm) = router.get_storage_handle(&0)?;
+        let before = sm.try_create_snapshot_builder_count.load(Ordering::Relaxed);
         n0.trigger().snapshot().await?;
 
         router.wait(&0).snapshot(log_id(1, 0, log_index), "snapshot created").await?;
+        assert_eq!(
+            before + 1,
+            sm.try_create_snapshot_builder_count.load(Ordering::Relaxed),
+            "the first snapshot should come from the enabled trigger"
+        );
     }
 
     tracing::info!(log_index, "--- verify snapshot was created with correct state");
-    {
+    let built_meta = {
         let n0 = router.get_raft_handle(&0)?;
 
         // Verify snapshot in storage
@@ -125,50 +141,54 @@ async fn sm_can_refuse_snapshot_building() -> Result<()> {
             state.snapshot_meta.last_log_id,
             "snapshot_meta should be updated"
         );
-    }
+        assert_eq!(snapshot.meta.last_log_id, n0.watch_snapshot_progress().get());
+        snapshot.meta
+    };
 
-    tracing::info!(log_index, "--- disable again and verify re-trigger still works");
+    tracing::info!(log_index, "--- disable again and verify another trigger is refused");
     {
         let (_, mut sm) = router.get_storage_handle(&0)?;
         sm.allow_build_snapshot(false);
 
         let n0 = router.get_raft_handle(&0)?;
+        let snapshot_progress = n0.watch_snapshot_progress();
+        let before = sm.try_create_snapshot_builder_count.load(Ordering::Relaxed);
         n0.trigger().snapshot().await?;
 
-        TypeConfig::sleep(Duration::from_millis(200)).await;
-
-        // The old snapshot should still be there in storage
-        let snapshot = sm.get_current_snapshot().await?;
-        assert!(snapshot.is_some(), "old snapshot should still exist");
-        assert_eq!(
-            snapshot.unwrap().meta.last_log_id,
-            Some(log_id(1, 0, log_index)),
-            "snapshot meta should be unchanged"
-        );
-
-        // Verify RaftState.snapshot_meta is unchanged
-        let state = n0.with_raft_state(|st| st.clone()).await?;
-        assert_eq!(
-            Some(log_id(1, 0, log_index)),
-            state.snapshot_meta.last_log_id,
-            "snapshot_meta should remain unchanged"
-        );
-    }
-
-    tracing::info!(log_index, "--- add more logs and enable building again");
-    {
         let written = router.client_request_many(0, "0", 3).await?;
         log_index += written.count;
+        router.wait(&0).applied_index(Some(log_index), "write after second refusal").await?;
+        assert_eq!(
+            before + 1,
+            sm.try_create_snapshot_builder_count.load(Ordering::Relaxed),
+            "the second disabled trigger should ask for a builder"
+        );
 
-        router.wait(&0).applied_index(Some(log_index), "write final logs").await?;
+        let snapshot = sm.get_current_snapshot().await?.context("old snapshot should still exist")?;
+        assert_eq!(built_meta, snapshot.meta, "stored snapshot should remain unchanged");
+        let meta = n0.with_raft_state(|st| st.snapshot_meta.clone()).await?;
+        assert_eq!(built_meta, meta, "RaftState.snapshot_meta should remain unchanged");
+        assert_eq!(built_meta.last_log_id, snapshot_progress.get());
+    }
 
+    tracing::info!(log_index, "--- enable building again and snapshot the final logs");
+    {
         let (_, mut sm) = router.get_storage_handle(&0)?;
         sm.allow_build_snapshot(true);
 
         let n0 = router.get_raft_handle(&0)?;
+        let snapshot_progress = n0.watch_snapshot_progress();
+        let before = sm.try_create_snapshot_builder_count.load(Ordering::Relaxed);
         n0.trigger().snapshot().await?;
 
-        router.wait(&0).snapshot(log_id(1, 0, log_index), "final snapshot").await?;
+        let last_log_id = log_id(1, 0, log_index);
+        router.wait(&0).snapshot(last_log_id, "final snapshot").await?;
+        assert_eq!(
+            before + 1,
+            sm.try_create_snapshot_builder_count.load(Ordering::Relaxed),
+            "the final snapshot should come from the enabled trigger"
+        );
+        assert_eq!(Some(last_log_id), snapshot_progress.get());
 
         // Verify final snapshot in storage
         let snapshot = sm.get_current_snapshot().await?;
