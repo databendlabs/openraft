@@ -209,19 +209,16 @@ async fn on_cluster_leader_change_api() -> Result<()> {
         .current_leader(2, "wait for node 1 to see node 2 as leader")
         .await?;
 
-    changes.wait(2).await?;
-
-    tracing::info!("--- verify leader change events after election");
-    {
-        let got = changes.get();
-        // Expected:
-        // 1. Initial: old=None, new=(term=1, node_id=0, committed=true)
-        // 2. New leader: old=(term=1, node_id=0, committed=true), new=(term=2, node_id=2,
-        //    committed=false) Note: committed=false because callback fires at leader change moment,
-        //    before vote is committed
-        let want = vec![(None, (1, 0, true)), (Some((1, 0, true)), (2, 2, false))];
-        assert_eq!(got, want);
-    }
+    tracing::info!("--- verify one transition from node 0 in term 1 to node 2 in term 2");
+    let observed = {
+        let got = changes.wait(2).await?;
+        // The watch may first see node 2 as a candidate or already elected if its votes coalesce.
+        assert!(
+            matches!(got.as_slice(), [(None, (1, 0, true)), (Some((1, 0, true)), (2, 2, _))]),
+            "unexpected leader changes: {got:?}"
+        );
+        got
+    };
 
     tracing::info!("--- close the watch handle");
     handle.close().await;
@@ -241,11 +238,7 @@ async fn on_cluster_leader_change_api() -> Result<()> {
 
     tracing::info!("--- verify no new events after handle closed");
     {
-        let got = changes.get();
-        // Should still be only 2 events - callback not invoked after close even though leader
-        // changed
-        let want = vec![(None, (1, 0, true)), (Some((1, 0, true)), (2, 2, false))];
-        assert_eq!(got, want);
+        assert_eq!(changes.get(), observed);
     }
 
     Ok(())

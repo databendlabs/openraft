@@ -126,8 +126,7 @@ async fn leader_last_ack_3_nodes() -> Result<()> {
     Ok(())
 }
 
-/// Get the last timestamp when a leader is acknowledged by a quorum,
-/// from RaftMetrics and RaftServerMetrics.
+/// Check the leader's last quorum acknowledgement timestamp in full and data metrics.
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
 async fn leader_last_ack_3_nodes_abs_time() -> Result<()> {
@@ -143,27 +142,35 @@ async fn leader_last_ack_3_nodes_abs_time() -> Result<()> {
 
     let log_index = router.new_cluster([0, 1, 2], []).await?;
 
-    // Wait a short while so that all events finished.
-    // Upon receiving a replication Response, it wakes up RaftCore and flush the metrics again.
-    // This cause the last_quorum_acked to be updated.
-    TypeConfig::sleep(Duration::from_millis(100)).await;
-
     let n0 = router.get_raft_handle(&0)?;
-    let last_acked = n0.metrics().borrow_watched().last_quorum_acked;
-    assert!(last_acked.as_deref() <= Some(&TypeConfig::now()));
 
-    {
-        let last_acked = n0.data_metrics().borrow_watched().last_quorum_acked;
-        assert!(last_acked.as_deref() <= Some(&TypeConfig::now()));
-    }
+    tracing::info!(log_index, "--- wait for both setup replies and the initial quorum ack");
+    let (full_acked, data_acked) = {
+        for id in [1, 2] {
+            n0.wait(timeout()).replication(id, Some(log_index), 0).await?;
+        }
+        let metrics = n0.wait(timeout()).leader_with_quorum_acked(None, "initial quorum ack").await?;
+        let full_acked = metrics.last_quorum_acked.expect("initial quorum ack in full metrics");
+        let data_metrics = n0.data_metrics();
+        let data_acked = data_metrics.borrow_watched().last_quorum_acked.expect("initial quorum ack in data metrics");
+        let now = TypeConfig::now();
+        assert!(
+            *full_acked <= now,
+            "full metrics quorum ack is in the future: {full_acked:?} > {now:?}"
+        );
+        assert!(
+            *data_acked <= now,
+            "data metrics quorum ack is in the future: {data_acked:?} > {now:?}"
+        );
+        (full_acked, data_acked)
+    };
 
     tracing::info!(log_index, "--- sleep 500 ms, the `last_quorum_acked` should not change");
     {
         TypeConfig::sleep(Duration::from_millis(500)).await;
 
-        let acked2 = n0.metrics().borrow_watched().last_quorum_acked;
-        println!("greater: {:?}", acked2);
-        assert_eq!(acked2, last_acked);
+        assert_eq!(n0.metrics().borrow_watched().last_quorum_acked, Some(full_acked));
+        assert_eq!(n0.data_metrics().borrow_watched().last_quorum_acked, Some(data_acked));
     }
 
     let n0 = router.get_raft_handle(&0)?;

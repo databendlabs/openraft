@@ -1,13 +1,18 @@
+use std::future::poll_fn;
+use std::pin::pin;
 use std::time::Duration;
 
+use anyhow::Context;
 use anyhow::Result;
 use openraft::Config;
 use openraft::Vote;
 use openraft::raft::FlushPoint;
+use openraft::type_config::OneshotSender;
 use openraft::type_config::TypeConfigExt;
 use openraft_memstore::TypeConfig;
 
 use crate::fixtures::RaftRouter;
+use crate::fixtures::WAIT_TIMEOUT;
 use crate::fixtures::log_id;
 use crate::fixtures::ut_harness;
 
@@ -18,8 +23,8 @@ use crate::fixtures::ut_harness;
 /// - Creates a single-node cluster
 /// - Gets watch_log_progress() handle
 /// - Verifies initial state with get()
-/// - Writes client requests to generate logs
-/// - Uses wait_until_ge() with concrete target value
+/// - Registers a wait_until_ge() future for a concrete target
+/// - Writes client requests to wake the registered waiter
 /// - Verifies get() returns same value as wait_until_ge()
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
@@ -46,33 +51,55 @@ async fn log_progress_api() -> Result<()> {
     ));
     assert_eq!(got, want);
 
-    tracing::info!(log_index, "--- spawn task to wait for future log progress");
     let target_index = log_index + 5;
-    let target = Some(FlushPoint::new(
-        Vote::new_committed(1, 0),
-        Some(log_id(1, 0, target_index)),
-    ));
+    tracing::info!(target_index, "--- register the log progress waiter before writing");
+    let handle = {
+        let target = Some(FlushPoint::new(
+            Vote::new_committed(1, 0),
+            Some(log_id(1, 0, target_index)),
+        ));
+        let mut progress = n0.watch_log_progress();
+        let (waiting_tx, waiting_rx) = TypeConfig::oneshot();
+        let handle = TypeConfig::spawn(async move {
+            let mut wait = pin!(progress.wait_until_ge(&target));
+            let mut waiting_tx = Some(waiting_tx);
+            // Return the first Pending after releasing the writer; don't poll again without a wake.
+            poll_fn(|cx| {
+                let status = wait.as_mut().poll(cx);
+                if let Some(waiting_tx) = waiting_tx.take() {
+                    assert!(status.is_pending(), "target has not been written yet");
+                    waiting_tx.send(()).expect("test is waiting for registration");
+                }
+                status
+            })
+            .await
+        });
+        TypeConfig::timeout(WAIT_TIMEOUT, waiting_rx).await??;
+        handle
+    };
 
-    let n0_clone = router.get_raft_handle(&0)?;
-    let handle = TypeConfig::spawn(async move {
-        let mut progress = n0_clone.watch_log_progress();
-        progress.wait_until_ge(&target).await
-    });
+    tracing::info!(log_index, "--- send client requests to advance the flush frontier");
+    {
+        let written = router.client_request_many(0, "foo", 5).await?;
+        log_index += written.count;
+    }
 
-    tracing::info!(log_index, "--- send client requests to trigger wait_until_ge return");
-    let written = router.client_request_many(0, "foo", 5).await?;
-    log_index += written.count;
-
-    tracing::info!(log_index, "--- verify wait_until_ge returns after writes are flushed");
-    let got_wait = handle.await??;
-    let got_get = log_progress.get();
-
-    let want = Some(FlushPoint::new(
-        Vote::new_committed(1, 0),
-        Some(log_id(1, 0, log_index)),
-    ));
-    assert_eq!(got_wait, want);
-    assert_eq!(got_get, want);
+    tracing::info!(
+        log_index,
+        "--- verify the registered waiter observes the exact flush frontier"
+    );
+    {
+        let got_wait = TypeConfig::timeout(WAIT_TIMEOUT, handle)
+            .await
+            .context("registered log progress waiter did not complete")???;
+        let got_get = log_progress.get();
+        let want = Some(FlushPoint::new(
+            Vote::new_committed(1, 0),
+            Some(log_id(1, 0, log_index)),
+        ));
+        assert_eq!(got_wait, want);
+        assert_eq!(got_get, want);
+    }
 
     Ok(())
 }
