@@ -114,3 +114,111 @@ from the client's 16-sub-bucket histogram (bucket width 32 µs between 512 and 1
 | :-- | :-- | --: | --: | --: |
 | `20261207-overhead-notrace` | off | 622.6 | 3,407.9 | 904.6 |
 | `20261207-overhead-trace` | on | 655.4 | 3,670.0 | 986.5 |
+
+# Linux VM
+
+The same rows on an Ubuntu 24.04 KVM guest with 8 vCPUs, with `/dev/shm` for the RAM disk.
+
+## Linux VM disk, flush batch wait 1,000 µs (default)
+
+Run `disk-wait1ms`, 20 writes/s offered.
+
+600 writes split into hops; 0 could not be matched to every step.
+
+| hop | p50 µs | p99 µs | mean µs | share of mean |
+| :-- | --: | --: | --: | --: |
+| `client_to_leader` | 314.3 | 480.0 | 296.0 | 10.4% |
+| `leader_intake` | 35.4 | 67.6 | 36.9 | 1.3% |
+| `replication_start` | 45.9 | 166.8 | 65.3 | 2.3% |
+| `rpc_to_follower` | 173.5 | 448.6 | 204.0 | 7.2% |
+| `follower_to_reply` | 1,957.1 | 2,647.5 | 1,984.4 | 70.0% |
+| `reply_to_apply` | 45.3 | 119.2 | 48.8 | 1.7% |
+| `apply_to_response` | 10.4 | 81.0 | 19.1 | 0.7% |
+| `leader_to_client` | 170.1 | 411.6 | 180.8 | 6.4% |
+| **total** | 2,808.3 | 3,641.8 | 2,835.4 | 100.0% |
+
+Each node's append, from submission to RaftCore handling the flush (`submitted_to_persisted`, µs):
+
+| node | role | p50 | p99 |
+| :-- | :-- | --: | --: |
+| 1 | Leader | 2,093 | 2,924 |
+| 2 | Follower | 1,860 | 2,776 |
+| 3 | Follower | 1,864 | 2,787 |
+
+## Linux VM disk, flush batch wait 0
+
+Run `disk-wait0`, 20 writes/s offered.
+
+600 writes split into hops; 0 could not be matched to every step.
+
+| hop | p50 µs | p99 µs | mean µs | share of mean |
+| :-- | --: | --: | --: | --: |
+| `client_to_leader` | 314.2 | 401.9 | 284.4 | 16.0% |
+| `leader_intake` | 34.7 | 71.8 | 35.6 | 2.0% |
+| `replication_start` | 44.7 | 138.6 | 61.8 | 3.5% |
+| `rpc_to_follower` | 172.0 | 485.6 | 218.8 | 12.3% |
+| `follower_to_reply` | 920.3 | 1,744.7 | 949.7 | 53.3% |
+| `reply_to_apply` | 44.7 | 119.5 | 46.8 | 2.6% |
+| `apply_to_response` | 8.7 | 59.9 | 17.1 | 1.0% |
+| `leader_to_client` | 159.1 | 332.4 | 166.5 | 9.3% |
+| **total** | 1,737.7 | 2,669.5 | 1,780.7 | 100.0% |
+
+Each node's append, from submission to RaftCore handling the flush (`submitted_to_persisted`, µs):
+
+| node | role | p50 | p99 |
+| :-- | :-- | --: | --: |
+| 1 | Leader | 1,080 | 1,930 |
+| 2 | Follower | 865 | 1,702 |
+| 3 | Follower | 843 | 1,732 |
+
+## Linux `/dev/shm`, flush batch wait 1,000 µs (default)
+
+Run `shm-wait1ms`, 200 writes/s offered.
+
+6000 writes split into hops; 0 could not be matched to every step.
+
+| hop | p50 µs | p99 µs | mean µs | share of mean |
+| :-- | --: | --: | --: | --: |
+| `client_to_leader` | 157.9 | 392.6 | 199.3 | 10.3% |
+| `leader_intake` | 23.1 | 63.4 | 25.9 | 1.3% |
+| `replication_start` | 34.4 | 107.4 | 45.1 | 2.3% |
+| `rpc_to_follower` | 108.1 | 394.2 | 136.9 | 7.1% |
+| `follower_to_reply` | 1,270.6 | 1,673.6 | 1,316.9 | 67.8% |
+| `reply_to_apply` | 38.7 | 91.3 | 41.8 | 2.2% |
+| `apply_to_response` | 17.1 | 102.3 | 22.5 | 1.2% |
+| `leader_to_client` | 137.7 | 389.3 | 153.3 | 7.9% |
+| **total** | 1,927.4 | 2,479.4 | 1,941.8 | 100.0% |
+
+Each node's append, from submission to RaftCore handling the flush (`submitted_to_persisted`, µs):
+
+| node | role | p50 | p99 |
+| :-- | :-- | --: | --: |
+| 1 | Leader | 1,280 | 1,589 |
+| 2 | Follower | 1,278 | 1,651 |
+| 3 | Follower | 1,269 | 1,667 |
+
+## Linux `/dev/shm`, flush batch wait 0
+
+Run `shm-wait0`, 200 writes/s offered.
+
+6000 writes split into hops; 0 could not be matched to every step.
+
+| hop | p50 µs | p99 µs | mean µs | share of mean |
+| :-- | --: | --: | --: | --: |
+| `client_to_leader` | 188.6 | 411.9 | 230.7 | 24.9% |
+| `leader_intake` | 30.2 | 42.1 | 27.7 | 3.0% |
+| `replication_start` | 34.9 | 109.6 | 48.6 | 5.2% |
+| `rpc_to_follower` | 117.8 | 376.3 | 153.6 | 16.6% |
+| `follower_to_reply` | 180.9 | 673.9 | 238.3 | 25.7% |
+| `reply_to_apply` | 34.8 | 78.0 | 37.4 | 4.0% |
+| `apply_to_response` | 23.6 | 107.3 | 27.9 | 3.0% |
+| `leader_to_client` | 140.3 | 435.9 | 163.8 | 17.6% |
+| **total** | 883.9 | 1,652.3 | 927.9 | 100.0% |
+
+Each node's append, from submission to RaftCore handling the flush (`submitted_to_persisted`, µs):
+
+| node | role | p50 | p99 |
+| :-- | :-- | --: | --: |
+| 1 | Leader | 99 | 552 |
+| 2 | Follower | 161 | 581 |
+| 3 | Follower | 143 | 606 |

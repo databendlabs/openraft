@@ -20,6 +20,10 @@
   read, the commit and the apply hand-off take 10, 20, 18 and 8 µs at p50: 8% of a write's mean.
   The wake-up between the leader's append and the replication RPC, which #2604 targeted, is
   20 µs at p50.
+- **A rerun on a quiet Linux VM confirms both findings.** On an 8-vCPU KVM guest at a load of
+  0.5 to 1.6, the 1 ms wait added 1.0 to 1.1 ms to every lone append. With the wait at 0 on
+  `/dev/shm`, where `fdatasync` takes 0.2 µs, an append still took 99 to 161 µs to persist, and
+  a write took 884 µs at p50. Openraft's scheduling was 15% of a write there, on slower cores.
 - #2604's 136 µs single-client p50 came from a different transport and client. With this
   harness's HTTP transport and Python client, those two parts alone take longer than that.
 
@@ -82,6 +86,11 @@ the next starts.
 - Overhead: the RAM-disk row with a 0 wait, run without and with the trace, gave a client
   service time of 623 and 655 µs at p50 and 905 and 987 µs on the mean. One unpaired run
   each, so this bounds the overhead roughly: about one 32 µs histogram bucket at p50.
+- Linux rerun: an evot sandbox, Ubuntu 24.04, Linux 6.1, a KVM guest with 8 vCPUs (4 cores ×
+  2 threads, Intel Xeon) and 15 GiB, the same build inputs (`raft-log` 0.4.7, `chunked-wal`
+  0.2.4), one run per row. The 1-minute load average was 0.5 to 1.6 during the runs. `log-wal`
+  syncs with `fdatasync` there: 236 µs at p50 on the VM's disk and 0.2 µs on `/dev/shm`, which
+  stands in for the RAM disk. `CLOCK_MONOTONIC` matched `time.monotonic_ns()` within 0.1 µs.
 
 ## Results
 
@@ -142,6 +151,41 @@ submitted log at the end of its loop pass, the replication task waking, and its 
 The SSD rows' non-storage hops are 1.6 to 3 times the RAM-disk rows'. Their writes arrive 50 ms
 apart instead of 5 ms, so threads sleep longer between them; these runs do not separate that.
 
+### On a Linux VM
+
+p50 / p99 in µs per write; every write was matched to every step.
+
+| hop | VM disk, wait 1 ms | VM disk, wait 0 | `/dev/shm`, wait 1 ms | `/dev/shm`, wait 0 |
+| :-- | --: | --: | --: | --: |
+| `client_to_leader` | 314 / 480 | 314 / 402 | 158 / 393 | 189 / 412 |
+| `leader_intake` | 35 / 68 | 35 / 72 | 23 / 63 | 30 / 42 |
+| `replication_start` | 46 / 167 | 45 / 139 | 34 / 107 | 35 / 110 |
+| `rpc_to_follower` | 174 / 449 | 172 / 486 | 108 / 394 | 118 / 376 |
+| `follower_to_reply` | **1,957** / 2,648 | **920** / 1,745 | **1,271** / 1,674 | **181** / 674 |
+| `reply_to_apply` | 45 / 119 | 45 / 120 | 39 / 91 | 35 / 78 |
+| `apply_to_response` | 10 / 81 | 9 / 60 | 17 / 102 | 24 / 107 |
+| `leader_to_client` | 170 / 412 | 159 / 332 | 138 / 389 | 140 / 436 |
+| **total** | **2,808** / 3,642 | **1,738** / 2,670 | **1,927** / 2,479 | **884** / 1,652 |
+| append to persisted, leader | 2,093 / 2,924 | 1,080 / 1,930 | 1,280 / 1,589 | 99 / 552 |
+| append to persisted, followers | 1,860–1,864 | 843–865 | 1,269–1,278 | 143–161 |
+
+- **The flush batch wait** cost 1.0 to 1.1 ms per append on both storages: on `/dev/shm` an
+  append took 1,270 µs to persist with the wait and 99 to 161 µs without. A write's p50 fell
+  from 1,927 to 884 µs on `/dev/shm`, and from 2,808 to 1,738 µs on the VM's disk.
+- **The flush path without the sync** takes 99 to 161 µs: on `/dev/shm` the sync itself takes
+  0.2 µs. So most of the 190 µs on the Mac is the hand-off to the flush thread, the write and the
+  callback, not the sync.
+- **On the VM's disk** an append took about 850 µs to persist with the wait at 0, about 600 µs
+  more than one standalone `fdatasync`. These runs do not split it.
+- **Openraft's scheduling** took 30, 35, 35 and 24 µs at p50 for intake, replication start,
+  reply to apply and apply to response, 142 µs on the mean: 15% of a write, against 8% on the
+  Mac. The client's two HTTP exchanges took 43% of the mean.
+- **Tails** were tighter than on the busy Mac: 1,652 µs at p99 on `/dev/shm` with the wait at
+  0, against 3,670 µs.
+
+The disk rows are not comparable across the two machines: the Mac syncs with `F_FULLFSYNC`, which
+flushes the drive's cache, and the VM's disk is virtual.
+
 ## What these numbers do not show
 
 - **Separate hosts.** The trace needs one clock, so every process ran on one host, and the
@@ -152,7 +196,8 @@ apart instead of 5 ms, so threads sleep longer between them; these runs do not s
   queue behind each other.
 - **Inside the flush path.** The 190 µs from a RAM-disk append to RaftCore handling its flush is
   one hop here.
-- **Quiet-host numbers.** Other work ran on the host, and each row is a single run.
+- **Quiet-host numbers on real hardware.** Other work ran on the Mac. The Linux VM was quiet,
+  but its neighbors on the physical host are unknown. Each row is a single run.
 
 ## Reproduce
 
@@ -172,4 +217,6 @@ for run in /tmp/hops-ssd-wait1ms /tmp/hops-ssd-wait0 /Volumes/wtram/hops-ram-wai
 done
 ```
 
-Each node's `submitted_to_persisted` stage is in `report.json` under `runtime_stats`.
+Each node's `submitted_to_persisted` stage is in `report.json` under `runtime_stats`. On Linux,
+the same commands with `/dev/shm` in place of `/Volumes/wtram` give the `/dev/shm` rows; the
+build needs `pkg-config` and the OpenSSL headers (`libssl-dev` on Ubuntu).
