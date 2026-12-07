@@ -17,6 +17,7 @@ import math
 import os
 import platform
 import queue
+import shutil
 import socket
 import subprocess
 import sys
@@ -31,6 +32,8 @@ from benchmark_common import DEFAULT_CACHE, HostMonitor, harness_state, machine
 
 ROOT = Path(__file__).resolve().parents[3]
 BACKENDS = ("wal", "rocks")
+# The IDs of the nodes the driver starts when it does not attach to a cluster.
+LOCAL_NODES = (1, 2, 3)
 DURABLE_NODE = ROOT / "benchmarks/durable/target/release/bench-durable-node"
 
 
@@ -325,7 +328,13 @@ class Cluster:
         return {node: {"id": node, "api_addr": f"127.0.0.1:{self.args.port_base + node}",
                        "raft_addr": f"127.0.0.1:{self.args.port_base + 1000 + node}",
                        "control_addr": f"127.0.0.1:{self.args.port_base + 2000 + node}"}
-                for node in (1, 2, 3)}
+                for node in LOCAL_NODES}
+
+    def data_dir(self, node):
+        """The directory of an owned node's log and state: its `--node-data-dir`, or
+        `<output>/node-N/data`."""
+        chosen = getattr(self.args, "node_data_dir", {}).get(node)
+        return Path(chosen) if chosen else self.output / f"node-{node}" / "data"
 
     def start(self, node):
         if self.args.attach:
@@ -333,9 +342,11 @@ class Cluster:
         executable = self.args.binary or DURABLE_NODE
         directory = self.output / f"node-{node}"
         directory.mkdir(exist_ok=True)
+        data = self.data_dir(node)
+        data.parent.mkdir(parents=True, exist_ok=True)
         options = self.nodes[node]
         command = [str(executable), "--backend", self.args.backend, "--id", str(node), "--api-addr", options["api_addr"],
-                   "--raft-addr", options["raft_addr"], "--data-dir", str(directory / "data"),
+                   "--raft-addr", options["raft_addr"], "--data-dir", str(data),
                    "--benchmark-control-addr", options["control_addr"]]
         if self.args.backend == "rocks" and (self.args.snapshot_logs or self.args.scenario == "snapshot"):
             command += ["--snapshot-logs", str(self.args.snapshot_logs or 16), "--snapshot-keep", "0"]
@@ -1029,6 +1040,9 @@ def process_arguments(parser):
                              "[default: raft-log's 1000]")
     parser.add_argument("--write-trace", action="store_true",
                         help="record the steps of each write on every owned WAL node into write-trace.json")
+    parser.add_argument("--node-data-dir", action="append", default=[], metavar="ID=PATH",
+                        help="keep owned node ID's log and state in PATH, which must not exist yet; repeatable "
+                             "[default: OUTPUT/node-ID/data]")
 
 
 def reproducibility_arguments(parser):
@@ -1090,6 +1104,36 @@ def validate_process(args, parser):
     if args.wal_flush_batch_wait_us is not None and (args.attach or args.backend != "wal"
                                                      or args.wal_flush_batch_wait_us < 0):
         parser.error("wal-flush-batch-wait-us requires owned WAL nodes and a nonnegative value")
+    args.node_data_dir = node_data_dirs(args, parser)
+
+
+def node_data_dirs(args, parser):
+    """Map each node ID of `--node-data-dir ID=PATH` to its PATH, made absolute.
+
+    Every node needs a directory of its own that does not exist yet, so that it starts with an
+    empty log, as it does in its default directory under the new `--output`."""
+    if args.node_data_dir and args.attach:
+        parser.error("node-data-dir requires owned local processes")
+    chosen = {}
+    for item in args.node_data_dir:
+        node, _, path = item.partition("=")
+        if node not in {str(local) for local in LOCAL_NODES} or not path:
+            parser.error(f"node-data-dir takes ID=PATH, with ID one of {', '.join(map(str, LOCAL_NODES))}: {item!r}")
+        if int(node) in chosen:
+            parser.error(f"node-data-dir names node {node} twice")
+        directory = Path(os.path.abspath(Path(path).expanduser()))
+        if directory.exists():
+            parser.error(f"node-data-dir {directory} exists; choose a new directory, so that the node starts "
+                         "with an empty log")
+        chosen[int(node)] = str(directory)
+    if chosen:
+        output = Path(os.path.abspath(args.output))
+        directories = [Path(chosen.get(node, output / f"node-{node}" / "data")) for node in LOCAL_NODES]
+        for index, first in enumerate(directories):
+            for second in directories[index + 1:]:
+                if first == second or first in second.parents or second in first.parents:
+                    parser.error(f"node-data-dir gives two nodes overlapping directories: {first} and {second}")
+    return chosen
 
 
 def validate_reproducibility(args, parser):
@@ -1235,6 +1279,31 @@ def server_metadata(cluster, report):
             raise ValueError("node apply delay differs from --apply-delay-us")
         executable = Path(cluster.commands[1][0])
         report["executable_sha256"] = hashlib.sha256(executable.read_bytes()).hexdigest()
+        report["data_dirs"] = {node: data_dir_report(cluster.data_dir(node)) for node in cluster.nodes}
+
+
+def data_dir_report(path):
+    """Name `path` and the filesystem that holds it, or the error that kept it from being read."""
+    existing = next(directory for directory in (path, *path.parents) if directory.exists())
+    try:
+        filesystem = mounted_filesystem(existing)
+    except (OSError, subprocess.SubprocessError, ValueError, LookupError) as error:
+        return {"path": str(path), "filesystem": None, "error": f"{type(error).__name__}: {error}"}
+    return {"path": str(path), "filesystem": filesystem}
+
+
+def mounted_filesystem(directory):
+    """The source, type, mount options and mount point of the filesystem that holds `directory`,
+    from `findmnt`; where it is missing, as on macOS, the source and mount point from `df`."""
+    def run(*command):
+        return subprocess.run(command, capture_output=True, text=True, timeout=10, check=True).stdout
+
+    if shutil.which("findmnt"):
+        found = run("findmnt", "-J", "-T", str(directory), "-o", "SOURCE,FSTYPE,OPTIONS,TARGET")
+        return json.loads(found)["filesystems"][0]
+    # The mount point, the last field, may contain spaces.
+    fields = run("df", "-P", str(directory)).splitlines()[-1].split(None, 5)
+    return {"source": fields[0], "target": fields[5]}
 
 
 def execute_cluster(cluster, report):

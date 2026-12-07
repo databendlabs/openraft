@@ -1,5 +1,7 @@
 import argparse
+import contextlib
 import http.server
+import io
 import shutil
 import subprocess
 import sys
@@ -255,6 +257,72 @@ class LifecycleTest(unittest.TestCase):
         self.assertEqual(1, len(children))
         self.assertIsNotNone(children[0].poll())
         shutil.rmtree(directory)
+
+
+class NodeDataDirTest(unittest.TestCase):
+    def parse(self, root, *options, owned=True):
+        """Parse `options` into the driver's arguments, or raise `SystemExit` with the parser's
+        message as `self.error`."""
+        argv = ["process_profile.py", "--output", str(root / "run"), *options]
+        if owned:
+            argv += ["--binary", "/bin/true"]
+        stderr = io.StringIO()
+        try:
+            with mock.patch.object(sys, "argv", argv), contextlib.redirect_stderr(stderr):
+                return profile.parse_args()
+        finally:
+            self.error = stderr.getvalue()
+
+    def test_a_chosen_directory_reaches_only_its_node(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = self.parse(root, "--node-data-dir", f"2={root}/shm/../shm/node-2")
+            self.assertEqual({2: str(root / "shm/node-2")}, args.node_data_dir)
+            args.output.mkdir()
+            cluster = profile.Cluster(args, args.output)
+            commands = {}
+            with mock.patch.object(cluster, "spawn", lambda node, command, log: commands.update({node: command})), \
+                    mock.patch.object(cluster, "wait"):
+                for node in profile.LOCAL_NODES:
+                    cluster.start(node)
+            data = {node: command[command.index("--data-dir") + 1] for node, command in commands.items()}
+            want = {1: str(args.output / "node-1/data"), 2: str(root / "shm/node-2"),
+                    3: str(args.output / "node-3/data")}
+            self.assertEqual(want, data)
+            created = (root / "shm").is_dir()
+            self.assertTrue(created, "the parent of a chosen directory is created")
+
+    def test_unusable_directories_are_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "used").mkdir()
+            cases = {
+                "no separator": (["2"], "takes ID=PATH"),
+                "no path": (["2="], "takes ID=PATH"),
+                "unknown node": ([f"4={root}/a"], "takes ID=PATH"),
+                "node twice": ([f"2={root}/a", f"2={root}/b"], "names node 2 twice"),
+                "existing directory": ([f"2={root}/used"], "exists"),
+                "shared directory": ([f"1={root}/a", f"2={root}/a"], "overlapping"),
+                "nested directory": ([f"1={root}/a", f"2={root}/a/b"], "overlapping"),
+                "another node's default": ([f"1={root}/run/node-2/data/log"], "overlapping"),
+            }
+            for name, (items, message) in cases.items():
+                options = [option for item in items for option in ("--node-data-dir", item)]
+                with self.subTest(name):
+                    with self.assertRaises(SystemExit):
+                        self.parse(root, *options)
+                    self.assertIn(message, self.error)
+
+            with self.assertRaises(SystemExit):
+                self.parse(root, "--attach", str(root / "nodes.json"), "--node-data-dir", f"2={root}/a", owned=False)
+            self.assertIn("requires owned local processes", self.error)
+
+    def test_a_data_dir_report_names_its_mount_point(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "not-yet-created"
+            report = profile.data_dir_report(path)
+            self.assertEqual(str(path), report["path"])
+            self.assertIn("target", report["filesystem"])
 
 
 if __name__ == "__main__":

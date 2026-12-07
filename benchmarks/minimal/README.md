@@ -814,6 +814,13 @@ The trace compares stamps from different processes, so all nodes and the client 
 host. `--wal-flush-batch-wait-us N` sets how long each WAL node's flush worker waits for more
 writes before it syncs a batch; `raft-log` waits 1,000 µs when it is unset.
 
+`--node-data-dir ID=PATH`, repeatable, keeps owned node ID's log and state in PATH instead of
+`OUTPUT/node-ID/data`: for example one node's log on a disk and the others' on `/dev/shm`. PATH
+must not exist yet, so that the node starts with an empty log, and no two nodes' directories may
+overlap. The report's `data_dirs` gives each owned node's directory and the filesystem that holds
+it: source, type, mount options and mount point from `findmnt`, or source and mount point from
+`df` where `findmnt` is missing.
+
 ### Reproducible comparisons
 
 `apply_delays.py`, `relaxed_reads.py`, and `compare.py` share workload validation,
