@@ -1,3 +1,4 @@
+use crate::LogIndexOptionExt;
 use crate::log_id::raft_log_id::RaftLogId;
 use crate::log_id::raft_log_id_ext::RaftLogIdExt;
 use crate::log_id::ref_log_id::RefLogId;
@@ -12,6 +13,10 @@ where T: RaftLogId
     /// Returns the next log index.
     ///
     /// If self is `None`, it returns 0.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the log index is `u64::MAX`, because its successor cannot be represented.
     fn next_index(&self) -> u64;
 
     /// Returns the leader id that proposed this log id.
@@ -34,10 +39,7 @@ where T: RaftLogId
     }
 
     fn next_index(&self) -> u64 {
-        match self {
-            None => 0,
-            Some(log_id) => log_id.index() + 1,
-        }
+        self.index().next_index()
     }
 
     fn committed_leader_id(&self) -> Option<&T::CommittedLeaderId> {
@@ -46,5 +48,26 @@ where T: RaftLogId
 
     fn to_ref(&self) -> Option<RefLogId<'_, T::CommittedLeaderId>> {
         self.as_ref().map(|x| x.to_ref())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OptionRaftLogIdExt;
+    use crate::engine::testing::UTConfig;
+    use crate::engine::testing::log_id;
+    use crate::type_config::alias::LogIdOf;
+
+    #[test]
+    fn test_next_index_returns_representable_successors() {
+        assert_eq!(0, None::<LogIdOf<UTConfig>>.next_index());
+        assert_eq!(u64::MAX, Some(log_id(1, 1, u64::MAX - 1)).next_index());
+    }
+
+    /// The successor of the last index does not wrap to 0, the successor of `None`, in any build.
+    #[test]
+    #[should_panic(expected = "u64::MAX has no next log index")]
+    fn test_next_index_panics_at_max() {
+        Some(log_id(1, 1, u64::MAX)).next_index();
     }
 }

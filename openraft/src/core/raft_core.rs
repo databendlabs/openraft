@@ -1671,18 +1671,14 @@ where
         result
     }
 
-    /// Process RaftMsg up to the budget, yielding to ready notifications in eager mode.
+    /// Process up to `at_most` Raft messages, running commands after each one.
     ///
-    /// It returns the number of processed message.
-    /// If the input channel is closed, it returns `Fatal::Stopped`.
+    /// In eager mode, yield to ready notifications after processing at least one message.
+    /// Returns the number of messages processed, or `Fatal::Stopped` if the input channel closes.
     async fn process_raft_msg(&mut self, at_most: u64) -> Result<u64, Fatal<C>> {
         self.runtime_stats.raft_msg_budget.record(at_most);
 
-        let mut processed = 0u64;
         let mut total = 0u64;
-        // Being 0 disabled batch msg processing.
-        let run_command_threshold = 0;
-        let mut last_log_index = 0;
 
         for _i in 0..at_most {
             // Process at least one RaftMsg so notifications cannot starve API traffic.
@@ -1707,26 +1703,17 @@ where
             };
 
             self.handle_api_msg(msg);
-            processed += 1;
             total += 1;
 
-            let index = self.engine.state.last_log_id().next_index();
-
-            if index.saturating_sub(last_log_index) >= run_command_threshold {
-                // After handling all the inputs, batch run all the commands for better performance
-                self.runtime_stats.raft_msg_per_run.record(processed);
-                self.run_engine_commands().await?;
-
-                last_log_index = index;
-                processed = 0;
-            }
+            self.runtime_stats.raft_msg_per_run.record(1);
+            self.run_engine_commands().await?;
         }
 
         // One utilization sample per drain, of every message it processed.
         self.runtime_stats.raft_msg_usage_permille.record(total * 1000 / at_most);
 
-        // After handling all the inputs, batch run all the commands for better performance
-        self.runtime_stats.raft_msg_per_run.record(processed);
+        // Recheck pending commands even if no API messages were available.
+        self.runtime_stats.raft_msg_per_run.record(0);
         self.run_engine_commands().await?;
 
         if total == at_most {

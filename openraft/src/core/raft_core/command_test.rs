@@ -309,6 +309,37 @@ async fn pending_snapshot(core: &mut Core) -> (OneshotReceiverOf<C, SnapshotResp
     (response, notification)
 }
 
+#[test]
+fn process_raft_msg_runs_commands_at_max_log_index() {
+    C::run(async {
+        let (mut core, _control) = core(0);
+        let last = log_id(1, 1, u64::MAX);
+        core.engine.state.extend_log_ids([last]);
+        let vote = crate::Vote::new_committed(1, 1);
+
+        tracing::info!(%last, %vote, "--- process a heartbeat at the terminal log index and persist its vote");
+        {
+            let (tx, _rx) = C::oneshot();
+            core.tx_api
+                .send(RaftMsg::AppendEntries {
+                    rpc: AppendEntriesRequest {
+                        vote,
+                        prev_log_id: Some(last),
+                        entries: vec![],
+                        leader_commit: None,
+                    },
+                    tx,
+                })
+                .await
+                .unwrap();
+
+            let processed = core.process_raft_msg(1).await.unwrap();
+            assert_eq!(1, processed);
+            assert_eq!(Some(vote), core.log_store.vote);
+        }
+    });
+}
+
 /// Consuming a completion in the entry flush must trigger another response drain.
 #[test]
 fn responds_satisfied_while_flushing_notifications() {

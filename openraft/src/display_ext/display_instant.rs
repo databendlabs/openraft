@@ -80,7 +80,9 @@ fn unix_secs_micros(t: SystemTime) -> (i64, u32) {
             // first, and truncate only the fraction within that second, so that `t` stays in its
             // own second and microsecond.
             let d = e.duration();
-            let secs = -(d.as_secs() as i64);
+            // `d` is at most 2^63 seconds, which casts to `i64::MIN`, the right result: negating
+            // it would overflow.
+            let secs = (d.as_secs() as i64).wrapping_neg();
             match d.subsec_nanos() {
                 0 => (secs, 0),
                 nanos => (secs - 1, (1_000_000_000 - nanos) / 1_000),

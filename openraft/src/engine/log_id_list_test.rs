@@ -1049,3 +1049,24 @@ fn test_extend_from_same_leader_moves_the_ends() {
     let want = [Some(lid(1, 2)), Some(lid(1, 4)), Some(lid(2, 5)), Some(lid(2, 7)), None];
     assert_eq!(want, found);
 }
+
+/// A log that ends at `u64::MAX` can be purged and read: the index has no successor, so the list
+/// compares indexes instead of computing the next one.
+#[test]
+fn test_log_id_list_purge_and_get_at_u64_max() {
+    let max = u64::MAX;
+
+    let mut ids = LogIdList::new(Some(log_id(1, 1, max - 3)), [log_id(1, 1, max)]);
+    ids.purge(&log_id(1, 1, max - 2));
+
+    assert_eq!(Some(&log_id(1, 1, max - 2)), ids.purged());
+    assert_eq!(Some(&log_id(1, 1, max)), ids.last());
+    assert_eq!(Some(log_id(1, 1, max - 1)), ids.get(max - 1));
+
+    ids.purge(&log_id(1, 1, max));
+
+    assert_eq!(Some(&log_id(1, 1, max)), ids.purged());
+    assert_eq!(Some(&log_id(1, 1, max)), ids.last());
+    assert_eq!(Some(log_id(1, 1, max)), ids.get(max));
+    assert_eq!(None, ids.get(max - 1));
+}
