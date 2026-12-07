@@ -3,10 +3,8 @@ use std::time::Duration;
 use openraft::Config;
 use openraft::RaftLogReader;
 use openraft::ServerState;
-use openraft::Vote;
+use openraft::impls::Vote;
 use openraft::storage::RaftLogStorage;
-use openraft::vote::RaftLeaderId;
-use openraft::vote::RaftLeaderIdExt;
 
 use crate::fixtures::Node;
 use crate::fixtures::RaftRouter;
@@ -44,19 +42,24 @@ async fn single_follower_restart() -> anyhow::Result<()> {
             state_machine: sm,
             ..
         } = router.stop_node(0).await?;
-        let v = sto.read_vote().await?;
+        assert_eq!(
+            Some(Vote::new_committed(1, 0)),
+            sto.read_vote().await?,
+            "node 0 must persist its original leader vote before restart"
+        );
 
-        if let Some(v) = v {
-            // Set a non-committed vote so that the node restarts as a follower.
-            sto.save_vote(&Vote::new(v.leader_id.term() + 1, v.leader_id.to_node_id())).await?;
-        }
-
-        tracing::info!(log_index, "--- restart node-0");
-
+        let follower_vote = Vote::new(2, 0);
+        tracing::info!(log_index, vote = %follower_vote, "--- restart node-0 with an uncommitted vote");
+        sto.save_vote(&follower_vote).await?;
         router.new_raft_node_with_sto(0, sto, sm).await?;
+
+        let expected_vote = Vote::new_committed(3, 0);
         router
             .wait_with_timeout(&0, Duration::from_millis(1_000))
-            .state(ServerState::Leader, "single node restarted an became leader quickly")
+            .metrics(
+                |m| m.state == ServerState::Leader && m.vote == expected_vote,
+                format!("node 0 becomes leader with vote {expected_vote} after restart"),
+            )
             .await?;
 
         // Leader blank log
