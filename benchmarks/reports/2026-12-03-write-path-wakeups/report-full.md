@@ -24,6 +24,11 @@
   with 256 clients and no delays, whose p99 rose from 283 to 1,671 µs, and a 56% higher p99 with
   256 clients and LAN delays. It did not help one client: with 50 µs flushes it was 0.5% slower,
   with a 3% higher p99.
+- **Correction, 2026-12-06: the penalty of `true` is gone on later code.** Two reruns after
+  #2634, which reads local I/O completions in RaftCore without the forwarder task, measured 26%
+  and 28% *more* writes/s for `true` with 256 clients and no delays, with an unchanged p99; see
+  [Later runs of `broadcast_submitted_on_append: true`](#later-runs-of-broadcast_submitted_on_append-true).
+  The results above hold for the revision measured here, not for current code.
 
 ## What was measured
 
@@ -120,6 +125,31 @@ keep a short queue, 16 clients with LAN delays, and at saturation with 1,024 cli
 replication can start on the first append of a pass. With 256 clients and no delays it wakes
 replication for every few entries, and writes/s fall by half. With one client there is one append
 per pass, so when the broadcast happens within the pass makes no difference.
+
+The 256-client results of this paragraph do not hold on later code; see the next section.
+
+### Later runs of `broadcast_submitted_on_append: true`
+
+On 2026-12-06, two runs of the same seven rows compared `true` with `false` on `bcbb3d77`, `main`
+after [#2634](https://github.com/databendlabs/openraft/pull/2634), plus an experiment that changes
+only the unset switch and so leaves `true` and `false` as they are on `main`. Each run had 10
+paired, rotated rounds on the same machine, with a 1-minute load average of 4.1 to 7.7. The results
+are in [#2604's comment](https://github.com/databendlabs/openraft/issues/2604#issuecomment-7460374539);
+the change of `true` against `false`:
+
+| row | metric | this report | 2026-12-06, first run | 2026-12-06, second run |
+| :-- | :-- | --: | --: | --: |
+| 16-client/lan | writes/s | +5.2% [+4.8%, +5.9%] | +5.5% [+4.6%, +6.0%] | +5.2% [+1.7%, +5.9%] |
+| 256-client/no-delay | writes/s | −47.2% [−49.9%, −42.1%] | +28.2% [+22.9%, +34.2%] | +26.2% [+24.0%, +29.2%] |
+| | p99 µs | +483.2% [+248.6%, +566.7%] | −0.0% [−7.7%, +7.9%] | +2.5% [−7.2%, +13.6%] |
+| 256-client/lan | p99 µs | +56.1% [+29.7%, +66.2%] | +1.5% [+0.0%, +9.2%] | +3.1% [−2.1%, +6.3%] |
+| 1024-client/saturated | writes/s | +3.5% [+2.6%, +5.5%] | +1.6% [+1.2%, +2.6%] | +6.1% [+4.1%, +10.1%] |
+
+Since #2634, a local I/O completion no longer arrives as a notification, which is the likely
+reason the penalty is gone; no run isolated it. The second run also measured CPU per write: `true`
+used 85% to 468% more in the rows with several clients and network delays, and 18% more with 256
+clients and no delays. The doc comment of `Config::broadcast_submitted_on_append` describes this
+trade since #2636.
 
 ## What these numbers do not show
 
