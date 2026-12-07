@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use anyhow::Context;
 use anyhow::Result;
 use openraft::Config;
 use openraft::RaftMetrics;
@@ -15,6 +16,7 @@ use openraft::type_config::TypeConfigExt;
 use openraft_memstore::TypeConfig;
 
 use crate::fixtures::RaftRouter;
+use crate::fixtures::events::Events;
 use crate::fixtures::log_id;
 use crate::fixtures::rpc_error_type::RpcErrorType;
 use crate::fixtures::rpc_kind::RpcKind;
@@ -39,42 +41,65 @@ async fn pre_vote_prevents_term_inflation() -> Result<()> {
     let mut router = RaftRouter::new(config)?;
 
     tracing::info!("--- create cluster of 0,1,2; node 0 becomes leader at term 1");
-    router.new_cluster([0, 1, 2], []).await?;
+    let (n0, n1, leader_term, follower_term) = {
+        router.new_cluster([0, 1, 2], []).await?;
+        let n0 = router.get_raft_handle(&0)?;
+        let n1 = router.get_raft_handle(&1)?;
+        let leader = n0.wait(timeout()).state(ServerState::Leader, "node 0 is leader").await?;
+        let follower = n1.wait(timeout()).state(ServerState::Follower, "node 1 is follower").await?;
+        (n0, n1, leader.current_term, follower.current_term)
+    };
 
-    let n0 = router.get_raft_handle(&0)?;
-    let n1 = router.get_raft_handle(&1)?;
-    n0.wait(timeout()).state(ServerState::Leader, "node 0 is leader").await?;
-    n1.wait(timeout()).state(ServerState::Follower, "node 1 is follower").await?;
+    tracing::info!(follower_term, "--- isolate node 1 and observe its automatic Pre-Vote");
+    {
+        router.set_network_error(1, true);
+        let attempts = Events::default();
+        let observed_attempts = attempts.clone();
+        router
+            .set_rpc_pre_hook(RpcKind::PreVote, move |call| {
+                if call.from == 1 {
+                    observed_attempts.push(call.to);
+                }
+                async { Ok(()) }
+            })
+            .await;
+        attempts.wait(1).await.context("isolated node 1 must attempt a Pre-Vote")?;
+    }
 
-    let follower_term_before = n1.metrics().borrow_watched().current_term;
-    let leader_term_before = n0.metrics().borrow_watched().current_term;
-
-    tracing::info!("--- isolate node 1 and let many election timeouts pass");
-    router.set_network_error(1, true);
-    TypeConfig::sleep(Duration::from_secs(2)).await;
-
-    tracing::info!("--- node 1's term must NOT have inflated");
-    let follower_term_after = n1.metrics().borrow_watched().current_term;
-    assert_eq!(
-        follower_term_before, follower_term_after,
-        "Pre-Vote must keep the isolated follower from bumping its term, was {}, now {}",
-        follower_term_before, follower_term_after
+    tracing::info!(
+        follower_term,
+        leader_term,
+        "--- terms stay stable across repeated election timeouts"
     );
+    {
+        TypeConfig::sleep(Duration::from_secs(2)).await;
+        assert_eq!(
+            follower_term,
+            n1.metrics().borrow_watched().current_term,
+            "Pre-Vote must keep the isolated follower from bumping its term"
+        );
+        let leader = n0.wait(timeout()).state(ServerState::Leader, "node 0 still leader").await?;
+        assert_eq!(leader_term, leader.current_term);
+    }
 
-    tracing::info!("--- the leader kept leadership at the same term");
-    n0.wait(timeout()).state(ServerState::Leader, "node 0 still leader").await?;
-    assert_eq!(leader_term_before, n0.metrics().borrow_watched().current_term);
-
-    tracing::info!("--- reconnect node 1; it rejoins as a follower without disruption");
-    router.set_network_error(1, false);
-    n1.wait(timeout()).state(ServerState::Follower, "node 1 rejoins as follower").await?;
+    tracing::info!(leader_term, "--- reconnect node 1 and apply a new write from node 0");
+    {
+        router.set_network_error(1, false);
+        let response = router.client_request(0, "after-reconnect", 1).await?;
+        router
+            .wait_applied_at_least([0, 1, 2], response.log_id.index(), "write applied after reconnect")
+            .await?;
+        let follower = n1.wait(timeout()).state(ServerState::Follower, "node 1 rejoins as follower").await?;
+        assert_eq!(Some(0), follower.current_leader);
+        assert_eq!(follower_term, follower.current_term);
+        assert_eq!(leader_term, n0.metrics().borrow_watched().current_term);
+    }
 
     Ok(())
 }
 
 /// Baseline contrast: with Pre-Vote disabled (the default), the same isolated follower *does*
-/// inflate its term. This proves the previous test actually exercises Pre-Vote rather than some
-/// other quiescence.
+/// inflate its term.
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
 async fn without_pre_vote_term_inflates() -> Result<()> {
@@ -362,13 +387,11 @@ async fn pre_vote_rejection_with_higher_vote_catches_up_requester() -> Result<()
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
 async fn pre_vote_survives_same_leader_committed_rejection() -> Result<()> {
-    use anyhow::Context;
     use openraft::errors::Fatal;
     use openraft::raft::VoteResponse;
     use openraft::stats::NotificationName;
     use openraft_memstore::OperationGate;
 
-    use crate::fixtures::events::Events;
     use crate::fixtures::rpc_response::RpcResponse;
 
     let config = Config {
