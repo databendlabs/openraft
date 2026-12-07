@@ -25,8 +25,8 @@
 //!   write that produced it was never acked.
 //! - **Predecessor chain**: an ack carries the key's previous versioned value, read by the apply at
 //!   the state directly below the new entry. It must be the newest known-committed write to the key
-//!   below that position — a committed write cannot vanish between two acks, even if no read ever
-//!   touches the window.
+//!   below that position. A committed write between the claimed predecessor and the ack contradicts
+//!   the chain, even if evidence of that write arrives after the ack.
 //! - **Absence floor**: a write applied onto an absent key asserts the key had no committed write
 //!   below that log id; a linearizable read observing the key absent asserts none at or below its
 //!   `ReadIndex` barrier. No write to the key may ever resolve below such a floor.
@@ -37,6 +37,8 @@
 //! commit later. No check in this module assumes an unknown write is absent.
 
 use std::collections::BTreeMap;
+use std::ops::Bound::Excluded;
+use std::ops::Bound::Unbounded;
 
 use crate::store::StateMachineData;
 use crate::store::ValueMeta;
@@ -265,6 +267,10 @@ pub struct ClientHistory {
     /// Per key: every exactly-positioned committed write (log id -> serial),
     /// accumulated from all evidence via [`Self::resolve`].
     committed_by_key: BTreeMap<String, BTreeMap<LogId, u64>>,
+    /// Per key: ack log id -> claimed predecessor, for positive claims not yet contradicted.
+    /// The open intervals are disjoint: both endpoints are known writes, and a known write
+    /// strictly inside an interval would already have contradicted it.
+    predecessor_claims: BTreeMap<String, BTreeMap<LogId, LogId>>,
     /// Per key: the highest log id whose apply observed the key absent.
     /// No write to the key may ever resolve below this floor.
     absent_below: BTreeMap<String, LogId>,
@@ -472,7 +478,7 @@ impl ClientHistory {
     ///
     /// `key` is the key the value was observed under. The position also
     /// feeds the per-key committed-write chain and is checked against the
-    /// key's absence floor.
+    /// key's predecessor claims and absence floor.
     fn resolve(&mut self, key: &str, serial: u64, log_id: LogId) {
         match self.resolved_log.get(&serial) {
             None => {
@@ -500,7 +506,22 @@ impl ClientHistory {
             }
             Some(_) => {}
         }
-        self.committed_by_key.entry(key.to_string()).or_default().insert(log_id, serial);
+        let new_position = self.committed_by_key.entry(key.to_string()).or_default().insert(log_id, serial).is_none();
+        // Only the first claim ending above a new write can contain it: any
+        // later claim containing it would already have skipped that first ack.
+        if new_position
+            && let Some(claims) = self.predecessor_claims.get_mut(key)
+            && let Some((&acked, &prev)) = claims.range((Excluded(log_id), Unbounded)).next()
+            && prev < log_id
+        {
+            claims.remove(&acked);
+            self.violations.push(OracleViolation::BrokenPredecessor {
+                key: key.to_string(),
+                log_id: acked,
+                prev: Some(prev),
+                newest_below: Some(log_id),
+            });
+        }
         if let Some(absent_at) = self.absent_below.get(key)
             && log_id < *absent_at
         {
@@ -546,6 +567,8 @@ impl ClientHistory {
                 prev: prev_pos,
                 newest_below,
             });
+        } else if let Some(prev_pos) = prev_pos {
+            self.predecessor_claims.entry(key.to_string()).or_default().insert(log_id, prev_pos);
         }
 
         if prev.is_none() {
@@ -845,19 +868,51 @@ mod tests {
     }
 
     #[test]
-    fn broken_predecessor_missed_committed_write() {
-        let mut h = history_with_write(1, "k", "v1");
-        h.record_write_attempt(2, "k".to_string(), "v2".to_string());
-        h.record_write_attempt(3, "k".to_string(), "v3".to_string());
+    fn predecessor_chain_is_checked_in_both_evidence_orders() {
+        let first = meta(1, "v1", log_id(1, 1, 5));
+        let middle = meta(2, "v2", log_id(1, 1, 9));
+        let last = log_id(1, 1, 12);
 
-        h.record_write_acked(1, log_id(1, 1, 5), None);
-        h.record_write_acked(2, log_id(1, 1, 9), Some(meta(1, "v1", log_id(1, 1, 5))));
-        // W3's apply skipped the committed W2@9: it saw W1@5 as predecessor.
-        h.record_write_acked(3, log_id(1, 1, 12), Some(meta(1, "v1", log_id(1, 1, 5))));
+        for skipped in [false, true] {
+            for read_first in [true, false] {
+                tracing::info!(skipped, read_first, "Check the ack against a read of an unacked write");
+                {
+                    let mut h = history_with_write(1, "k", "v1");
+                    h.record_write_attempt(2, "k".to_string(), "v2".to_string());
+                    h.record_write_attempt(3, "k".to_string(), "v3".to_string());
+                    h.record_write_acked(1, first.log_id, None);
+                    h.record_write_failed(2);
 
-        let violations = h.drain_violations();
-        assert_eq!(violations.len(), 1, "{violations:?}");
-        assert!(matches!(&violations[0], OracleViolation::BrokenPredecessor { .. }));
+                    let prev = if skipped { &first } else { &middle };
+                    if read_first {
+                        h.record_read("k", Some(&middle), None, None);
+                    }
+                    h.record_write_acked(3, last, Some(prev.clone()));
+                    if !read_first {
+                        assert!(h.drain_violations().is_empty());
+                        h.record_read("k", Some(&middle), None, None);
+                    }
+
+                    let violations = h.drain_violations();
+                    if skipped {
+                        assert!(
+                            matches!(
+                                violations.as_slice(),
+                                [OracleViolation::BrokenPredecessor {
+                                    key,
+                                    log_id,
+                                    prev: Some(prev),
+                                    newest_below: Some(newest),
+                                }] if key == "k" && *log_id == last && *prev == first.log_id && *newest == middle.log_id
+                            ),
+                            "{violations:?}"
+                        );
+                    } else {
+                        assert!(violations.is_empty(), "{violations:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

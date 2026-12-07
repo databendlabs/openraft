@@ -25,7 +25,8 @@ use crate::typ::TypeConfig;
 use crate::write_configs::WriteConfigs;
 
 /// On every current leader, if the newest committed entry is the leader's own,
-/// verify a write quorum of voters have that entry in durable log storage.
+/// verify a write quorum of voters have that entry in durable log storage or in
+/// their applied prefix when the durable log ID is unavailable.
 pub fn check(
     snapshots: &[(NodeId, FullNodeSnapshot)],
     durable_logs: &BTreeMap<NodeId, LogIdListOf<TypeConfig>>,
@@ -50,7 +51,11 @@ pub fn check(
         let has_entry = |v: &NodeId| -> bool {
             match durable_logs.get(v).and_then(|logs| logs.get(idx)) {
                 Some(lid) => lid.committed_leader_id() == expected,
-                None => by_id.get(v).is_some_and(|vs| vs.sm.last_applied.is_some_and(|lid| lid.index() >= idx)),
+                None => by_id.get(v).and_then(|vs| vs.sm.last_applied.as_ref()).is_some_and(|lid| {
+                    // Later application witnesses the prefix even after compaction.
+                    // At the exact index, require the full applied ID to match.
+                    lid.index() > idx || lid == committed
+                }),
             }
         };
 

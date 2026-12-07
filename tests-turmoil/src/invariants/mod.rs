@@ -87,11 +87,11 @@ pub struct InvariantCheckResult {
 
 /// Stateful invariant checker.
 ///
-/// Retains per-tick history so temporal invariants (Committed Immutable and
-/// the Monotonic family) can be checked. A single instance is meant to be
-/// driven across every tick of a simulation.
+/// Retains history for Election Safety, Committed Immutable, and the Monotonic
+/// family. A single instance is meant to be driven across every tick of a simulation.
 #[derive(Default)]
 pub struct InvariantChecker {
+    first_leaders: BTreeMap<CLeaderId, NodeId>,
     witnesses: committed_immutable::Witness,
     monotonic: monotonic::MonotonicHistory,
     sm_monotonic: sm_monotonic::SmMonotonicHistory,
@@ -124,7 +124,6 @@ impl InvariantChecker {
         }
 
         // --- Single-tick cross-node checks ---
-        election_safety::check(snapshots, &mut violations);
         leader_completeness::check(snapshots, &mut violations);
         committed_on_quorum::check(snapshots, durable_logs, &mut violations);
 
@@ -137,6 +136,7 @@ impl InvariantChecker {
         }
 
         // --- Cross-tick checks (must update internal state) ---
+        election_safety::check(snapshots, &mut self.first_leaders, &mut violations);
         self.witnesses.check_and_record(snapshots, &mut violations);
         self.monotonic.check_and_record(snapshots, &mut violations);
         self.sm_monotonic.check_and_record(snapshots, &mut violations);

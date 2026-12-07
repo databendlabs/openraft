@@ -19,6 +19,7 @@
 //! Checking it explicitly catches bugs where an apply step accidentally
 //! re-runs on a rolled-back state.
 //!
+//! An absent committed or applied position sorts before every log index, including zero.
 //! The commit index is volatile, so its baseline resets after a process crash.
 //! Applied index and vote history remain comparable across restarts.
 
@@ -30,11 +31,12 @@ use crate::typ::NodeId;
 use crate::typ::Vote;
 
 /// Last-seen-per-node snapshot of the four monotonic quantities.
+#[openraft::macros::since(version = "0.10.3", change = "Preserve absent commit and applied indices")]
 #[derive(Debug, Clone)]
 pub struct LastSeen {
     pub term: u64,
-    pub committed_index: u64,
-    pub applied_index: u64,
+    pub committed_index: Option<u64>,
+    pub applied_index: Option<u64>,
     pub vote: Vote,
 }
 
@@ -47,7 +49,7 @@ pub struct MonotonicHistory {
 impl MonotonicHistory {
     pub(super) fn on_node_crash(&mut self, node_id: NodeId) {
         if let Some(previous) = self.seen.get_mut(&node_id) {
-            previous.committed_index = 0;
+            previous.committed_index = None;
         }
     }
 
@@ -72,8 +74,8 @@ impl MonotonicHistory {
 fn observe(s: &FullNodeSnapshot) -> LastSeen {
     LastSeen {
         term: s.raft.current_term,
-        committed_index: s.raft.local_committed.as_ref().map(|id| id.index()).unwrap_or(0),
-        applied_index: s.raft.last_applied.as_ref().map(|id| id.index()).unwrap_or(0),
+        committed_index: s.raft.local_committed.as_ref().map(|id| id.index()),
+        applied_index: s.raft.last_applied.as_ref().map(|id| id.index()),
         vote: s.raft.vote,
     }
 }

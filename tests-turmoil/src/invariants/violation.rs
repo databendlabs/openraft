@@ -9,6 +9,10 @@ use super::CLeaderId;
 use crate::typ::NodeId;
 
 /// A single safety-property violation.
+#[openraft::macros::since(
+    version = "0.10.3",
+    change = "Report absent commit and applied indices in regressions"
+)]
 #[derive(Debug, Clone)]
 pub enum InvariantViolation {
     /// Election Safety (Paper §3.6.3):
@@ -82,12 +86,20 @@ pub enum InvariantViolation {
     TermRegressed { node: NodeId, previous: u64, current: u64 },
 
     /// Monotonic Commit Index (Vanlightly `MonotonicCommitIndex`):
-    /// the `committed` index must never decrease on a node across ticks.
-    CommitIndexRegressed { node: NodeId, previous: u64, current: u64 },
+    /// the `committed` index must never decrease between crashes.
+    CommitIndexRegressed {
+        node: NodeId,
+        previous: Option<u64>,
+        current: Option<u64>,
+    },
 
     /// Monotonic Applied Index (derived — applied is implied monotonic in Raft):
     /// `last_applied.index` must never decrease on a node across ticks.
-    AppliedIndexRegressed { node: NodeId, previous: u64, current: u64 },
+    AppliedIndexRegressed {
+        node: NodeId,
+        previous: Option<u64>,
+        current: Option<u64>,
+    },
 
     /// Monotonic Vote (Vanlightly `MonotonicVote`):
     /// a node's persisted vote (ordered as `(term, leader_id, committed)`)
@@ -189,14 +201,14 @@ impl std::fmt::Display for InvariantViolation {
                 previous,
                 current,
             } => {
-                write!(f, "MonotonicCommitIndex: n{node} committed {previous} -> {current}")
+                write!(f, "MonotonicCommitIndex: n{node} committed {previous:?} -> {current:?}")
             }
             Self::AppliedIndexRegressed {
                 node,
                 previous,
                 current,
             } => {
-                write!(f, "MonotonicAppliedIndex: n{node} applied {previous} -> {current}")
+                write!(f, "MonotonicAppliedIndex: n{node} applied {previous:?} -> {current:?}")
             }
             Self::VoteRegressed {
                 node,
