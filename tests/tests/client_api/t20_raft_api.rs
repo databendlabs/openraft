@@ -166,15 +166,12 @@ async fn api_after_add_learner() -> Result<()> {
     router.add_learner(leader_id, 3).await?;
     router.wait(&3).state(openraft::ServerState::Learner, "become learner").await?;
 
-    // Check learners after adding node 3
     let learners: Vec<u64> = leader.learner_ids().collect();
-    assert_eq!(learners.len(), 1, "should have 1 learner after adding node 3");
-    assert!(learners.contains(&3), "should contain learner 3");
+    assert_eq!(learners, [3], "node 3 should be the only learner");
 
-    // Voters should remain unchanged
-    let voters: Vec<u64> = leader.voter_ids().collect();
-    assert_eq!(voters.len(), 3, "should still have 3 voters");
-    assert!(!voters.contains(&3), "node 3 should not be a voter");
+    let mut voters: Vec<u64> = leader.voter_ids().collect();
+    voters.sort_unstable();
+    assert_eq!(voters, [0, 1, 2], "adding a learner should not change the voters");
 
     Ok(())
 }

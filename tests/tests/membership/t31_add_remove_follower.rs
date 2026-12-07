@@ -6,13 +6,7 @@ use openraft::ServerState;
 use crate::fixtures::RaftRouter;
 use crate::fixtures::ut_harness;
 
-/// When a node is removed from cluster, replication to it should be stopped.
-///
-/// - brings 5 nodes online: one leader and 4 follower.
-/// - asserts that the leader was able to successfully commit logs and that the followers has
-///   successfully replicated the payload.
-/// - remove one follower: node-4
-/// - asserts node-4 becomes learner and the leader stops sending logs to it.
+/// A removed voter may receive the removal entry, but not any subsequent writes.
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
 async fn add_remove_voter() -> Result<()> {
@@ -35,14 +29,27 @@ async fn add_remove_voter() -> Result<()> {
         router.wait_applied_at_least(c01234.iter().copied(), log_index, "write 100 logs").await?;
     }
 
-    tracing::info!(log_index, "--- remove n{}", 4);
-    {
+    tracing::info!(log_index, "--- remove node 4");
+    let removal_log_id = {
         let node = router.get_raft_handle(&0)?;
-        node.change_membership(c0123.clone(), false).await?;
-        log_index += 1; // one member-change log
+        let response = node.change_membership(c0123.clone(), false).await?;
+        log_index = response.log_id.index;
 
         router
-            .wait_applied_at_least(c0123.iter().copied(), log_index, "removed node-4 from membership")
+            .wait_applied_at_least(c0123.iter().copied(), log_index, "removed node 4 from membership")
+            .await?;
+
+        response.log_id
+    };
+
+    tracing::info!(%removal_log_id, "--- wait for the leader to drop node 4's replication target");
+    {
+        router
+            .wait(&0)
+            .metrics(
+                |x| x.replication.as_ref().is_some_and(|targets| !targets.contains_key(&4)),
+                "leader stopped replication to node 4",
+            )
             .await?;
     }
 
@@ -50,25 +57,27 @@ async fn add_remove_voter() -> Result<()> {
     {
         router.client_request_many(0, "client", 100).await?;
         log_index += 100;
+
+        for id in c0123.iter() {
+            router.wait(id).applied_index(Some(log_index), "remaining voters apply new writes").await?;
+        }
     }
 
-    for id in c0123.iter() {
-        router.wait(id).applied_index(Some(log_index), "4 nodes recv logs 100~200").await?;
-    }
-
-    tracing::info!(log_index, "--- log will not be sync to removed node");
+    tracing::info!(%removal_log_id, "--- node 4 must not receive any entry past its removal");
     {
-        let x = router.latest_metrics();
-        assert!(x[4].last_log_index < Some(log_index - 50));
+        let metrics = router
+            .wait(&4)
+            .metrics(
+                |x| x.state == ServerState::Learner || x.state == ServerState::Candidate,
+                "node 4 becomes a learner or starts an election, depending on whether it received the uniform config",
+            )
+            .await?;
+        assert!(
+            metrics.last_log_index <= Some(removal_log_id.index),
+            "removed node 4 reached log index {:?}, past membership entry {removal_log_id}",
+            metrics.last_log_index
+        );
     }
-
-    router
-        .wait(&4)
-        .metrics(
-            |x| x.state == ServerState::Learner || x.state == ServerState::Candidate,
-            "node-4 is left a learner or follower, depending on if it received the uniform config",
-        )
-        .await?;
 
     Ok(())
 }

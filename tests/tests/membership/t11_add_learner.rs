@@ -5,7 +5,9 @@ use openraft::Config;
 use openraft::EntryPayload;
 use openraft::Membership;
 use openraft::RaftLogReader;
+use openraft::SnapshotPolicy;
 use openraft::StorageHelper;
+use openraft::async_runtime::Select2;
 use openraft::async_runtime::WatchReceiver;
 use openraft::errors::ChangeMembershipError;
 use openraft::errors::ClientWriteError;
@@ -17,22 +19,19 @@ use openraft_memstore::IntoMemClientRequest;
 use openraft_memstore::TypeConfig;
 
 use crate::fixtures::RaftRouter;
+use crate::fixtures::WAIT_TIMEOUT;
 use crate::fixtures::log_id;
+use crate::fixtures::rpc_kind::RpcKind;
+use crate::fixtures::rpc_rule::RpcRule;
 use crate::fixtures::timeout;
 use crate::fixtures::ut_harness;
 
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
 async fn add_learner_basic() -> Result<()> {
-    //
-    // - Add leader, expect NoChange
-    // - Add a learner, expect raft to block until catching up.
-    // - Re-add should fail.
-
     let config = Config {
         replication_lag_threshold: 0,
-        max_in_snapshot_log_to_keep: 2000, // prevent snapshot
-        purge_batch_size: 1,
+        snapshot_policy: SnapshotPolicy::Never,
         enable_tick: false,
         enable_elect: false,
         ..Default::default()
@@ -50,39 +49,65 @@ async fn add_learner_basic() -> Result<()> {
         router.wait(&0).applied_index(Some(log_index), "commit re-adding leader log").await?;
     }
 
-    tracing::info!(log_index, "--- add new node node-1");
+    tracing::info!(log_index, "--- write up to index 1000 so learner 1 must catch up");
     {
-        tracing::info!(log_index, "--- write up to 1000 logs");
-        {
-            router.client_request_many(0, "learner_add", 1000 - log_index as usize).await?;
-            log_index = 1000;
+        router.client_request_many(0, "learner_add", 1000 - log_index as usize).await?;
+        log_index = 1000;
+        router.wait(&0).applied_index(Some(log_index), "write 1000 logs to leader").await?;
+    }
 
-            tracing::info!(log_index, "--- write up to 1000 logs done");
-            router.wait(&0).applied_index(Some(log_index), "write 1000 logs to leader").await?;
-        }
+    router.new_raft_node(1).await?;
+    let leader = router.get_raft_handle(&0)?;
+    log_index += 1;
 
-        router.new_raft_node(1).await?;
-        router.add_learner(0, 1).await?;
-        log_index += 1;
+    tracing::info!(
+        log_index,
+        "--- block replication to learner 1 while the leader applies its addition"
+    );
+    let (blocked, adding) = {
+        let blocked = router.add_rpc_rule(RpcRule::new(0, 1, RpcKind::AppendEntries));
+        let mut adding = Box::pin(leader.add_learner(1, (), true));
+        let wait = router.wait(&0);
+        let applied = wait.applied_index(Some(log_index), "leader applies learner addition");
+        match TypeConfig::select2(adding.as_mut(), applied).await {
+            Select2::First(res) => panic!("add_learner returned while replication was blocked: {res:?}"),
+            Select2::Second(res) => res?,
+        };
 
-        for id in [0, 1] {
-            router.wait(&id).applied_index(Some(log_index), "add learner").await?;
-        }
+        // The write response is sent before the leader reports the entry applied.
+        let polled = futures::poll!(adding.as_mut());
+        assert!(
+            polled.is_pending(),
+            "add_learner returned before learner 1 caught up: {polled:?}"
+        );
+        (blocked, adding)
+    };
 
-        tracing::info!(log_index, "--- add_learner blocks until the replication catches up");
-        {
-            let (mut sto1, _sm1) = router.get_storage_handle(&1)?;
+    tracing::info!(
+        log_index,
+        "--- release replication and check the match when add_learner returns"
+    );
+    {
+        router.remove_rpc_rule(blocked);
+        let res = TypeConfig::timeout(WAIT_TIMEOUT, adding).await??;
 
-            let logs = sto1.try_get_log_entries(..).await?;
+        assert_eq!(log_id(1, 0, log_index), res.log_id);
+        let metrics = leader.metrics().borrow_watched().clone();
+        let replication = metrics.replication.as_ref().expect("node 0 remains leader");
+        assert_eq!(Some(&Some(res.log_id)), replication.get(&1));
 
-            assert_eq!(log_index, logs[logs.len() - 1].log_id.index());
-            // 0-th log
-            assert_eq!(log_index + 1, logs.len() as u64);
+        let (mut sto1, _sm1) = router.get_storage_handle(&1)?;
+        let logs = sto1.try_get_log_entries(..).await?;
+        assert_eq!(Some(&res.log_id), logs.last().map(|entry| &entry.log_id));
+        assert_eq!(log_index + 1, logs.len() as u64);
+    }
 
-            for id in [0, 1] {
-                router.wait(&id).applied_index(Some(log_index), "replication to learner").await?;
-            }
-        }
+    tracing::info!(
+        log_index,
+        "--- separately wait for learner 1 to apply the membership entry"
+    );
+    {
+        router.wait(&1).applied_index(Some(log_index), "learner applies membership").await?;
     }
 
     tracing::info!(log_index, "--- re-add node-1, nothing changes");

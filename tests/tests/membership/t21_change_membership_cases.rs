@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use anyhow::Context;
 use maplit::btreeset;
 use openraft::Config;
 use openraft::ServerState;
@@ -212,7 +213,7 @@ async fn change_from_to(
     }
 
     tracing::info!(log_index, "--- write another 10 logs");
-    {
+    let last_write_index = {
         let m = router
             .wait(new.iter().next().unwrap())
             .metrics(|x| x.current_leader.is_some(), format!("wait for new leader, {}", mes))
@@ -221,29 +222,25 @@ async fn change_from_to(
         let leader = m.current_leader.unwrap();
         wait_for_leader_lease(&router, leader, &mes).await?;
 
-        router.client_request_many(leader, "client", 10).await?;
-        log_index += 10;
+        let written = router.client_request_many(leader, "client", 10).await?;
+        written.last_log_id.expect("nonempty workload").index()
+    };
+
+    tracing::info!(last_write_index, "--- new members apply the acknowledged workload");
+    {
+        let msg = format!("post-change writes, {mes}");
+        router.wait_applied_at_least(new.iter().copied(), last_write_index, &msg).await?;
     }
 
-    for id in new.iter() {
-        router
-            .wait(id)
-            // new leader may commit a blank log
-            .applied_index_at_least(Some(log_index), format!("new cluster recv logs 10~20, {}", mes))
-            .await?;
-    }
-
-    tracing::info!(log_index, "--- log will not be sync to removed node");
+    tracing::info!(last_write_index, "--- removed nodes must lag the workload frontier");
     {
         for id in only_in_old {
+            let msg = format!("removed node {id} must not reach log {last_write_index}, {mes}");
             let res = router
                 .wait_with_timeout(id, Duration::from_millis(1000))
-                .applied_index(
-                    Some(log_index),
-                    format!("node {} in old cluster wont recv new logs, {}", id, mes),
-                )
+                .log_index_at_least(Some(last_write_index), &msg)
                 .await;
-            expect_timeout(res)?;
+            expect_timeout(res).context(msg)?;
         }
     }
 
@@ -403,7 +400,7 @@ async fn change_by_remove(
     }
 
     tracing::info!(log_index, "--- write another 10 logs");
-    {
+    let last_write_index = {
         let m = router
             .wait(new.iter().next().unwrap())
             .metrics(|x| x.current_leader.is_some(), format!("wait for new leader, {}", mes))
@@ -413,28 +410,24 @@ async fn change_by_remove(
         wait_for_leader_lease(&router, leader_id, &mes).await?;
 
         let written = router.client_request_many(leader_id, "client", 10).await?;
-        log_index += written.count;
+        written.last_log_id.expect("nonempty workload").index()
+    };
+
+    tracing::info!(last_write_index, "--- new members apply the acknowledged workload");
+    {
+        let msg = format!("post-change writes, {mes}");
+        router.wait_applied_at_least(new.iter().copied(), last_write_index, &msg).await?;
     }
 
-    for id in new.iter() {
-        router
-            .wait(id)
-            // new leader may commit a blank log
-            .applied_index_at_least(Some(log_index), format!("new cluster recv logs 10~20, {}", mes))
-            .await?;
-    }
-
-    tracing::info!(log_index, "--- log will not be sync to removed node");
+    tracing::info!(last_write_index, "--- removed nodes must lag the workload frontier");
     {
         for id in only_in_old {
+            let msg = format!("removed node {id} must not reach log {last_write_index}, {mes}");
             let res = router
                 .wait_with_timeout(id, Duration::from_millis(1000))
-                .applied_index(
-                    Some(log_index),
-                    format!("node {} in old cluster wont recv new logs, {}", id, mes),
-                )
+                .log_index_at_least(Some(last_write_index), &msg)
                 .await;
-            expect_timeout(res)?;
+            expect_timeout(res).context(msg)?;
         }
     }
 
