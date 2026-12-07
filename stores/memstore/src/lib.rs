@@ -13,6 +13,7 @@ use std::io::Cursor;
 use std::ops::RangeBounds;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -320,6 +321,8 @@ pub struct MemStateMachine {
     panic_on_apply: AtomicBool,
 
     apply_error: Mutex<Option<io::Error>>,
+
+    apply_observer: OnceLock<Box<dyn Fn(LogIdOf<TypeConfig>) + Send + Sync>>,
 }
 
 impl MemStateMachine {
@@ -335,7 +338,23 @@ impl MemStateMachine {
             try_create_snapshot_builder_count: Arc::new(AtomicU64::new(0)),
             panic_on_apply: AtomicBool::new(false),
             apply_error: Mutex::new(None),
+            apply_observer: OnceLock::new(),
         }
+    }
+
+    /// Observe each entry after it is applied, in apply order, for testing.
+    ///
+    /// Install the observer once, before submitting the entries of interest. It runs under
+    /// the state machine's write lock and must not block or call back into the state machine.
+    ///
+    /// # Panics
+    ///
+    /// Panics if an observer is already installed.
+    #[openraft::macros::since(version = "0.10.3")]
+    pub fn set_apply_observer<F>(&self, observer: F)
+    where F: Fn(LogIdOf<TypeConfig>) + Send + Sync + 'static {
+        let installed = self.apply_observer.set(Box::new(observer)).is_ok();
+        assert!(installed, "an apply observer is already installed");
     }
 
     pub fn allow_build_snapshot(&self, allowed: bool) {
@@ -660,6 +679,7 @@ impl RaftStateMachine<TypeConfig> for Arc<MemStateMachine> {
         }
 
         let mut sm = self.sm.write().await;
+        let apply_observer = self.apply_observer.get();
 
         while let Some((entry, responder)) = entries.try_next().await? {
             if self.panic_on_apply.load(Ordering::Relaxed) {
@@ -681,6 +701,10 @@ impl RaftStateMachine<TypeConfig> for Arc<MemStateMachine> {
                     ClientResponse(None)
                 }
             };
+
+            if let Some(observe) = apply_observer {
+                observe(entry.log_id);
+            }
 
             if let Some(responder) = responder {
                 responder.send(response);
