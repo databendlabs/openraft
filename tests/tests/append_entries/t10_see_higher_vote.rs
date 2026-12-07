@@ -78,11 +78,8 @@ async fn append_sees_higher_vote() -> Result<()> {
 
         router.wait(&0).state(ServerState::Follower, "node-0 becomes follower due to a higher vote").await?;
 
-        router
-            .external_request(0, |st| {
-                assert_eq!(&Vote::new(10, 1), st.vote_ref(), "higher vote is stored");
-            })
-            .await?;
+        let vote = router.with_raft_state(0, |st| *st.vote_ref()).await?;
+        assert_eq!(Vote::new(10, 1), vote, "higher vote is stored");
     }
 
     Ok(())

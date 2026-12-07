@@ -4,7 +4,6 @@ use std::time::Duration;
 use maplit::btreeset;
 use openraft::Config;
 use openraft::EntryPayload;
-use openraft::LogIdOptionExt;
 use openraft::Membership;
 use openraft::Precondition;
 use openraft::RaftLogReader;
@@ -88,15 +87,19 @@ async fn update_membership_state() -> anyhow::Result<()> {
 
         tracing::info!(log_index, "--- change_membership blocks until success: {:?}", outcome);
 
+        let expected = Some(outcome.uniform.log_id);
         for node_id in [0, 1, 2, 3, 4] {
             router.wait(&node_id).applied_index(Some(log_index), "change-membership log applied").await?;
-            router
-                .external_request(node_id, move |st| {
-                    tracing::debug!("--- got state: {:?}", st);
-                    assert_eq!(st.membership_state.committed().log_id().index(), Some(log_index));
-                    assert_eq!(st.membership_state.effective().log_id().index(), Some(log_index));
+            let (committed, effective) = router
+                .with_raft_state(node_id, |st| {
+                    (
+                        *st.membership_state.committed().log_id(),
+                        *st.membership_state.effective().log_id(),
+                    )
                 })
                 .await?;
+            assert_eq!(expected, committed, "node {node_id}: committed membership log ID");
+            assert_eq!(expected, effective, "node {node_id}: effective membership log ID");
         }
     }
 
