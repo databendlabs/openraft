@@ -27,8 +27,9 @@ pub fn check(a: &(NodeId, FullNodeSnapshot), b: &(NodeId, FullNodeSnapshot), vio
     let (id_a, s_a) = a;
     let (id_b, s_b) = b;
 
-    let last_a = s_a.raft.local_committed.map(|id: LogId| id.index()).unwrap_or(0);
-    let last_b = s_b.raft.local_committed.map(|id: LogId| id.index()).unwrap_or(0);
+    let (Some(committed_a), Some(committed_b)) = (s_a.raft.local_committed, s_b.raft.local_committed) else {
+        return;
+    };
 
     // Include the purged entry itself — `LogIdList::get(purged.index)` returns
     // the purged log id, so we can still compare at the boundary.
@@ -36,7 +37,7 @@ pub fn check(a: &(NodeId, FullNodeSnapshot), b: &(NodeId, FullNodeSnapshot), vio
     let first_b = s_b.raft.log_id_list.purged().map(|id: &LogId| id.index()).unwrap_or(0);
 
     let start = first_a.max(first_b);
-    let end = last_a.min(last_b);
+    let end = committed_a.index().min(committed_b.index());
 
     for idx in start..=end {
         let lid_a = s_a.raft.log_id_list.get(idx).map(|id| *id.committed_leader_id());

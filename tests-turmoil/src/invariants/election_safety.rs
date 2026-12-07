@@ -14,22 +14,32 @@ use super::violation::InvariantViolation;
 use crate::cluster::FullNodeSnapshot;
 use crate::typ::NodeId;
 
-/// Group every `state == Leader` node by its committed leader id, flag groups > 1.
-pub fn check(snapshots: &[(NodeId, FullNodeSnapshot)], violations: &mut Vec<InvariantViolation>) {
-    // `CLeaderId` is `Ord` (required by `RaftCommittedLeaderId`) but not `Hash`,
-    // so we use a `BTreeMap` to group leaders by their committed leader id.
-    let mut by_leader_id: BTreeMap<CLeaderId, Vec<NodeId>> = BTreeMap::new();
+/// Keep the first node observed as leader for each committed leader ID.
+/// Report other nodes claiming that ID, even when the first node is absent.
+#[openraft::macros::since(version = "0.10.3", change = "Check election witnesses across ticks")]
+pub fn check(
+    snapshots: &[(NodeId, FullNodeSnapshot)],
+    first_leaders: &mut BTreeMap<CLeaderId, NodeId>,
+    violations: &mut Vec<InvariantViolation>,
+) {
+    let mut conflicts = BTreeMap::new();
 
     for (node_id, s) in snapshots {
-        if s.raft.state.is_leader() {
-            let clid = s.raft.vote.leader_id().to_committed();
-            by_leader_id.entry(clid).or_default().push(*node_id);
+        if !s.raft.state.is_leader() {
+            continue;
+        }
+
+        let leader_id = s.raft.vote.leader_id().to_committed();
+        let first = *first_leaders.entry(leader_id).or_insert(*node_id);
+        if first != *node_id {
+            let nodes = conflicts.entry(leader_id).or_insert_with(|| vec![first]);
+            if !nodes.contains(node_id) {
+                nodes.push(*node_id);
+            }
         }
     }
 
-    for (leader_id, nodes) in by_leader_id {
-        if nodes.len() > 1 {
-            violations.push(InvariantViolation::DuplicateLeader { leader_id, nodes });
-        }
+    for (leader_id, nodes) in conflicts {
+        violations.push(InvariantViolation::DuplicateLeader { leader_id, nodes });
     }
 }

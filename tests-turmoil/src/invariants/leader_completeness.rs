@@ -37,7 +37,7 @@ pub fn check(snapshots: &[(NodeId, FullNodeSnapshot)], violations: &mut Vec<Inva
         }
 
         let leader_clid = vote_lid.to_committed();
-        let purged_idx = s.raft.log_id_list.purged().map(|id| id.index()).unwrap_or(0);
+        let purged_idx = s.raft.log_id_list.purged().map(|id| id.index());
 
         for (idx, committed_id) in &committed {
             // Only care about entries committed by *earlier* leaders.
@@ -49,7 +49,7 @@ pub fn check(snapshots: &[(NodeId, FullNodeSnapshot)], violations: &mut Vec<Inva
                 Some(lid) => lid.committed_leader_id() == committed_id.committed_leader_id(),
                 // Not in the log but within the purged prefix: fine, we trust
                 // the snapshot contains it.
-                None => *idx <= purged_idx,
+                None => purged_idx.is_some_and(|purged| *idx <= purged),
             };
 
             if !has_it {

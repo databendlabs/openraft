@@ -284,6 +284,56 @@ fn election_safety_duplicate_leader() {
 }
 
 #[test]
+fn election_safety_duplicate_leader_across_ticks_and_restart() {
+    let mut checker = InvariantChecker::default();
+    let first_leader =
+        [SnapshotBuilder::new(1).term(5).leader(5, 1, true).state(openraft::ServerState::Leader).build()];
+
+    tracing::info!(
+        node = 1,
+        term = 5,
+        "Record the first leader and accept another sighting of it"
+    );
+    {
+        assert_no_violations!(checker.check(&first_leader).violations);
+        assert_no_violations!(checker.check(&first_leader).violations);
+    }
+
+    tracing::info!(node = 1, "Crash the first leader so it is no longer observed");
+    {
+        checker.on_node_crash(1);
+        assert_no_violations!(checker.check(&[]).violations);
+    }
+
+    tracing::info!(
+        node = 2,
+        term = 5,
+        "Reject a different node claiming the absent leader's identity"
+    );
+    {
+        let second_leader =
+            [SnapshotBuilder::new(2).term(5).leader(5, 1, true).state(openraft::ServerState::Leader).build()];
+        let result = checker.check(&second_leader);
+        match result.violations.as_slice() {
+            [InvariantViolation::DuplicateLeader { leader_id, nodes }] => {
+                assert_eq!(*leader_id, clid(5, 1));
+                assert_eq!(nodes, &[1, 2]);
+            }
+            violations => panic!("expected one duplicate leader violation: {violations:?}"),
+        }
+    }
+
+    tracing::info!(
+        node = 1,
+        term = 5,
+        "The conflicting claim did not replace the first witness"
+    );
+    {
+        assert_no_violations!(checker.check(&first_leader).violations);
+    }
+}
+
+#[test]
 fn election_safety_adv_mode_same_term_different_node_id_ok() {
     // In adv-mode, (term=5, node_id=1) and (term=5, node_id=2) are legitimate
     // — multiple leaders in the same term, distinguished by node_id.
@@ -317,6 +367,38 @@ fn log_matching_committed_divergence() {
 
     let violations = check(&snaps);
     assert_variant!(violations, InvariantViolation::LogDivergence { index: 2, .. });
+}
+
+#[test]
+fn log_matching_requires_both_nodes_to_commit_index_zero() {
+    let a = log_id(1, 1, 0);
+    let b = log_id(2, 2, 0);
+    let mut snaps = [
+        SnapshotBuilder::new(1).term(2).log_entries([a]).build(),
+        SnapshotBuilder::new(2).term(2).log_entries([b]).build(),
+    ];
+
+    tracing::info!(index = 0, "Allow different entries when neither node has committed");
+    {
+        assert_no_violations!(check(&snaps));
+    }
+
+    tracing::info!(
+        node = 1,
+        index = 0,
+        "One commit still leaves no shared committed prefix"
+    );
+    {
+        snaps[0].1.raft.local_committed = Some(a);
+        assert_no_violations!(check(&snaps));
+    }
+
+    tracing::info!(node = 2, index = 0, "Report divergence once both nodes have committed");
+    {
+        snaps[1].1.raft.local_committed = Some(b);
+        let violations = check(&snaps);
+        assert_variant!(violations, InvariantViolation::LogDivergence { index: 0, .. });
+    }
 }
 
 #[test]
@@ -385,6 +467,29 @@ fn leader_completeness_violation_missing_committed() {
         missing_index: 1,
         ..
     });
+}
+
+#[test]
+fn leader_completeness_reports_missing_index_zero_without_purge() {
+    tracing::info!(
+        leader = 2,
+        index = 0,
+        "Check a later leader missing a committed entry without purging"
+    );
+    {
+        let entry = log_id(1, 1, 0);
+        let snaps = [
+            SnapshotBuilder::new(1).term(1).leader(1, 1, true).log_entries([entry]).committed(entry).build(),
+            SnapshotBuilder::new(2).term(2).leader(2, 2, true).state(openraft::ServerState::Leader).build(),
+        ];
+
+        let violations = check(&snaps);
+        assert_variant!(violations, InvariantViolation::LeaderMissingCommitted {
+            leader: 2,
+            missing_index: 0,
+            ..
+        });
+    }
 }
 
 #[test]
@@ -484,6 +589,46 @@ fn committed_on_quorum_exact_majority_ok() {
         !violations.iter().any(|v| matches!(v, InvariantViolation::CommittedNotOnQuorum { .. })),
         "2-of-3 is a majority and must not be flagged: {violations:?}"
     );
+}
+
+#[test]
+fn committed_on_quorum_matches_applied_id_at_commit_index() {
+    let committed = log_id(2, 1, 2);
+    let mut snaps = vec![
+        SnapshotBuilder::new(1)
+            .term(2)
+            .leader(2, 1, true)
+            .state(openraft::ServerState::Leader)
+            .log_entries([committed])
+            .committed(committed)
+            .membership_voters(vec![vec![1, 2, 3]])
+            .build(),
+        SnapshotBuilder::new(2).build(),
+        SnapshotBuilder::new(3).build(),
+    ];
+
+    tracing::info!(%committed, "A voter without a durable log cannot witness a different ID at the commit index");
+    {
+        for applied in [log_id(1, 1, 2), log_id(2, 2, 2)] {
+            snaps[1] = SnapshotBuilder::new(2).committed(applied).applied(applied).build();
+            let violations = check(&snaps);
+            assert_variant!(violations, InvariantViolation::CommittedNotOnQuorum {
+                leader: 1,
+                index: 2,
+                ..
+            });
+        }
+    }
+
+    tracing::info!(%committed, "An exact applied ID supplies the second quorum witness");
+    {
+        snaps[1] = SnapshotBuilder::new(2).committed(committed).applied(committed).build();
+        let violations = check(&snaps);
+        assert!(
+            !violations.iter().any(|v| matches!(v, InvariantViolation::CommittedNotOnQuorum { .. })),
+            "matching applied ID must count toward CommittedOnQuorum: {violations:?}"
+        );
+    }
 }
 
 #[test]
@@ -761,10 +906,54 @@ fn monotonic_commit_index_regression() {
     ];
     let r = checker.check(&tick2);
     assert_variant!(r.violations, InvariantViolation::CommitIndexRegressed {
-        previous: 5,
-        current: 3,
+        previous: Some(5),
+        current: Some(3),
         ..
     });
+}
+
+#[test]
+fn monotonic_commit_index_zero_can_only_disappear_after_crash() {
+    let mut checker = InvariantChecker::default();
+    let entry = log_id(1, 1, 0);
+    let uncommitted = [SnapshotBuilder::new(1).log_entries([entry]).build()];
+    let committed = [SnapshotBuilder::new(1).log_entries([entry]).committed(entry).build()];
+
+    tracing::info!(node = 1, index = 0, "Record the first commit as forward progress");
+    {
+        assert_no_violations!(checker.check(&uncommitted).violations);
+        assert_no_violations!(checker.check(&committed).violations);
+    }
+
+    tracing::info!(node = 1, index = 0, "Reject the missing commit without a crash");
+    {
+        let violations = checker.check(&uncommitted).violations;
+        let [
+            violation @ InvariantViolation::CommitIndexRegressed {
+                node: 1,
+                previous: Some(0),
+                current: None,
+            },
+        ] = violations.as_slice()
+        else {
+            panic!("expected only a lost commit: {violations:?}");
+        };
+        assert_eq!(
+            violation.to_string(),
+            "MonotonicCommitIndex: n1 committed Some(0) -> None"
+        );
+    }
+
+    tracing::info!(
+        node = 1,
+        index = 0,
+        "Allow a recorded crash to clear the commit baseline"
+    );
+    {
+        assert_no_violations!(checker.check(&committed).violations);
+        checker.on_node_crash(1);
+        assert_no_violations!(checker.check(&uncommitted).violations);
+    }
 }
 
 #[tokio::test]
@@ -868,8 +1057,8 @@ fn crash_resets_only_the_affected_node() {
         [
             InvariantViolation::CommitIndexRegressed {
                 node: 2,
-                previous: 5,
-                current: 3,
+                previous: Some(5),
+                current: Some(3),
             },
         ] => {}
         _ => panic!("expected only node 2 to regress: {:?}", result.violations),
@@ -901,8 +1090,8 @@ fn durable_history_is_still_checked_after_crash() {
         [
             InvariantViolation::AppliedIndexRegressed {
                 node: 1,
-                previous: 3,
-                current: 2,
+                previous: Some(3),
+                current: Some(2),
             },
             InvariantViolation::VoteRegressed {
                 node: 1,
@@ -929,10 +1118,43 @@ fn monotonic_applied_index_regression() {
     let tick2 = vec![SnapshotBuilder::new(1).applied(log_id(1, 1, 4)).build()];
     let r = checker.check(&tick2);
     assert_variant!(r.violations, InvariantViolation::AppliedIndexRegressed {
-        previous: 7,
-        current: 4,
+        previous: Some(7),
+        current: Some(4),
         ..
     });
+}
+
+#[test]
+fn monotonic_applied_index_zero_cannot_disappear_after_crash() {
+    let mut checker = InvariantChecker::default();
+    let entry = log_id(1, 1, 0);
+
+    tracing::info!(node = 1, index = 0, "Record the first applied entry");
+    {
+        let before = [SnapshotBuilder::new(1).log_entries([entry]).committed(entry).applied(entry).build()];
+        assert_no_violations!(checker.check(&before).violations);
+    }
+
+    tracing::info!(node = 1, index = 0, "Reject the loss of applied progress after a crash");
+    {
+        checker.on_node_crash(1);
+        let after = [SnapshotBuilder::new(1).log_entries([entry]).committed(entry).build()];
+        let violations = checker.check(&after).violations;
+        let [
+            violation @ InvariantViolation::AppliedIndexRegressed {
+                node: 1,
+                previous: Some(0),
+                current: None,
+            },
+        ] = violations.as_slice()
+        else {
+            panic!("expected only a lost applied entry: {violations:?}");
+        };
+        assert_eq!(
+            violation.to_string(),
+            "MonotonicAppliedIndex: n1 applied Some(0) -> None"
+        );
+    }
 }
 
 #[test]
