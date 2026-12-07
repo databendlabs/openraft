@@ -63,6 +63,19 @@ fn test_raft_state_has_log_id_committed_gets_true() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A log id committed at `u64::MAX` has no next index; every log id at or below it is found.
+#[test]
+fn test_raft_state_has_log_id_committed_at_u64_max() -> anyhow::Result<()> {
+    let mut rs = RaftState::<UTConfig>::default();
+
+    rs.apply_progress_mut().accept(log_id(2, u64::MAX));
+
+    assert!(rs.has_log_id(log_id(1, 5)));
+    assert!(rs.has_log_id(log_id(2, u64::MAX)));
+
+    Ok(())
+}
+
 #[test]
 fn test_raft_state_has_log_id_in_log_id_list() -> anyhow::Result<()> {
     // Last-per-leader: leader 1 at 0-3, leader 3 at 4

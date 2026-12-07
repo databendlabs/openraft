@@ -33,7 +33,7 @@ where CLID: RaftCommittedLeaderId
     ///
     /// This is not an arbitrary-ID membership or storage-residency query.
     fn has_log_id(&self, log_id: impl RaftLogId<CommittedLeaderId = CLID>) -> bool {
-        if log_id.index() < self.committed().next_index() {
+        if self.committed().is_some_and(|committed| log_id.index() <= committed.index()) {
             debug_assert!(Some(log_id.to_ref()) <= self.committed().to_ref());
             return true;
         }

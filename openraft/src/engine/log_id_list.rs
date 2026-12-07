@@ -283,7 +283,7 @@ where CLID: RaftCommittedLeaderId
         let upto_index = upto.index();
 
         // When installing snapshot it may need to purge across the `last_log_id`.
-        if upto_index >= self.last().next_index() {
+        if self.last().is_none_or(|last| upto_index > last.index()) {
             debug_assert!(Some(upto) > self.last());
             self.purged = Some(upto.clone());
             self.key_log_ids.clear();
@@ -291,7 +291,7 @@ where CLID: RaftCommittedLeaderId
         }
 
         // Already purged further - nothing to do
-        if upto_index < self.first_index() {
+        if self.purged.as_ref().is_some_and(|purged| upto_index <= purged.index()) {
             return;
         }
 
@@ -356,9 +356,9 @@ where CLID: RaftCommittedLeaderId
     #[allow(clippy::clone_on_copy)]
     pub(crate) fn ref_at(&self, index: u64) -> Option<RefLogId<'_, CLID>> {
         // Handle purged range
-        // index < next_index() implies purged is Some (otherwise next_index() returns 0)
-        if index < self.first_index() {
-            let purged = self.purged.as_ref().unwrap();
+        if let Some(purged) = self.purged.as_ref()
+            && index <= purged.index()
+        {
             return if index == purged.index() {
                 Some(purged.to_ref())
             } else {
