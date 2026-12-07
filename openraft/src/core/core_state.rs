@@ -15,4 +15,8 @@ where C: RaftTypeConfig
     ///
     /// Prevents repeated attempts when the state machine declines to build a snapshot.
     pub(crate) snapshot_tried_at: Option<LogIdOf<C>>,
+
+    /// Set when a notification is handled; consumed by the command runner to decide whether to
+    /// retry.
+    pub(crate) state_needs_recheck: bool,
 }

@@ -1352,7 +1352,8 @@ where
     /// Run ready engine commands and retry postponed commands.
     ///
     /// Flush notifications from ready responses before entering the command loop. This delivers
-    /// a pending self-vote even when the command queue is empty. Flush again after each command.
+    /// a pending self-vote even when the command queue is empty. A blocked send can consume a
+    /// notification during this flush or the command pass, so recheck for work before returning.
     #[tracing::instrument(level = "debug", skip_all)]
     pub(crate) async fn run_engine_commands(&mut self) -> Result<(), Fatal<C>> {
         if tracing::enabled!(Level::DEBUG) {
@@ -1364,9 +1365,24 @@ where
         }
 
         self.publish_lease_read_state();
-        self.send_satisfied_responds();
-        self.flush_notifications().await?;
+        self.send_ready_responses().await?;
 
+        loop {
+            self.core_state.state_needs_recheck = false;
+
+            self.run_command_pass().await?;
+            self.send_ready_responses().await?;
+
+            if !self.core_state.state_needs_recheck {
+                break;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Run queued, postponed, and progress-driven commands in that order.
+    async fn run_command_pass(&mut self) -> Result<(), Fatal<C>> {
         loop {
             // Batch commands for better I/O performance (e.g., merge consecutive AppendEntries)
             self.engine.output.sched_commands(&self.config);
@@ -1408,7 +1424,7 @@ where
             break;
         }
 
-        // Retry postponed commands once per run, after the main queue.
+        // Retry postponed commands after the main queue.
         self.run_postponed_commands().await?;
 
         // Progress driven commands run at last because some command may generate progress changes.
@@ -1449,6 +1465,11 @@ where
         }
 
         Ok(())
+    }
+
+    async fn send_ready_responses(&mut self) -> Result<(), Fatal<C>> {
+        self.send_satisfied_responds();
+        self.flush_notifications().await
     }
 
     /// Send ready replies and enqueue ready notifications from
@@ -2303,6 +2324,7 @@ where
     ))]
     pub(crate) fn handle_notification(&mut self, notify: Notification<C>) -> Result<(), Fatal<C>> {
         let result = self.handle_notification_inner(notify);
+        self.core_state.state_needs_recheck = true;
         self.update_lease_read_state(&result);
         result
     }
@@ -3462,3 +3484,6 @@ mod tests {
         assert_eq!(timeout(VoteRequestKind::PreVote), "timeout after 5ms when PreVote 1->2");
     }
 }
+
+#[cfg(test)]
+mod command_test;
