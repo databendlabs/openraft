@@ -129,6 +129,19 @@ fn test_unix_secs_micros() {
     }
 }
 
+/// The earliest whole second a `SystemTime` can hold on a platform with `i64` seconds splits
+/// without overflowing the negation of its distance to the epoch.
+#[test]
+fn test_unix_secs_micros_at_i64_min_seconds() {
+    let Some(earliest) = UNIX_EPOCH.checked_sub(Duration::from_secs(1 << 63)) else {
+        return;
+    };
+    assert_eq!((i64::MIN, 0), unix_secs_micros(earliest));
+
+    let next = earliest + Duration::from_nanos(1);
+    assert_eq!((i64::MIN, 0), unix_secs_micros(next));
+}
+
 #[test]
 fn test_display_utc_around_the_epoch() {
     let cases = [

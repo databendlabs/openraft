@@ -1673,16 +1673,16 @@ where
 
     /// Process RaftMsg up to the budget, yielding to ready notifications in eager mode.
     ///
-    /// It returns the number of processed message.
+    /// It returns the number of processed messages.
     /// If the input channel is closed, it returns `Fatal::Stopped`.
     async fn process_raft_msg(&mut self, at_most: u64) -> Result<u64, Fatal<C>> {
         self.runtime_stats.raft_msg_budget.record(at_most);
 
         let mut processed = 0u64;
         let mut total = 0u64;
-        // Being 0 disabled batch msg processing.
+        // Zero disables batching across Raft messages.
         let run_command_threshold = 0;
-        let mut last_log_index = 0;
+        let mut last_run_log_end = 0;
 
         for _i in 0..at_most {
             // Process at least one RaftMsg so notifications cannot starve API traffic.
@@ -1710,14 +1710,14 @@ where
             processed += 1;
             total += 1;
 
-            let index = self.engine.state.last_log_id().next_index();
+            // The exclusive end can be `u64::MAX + 1`, even though each log index fits in `u64`.
+            let log_end = self.engine.state.last_log_id().map_or(0, |log_id| u128::from(log_id.index()) + 1);
 
-            if index.saturating_sub(last_log_index) >= run_command_threshold {
-                // After handling all the inputs, batch run all the commands for better performance
+            if log_end.saturating_sub(last_run_log_end) >= run_command_threshold {
                 self.runtime_stats.raft_msg_per_run.record(processed);
                 self.run_engine_commands().await?;
 
-                last_log_index = index;
+                last_run_log_end = log_end;
                 processed = 0;
             }
         }
@@ -1725,7 +1725,7 @@ where
         // One utilization sample per drain, of every message it processed.
         self.runtime_stats.raft_msg_usage_permille.record(total * 1000 / at_most);
 
-        // After handling all the inputs, batch run all the commands for better performance
+        // Run commands for the remaining messages, and recheck pending work even if none arrived.
         self.runtime_stats.raft_msg_per_run.record(processed);
         self.run_engine_commands().await?;
 
