@@ -2,7 +2,8 @@
 //!
 //! Each node runs its own `CompioRuntime` on its own thread, with the in-memory log of
 //! [`LogStore`] and the state machine of [`StateMachine`]. The nodes talk through the in-process
-//! network of [`Router`], so every RPC crosses threads, as it would over a socket. The clients are
+//! network of [`Router`], so every RPC crosses threads, as it would over a socket. With
+//! `--net-delay-us`, each RPC and each reply arrives that long after it was sent. The clients are
 //! tasks on the leader's runtime and write in a closed loop.
 
 use std::cell::Cell;
@@ -31,6 +32,7 @@ use crate::state_machine::StateMachine;
 use crate::thread_usage::Thread;
 use crate::thread_usage::Usage;
 use crate::type_config::Raft;
+use crate::wire::Wire;
 
 const NODES: u64 = 3;
 
@@ -50,6 +52,11 @@ pub struct Args {
     /// Seconds of the measured window.
     #[arg(long, default_value_t = 10)]
     pub secs: u64,
+
+    /// The one-way delay of every RPC and every reply between nodes, in µs. A thread of its own
+    /// spins to hand each one over on time; 0 hands them over at once, without that thread.
+    #[arg(long, default_value_t = 0)]
+    pub net_delay_us: u64,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -57,6 +64,7 @@ pub struct Report {
     bench: &'static str,
     control: String,
     window_us: u64,
+    net_delay_us: u64,
     clients: u64,
     secs: u64,
     /// The writes that started in the measured window.
@@ -89,8 +97,16 @@ pub fn run(args: &Args) -> Report {
         inboxes.insert(id, tx);
         receivers.insert(id, rx);
     }
+    let (wire, wire_thread) = match args.net_delay_us {
+        0 => (Wire::direct(), None),
+        delay => {
+            let (wire, thread) = Wire::delayed(Duration::from_micros(delay));
+            (wire, Some(thread))
+        }
+    };
     let router = Router {
         inboxes: Arc::new(inboxes),
+        wire,
     };
     let threads = Arc::new(Mutex::new(BTreeMap::new()));
     let started = Arc::new(Barrier::new(NODES as usize));
@@ -99,6 +115,7 @@ pub fn run(args: &Args) -> Report {
     let handles: Vec<_> = (1..=NODES)
         .map(|id| {
             let router = router.clone();
+            let router_wire = router.wire.clone();
             let inbox = receivers.remove(&id).unwrap();
             let threads = threads.clone();
             let started = started.clone();
@@ -122,7 +139,7 @@ pub fn run(args: &Args) -> Report {
                     let log = Rc::new(LogStore::default());
                     let state_machine = Rc::new(StateMachine::default());
                     let raft = Raft::new(id, config, router, log, state_machine).await.unwrap();
-                    let server = CompioRuntime::spawn(serve(raft.clone(), inbox));
+                    let server = CompioRuntime::spawn(serve(raft.clone(), inbox, router_wire));
                     if id == 1 {
                         let threads = threads.lock().unwrap().clone();
                         measured_tx.send(lead_and_write(&raft, &args, threads).await).unwrap();
@@ -140,6 +157,9 @@ pub fn run(args: &Args) -> Report {
     }
     for handle in handles {
         handle.join().unwrap();
+    }
+    if let Some(thread) = wire_thread {
+        thread.stop();
     }
     report(args, measured)
 }
@@ -216,6 +236,7 @@ fn report(args: &Args, measured: Measured) -> Report {
         bench: "cluster",
         control: args.common.control.clone(),
         window_us: args.common.window_us,
+        net_delay_us: args.net_delay_us,
         clients: args.clients,
         secs: args.secs,
         writes,
@@ -235,8 +256,8 @@ mod tests {
     use crate::Common;
 
     #[test]
-    fn a_short_run_commits_writes_with_and_without_spinning() {
-        for window_us in [0, 50] {
+    fn a_short_run_commits_writes_with_and_without_spinning_or_delay() {
+        for (window_us, net_delay_us) in [(0, 0), (50, 0), (50, 200)] {
             let args = Args {
                 common: Common {
                     window_us,
@@ -245,11 +266,13 @@ mod tests {
                 clients: 2,
                 warmup_s: 0,
                 secs: 1,
+                net_delay_us,
             };
             let report = run(&args);
-            assert!(report.writes > 0, "window {window_us} µs: no write committed");
-            assert_eq!(report.rejected, 0);
-            assert_eq!(report.node_cores.len(), 3);
+            let case = format!("window {window_us} µs, delay {net_delay_us} µs");
+            assert!(report.writes > 0, "{case}: no write committed");
+            assert_eq!(report.rejected, 0, "{case}");
+            assert_eq!(report.node_cores.len(), 3, "{case}");
         }
     }
 }

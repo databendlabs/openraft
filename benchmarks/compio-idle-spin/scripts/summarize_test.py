@@ -15,9 +15,10 @@ def handoff(window_us, gap_us, p50, control="none"):
     }
 
 
-def cluster(window_us, clients, writes_per_s, control="none"):
+def cluster(window_us, clients, writes_per_s, control="none", net_delay_us=0):
     return {
         "bench": "cluster", "control": control, "window_us": window_us, "clients": clients,
+        "net_delay_us": net_delay_us,
         "writes_per_s": writes_per_s, "rejected": 0,
         "latency": {"p50_us": 20.0, "p99_us": 50.0, "p999_us": 70.0},
         "node_cores": {"1": 1.0, "2": 0.4, "3": 0.6},
@@ -49,6 +50,24 @@ class SummarizeTest(unittest.TestCase):
         self.assertIn("**1 client**", table)
         self.assertIn("| spin 50 µs | 45,000 (40,000–46,000) | 20.0 | 50.0 | 70.0 | 1.00 | 0.50 | 100 | 0.00 | 1.50 | 0 |",
                       table)
+
+    def test_net_delay_rows_are_ordered_by_delay_then_window(self):
+        rows = [cluster(w, 1, 1000.0 + d, net_delay_us=d) for d in (100, 0) for w in (50, 0)]
+        table = summarize.net_delay_tables(rows)[0]
+        data_rows = [line for line in table.splitlines() if line.startswith("| ") and "writes/s" not in line]
+        rows_in_order = [line.split(" | ")[:2] for line in data_rows]
+        self.assertEqual(rows_in_order, [["| 0 µs", "no spin"], ["| 0 µs", "spin 50 µs"],
+                                         ["| 100 µs", "no spin"], ["| 100 µs", "spin 50 µs"]])
+        self.assertIn("| 100 µs | spin 50 µs | 1,100 (1,100–1,100) |", table)
+
+    def test_a_run_of_only_the_net_delay_part_has_only_its_tables(self):
+        with tempfile.TemporaryDirectory() as out:
+            with open(os.path.join(out, "net_delay.jsonl"), "w") as f:
+                f.write(json.dumps(cluster(0, 16, 1000.0, net_delay_us=20)) + "\n")
+            text = summarize.summarize(out)
+        self.assertTrue(text.startswith("## Cluster with network delay"))
+        self.assertIn("**16 clients**", text)
+        self.assertNotIn("## Hand-off", text)
 
     def test_summarize_reads_the_files_of_a_run(self):
         with tempfile.TemporaryDirectory() as out:

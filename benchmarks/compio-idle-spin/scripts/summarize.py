@@ -74,6 +74,31 @@ def followers(r, key):
     return (r[key]["2"] + r[key]["3"]) / 2
 
 
+CLUSTER_COLUMNS = ("writes/s | p50 µs | p99 µs | p99.9 µs | leader cores | follower cores "
+                   "| CPU µs/write | leader blocks/write | follower blocks/write | rejected")
+
+
+def cluster_cells(rs):
+    """The cells of one cluster row: medians over the runs `rs`, and the range of writes/s."""
+    wps = [r["writes_per_s"] for r in rs]
+    return [
+        f"{fmt(median(wps))} ({fmt(min(wps))}–{fmt(max(wps))})",
+        fmt(median([r["latency"]["p50_us"] for r in rs])),
+        fmt(median([r["latency"]["p99_us"] for r in rs])),
+        fmt(median([r["latency"]["p999_us"] for r in rs])),
+        fmt(median([r["node_cores"]["1"] for r in rs]), 2),
+        fmt(median([followers(r, "node_cores") for r in rs]), 2),
+        fmt(median([r["cpu_us_per_write"] for r in rs])),
+        fmt(median([r["node_blocks_per_write"]["1"] for r in rs]), 2),
+        fmt(median([followers(r, "node_blocks_per_write") for r in rs]), 2),
+        str(sum(r["rejected"] for r in rs)),
+    ]
+
+
+def clients_title(clients):
+    return f"**{clients} client{'s' if clients > 1 else ''}**"
+
+
 def cluster_tables(rows):
     by = defaultdict(list)
     for r in rows:
@@ -81,28 +106,29 @@ def cluster_tables(rows):
             by[(label(r), r["clients"])].append(r)
     tables = []
     for clients in sorted({c for _, c in by}):
-        lines = [f"**{clients} client{'s' if clients > 1 else ''}**", "",
-                 "| | writes/s | p50 µs | p99 µs | p99.9 µs | leader cores | follower cores "
-                 "| CPU µs/write | leader blocks/write | follower blocks/write | rejected |",
-                 "|:--|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|"]
+        lines = [clients_title(clients), "", f"| | {CLUSTER_COLUMNS} |", "|:--|" + "--:|" * 10]
         for name in ORDER:
             rs = by.get((name, clients), [])
-            if not rs:
-                continue
-            wps = [r["writes_per_s"] for r in rs]
-            cells = [
-                f"{fmt(median(wps))} ({fmt(min(wps))}–{fmt(max(wps))})",
-                fmt(median([r["latency"]["p50_us"] for r in rs])),
-                fmt(median([r["latency"]["p99_us"] for r in rs])),
-                fmt(median([r["latency"]["p999_us"] for r in rs])),
-                fmt(median([r["node_cores"]["1"] for r in rs]), 2),
-                fmt(median([followers(r, "node_cores") for r in rs]), 2),
-                fmt(median([r["cpu_us_per_write"] for r in rs])),
-                fmt(median([r["node_blocks_per_write"]["1"] for r in rs]), 2),
-                fmt(median([followers(r, "node_blocks_per_write") for r in rs]), 2),
-                str(sum(r["rejected"] for r in rs)),
-            ]
-            lines.append(f"| {name} | " + " | ".join(cells) + " |")
+            if rs:
+                lines.append(f"| {name} | " + " | ".join(cluster_cells(rs)) + " |")
+        tables.append("\n".join(lines))
+    return tables
+
+
+def net_delay_tables(rows):
+    """One table per client count, one row per one-way delay and window."""
+    by = defaultdict(list)
+    for r in rows:
+        by[(r["clients"], r["net_delay_us"], label(r))].append(r)
+    tables = []
+    for clients in sorted({c for c, _, _ in by}):
+        lines = [clients_title(clients), "", f"| one-way delay | window | {CLUSTER_COLUMNS} |",
+                 "|--:|:--|" + "--:|" * 10]
+        for delay in sorted({d for c, d, _ in by if c == clients}):
+            for name in ORDER:
+                rs = by.get((clients, delay, name), [])
+                if rs:
+                    lines.append(f"| {delay} µs | {name} | " + " | ".join(cluster_cells(rs)) + " |")
         tables.append("\n".join(lines))
     return tables
 
@@ -141,8 +167,13 @@ def summarize(out_dir):
     results = load(os.path.join(out_dir, "results.jsonl"))
     idle = load(os.path.join(out_dir, "idle.jsonl"))
     long_gaps = load(os.path.join(out_dir, "long_gaps.jsonl"))
-    parts = ["## Hand-off", "\n\n".join(handoff_tables(results)),
-             "## Cluster", "\n\n".join(cluster_tables(results))]
+    net_delay = load(os.path.join(out_dir, "net_delay.jsonl"))
+    parts = []
+    if results:
+        parts += ["## Hand-off", "\n\n".join(handoff_tables(results)),
+                  "## Cluster", "\n\n".join(cluster_tables(results))]
+    if net_delay:
+        parts += ["## Cluster with network delay", "\n\n".join(net_delay_tables(net_delay))]
     if idle:
         parts += ["## Idle cluster", idle_table(idle)]
     if long_gaps:

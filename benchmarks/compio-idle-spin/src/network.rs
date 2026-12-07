@@ -1,5 +1,6 @@
 //! An in-process network: each node has a flume inbox, and each RPC carries the oneshot sender
-//! of its reply, so every RPC and every reply crosses threads.
+//! of its reply, so every RPC and every reply crosses threads. Both go through a [`Wire`], which
+//! can delay them.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -26,6 +27,7 @@ use crate::type_config::Snapshot;
 use crate::type_config::SnapshotData;
 use crate::type_config::TypeConfig;
 use crate::type_config::Vote;
+use crate::wire::Wire;
 
 /// A request to a node's inbox. A reply carries a failure as text, so that it can cross threads.
 pub enum Rpc {
@@ -41,15 +43,28 @@ pub enum Rpc {
     Shutdown,
 }
 
-/// The inboxes of every node, by node id.
+/// The inboxes of every node, by node id, and the wire that RPCs travel through.
 #[derive(Clone)]
 pub struct Router {
     pub inboxes: Arc<BTreeMap<u64, flume::Sender<Rpc>>>,
+    pub wire: Wire,
 }
 
 /// A connection to one node's inbox.
 pub struct Connection {
     inbox: flume::Sender<Rpc>,
+    wire: Wire,
+}
+
+impl Connection {
+    /// Send `rpc` through the wire. If the inbox is closed, the reply sender in `rpc` is dropped,
+    /// and the caller sees that no reply arrived.
+    fn send(&self, rpc: Rpc) {
+        let inbox = self.inbox.clone();
+        self.wire.send(move || {
+            let _ = inbox.send(rpc);
+        });
+    }
 }
 
 fn unreachable(msg: impl ToString) -> Unreachable<TypeConfig> {
@@ -62,6 +77,7 @@ impl RaftNetworkFactory<TypeConfig> for Router {
     async fn new_client(&mut self, target: u64, _node: &BasicNode) -> Self::Network {
         Connection {
             inbox: self.inboxes[&target].clone(),
+            wire: self.wire.clone(),
         }
     }
 }
@@ -75,7 +91,7 @@ impl RaftNetworkV2<TypeConfig> for Connection {
         _option: RPCOption,
     ) -> Result<AppendResult<TypeConfig>, RPCError<TypeConfig>> {
         let (tx, rx) = oneshot::channel();
-        self.inbox.send(Rpc::Append(rpc, tx)).map_err(|_| unreachable("the inbox is closed"))?;
+        self.send(Rpc::Append(rpc, tx));
         let reply = rx.await.map_err(|_| unreachable("no reply arrived"))?;
         reply.map_err(|e| RPCError::Unreachable(unreachable(e)))
     }
@@ -86,7 +102,7 @@ impl RaftNetworkV2<TypeConfig> for Connection {
         _option: RPCOption,
     ) -> Result<VoteResponse<TypeConfig>, RPCError<TypeConfig>> {
         let (tx, rx) = oneshot::channel();
-        self.inbox.send(Rpc::Vote(rpc, tx)).map_err(|_| unreachable("the inbox is closed"))?;
+        self.send(Rpc::Vote(rpc, tx));
         let reply = rx.await.map_err(|_| unreachable("no reply arrived"))?;
         reply.map_err(|e| RPCError::Unreachable(unreachable(e)))
     }
@@ -105,15 +121,22 @@ impl RaftNetworkV2<TypeConfig> for Connection {
     }
 }
 
-/// Handle the RPCs of `inbox` one at a time, as one connection would, until `Rpc::Shutdown`.
-pub async fn serve(raft: Raft, inbox: flume::Receiver<Rpc>) {
+/// Handle the RPCs of `inbox` one at a time, as one connection would, until `Rpc::Shutdown`, and
+/// send each reply back through `wire`.
+pub async fn serve(raft: Raft, inbox: flume::Receiver<Rpc>, wire: Wire) {
     while let Ok(rpc) = inbox.recv_async().await {
         match rpc {
             Rpc::Append(req, tx) => {
-                let _ = tx.send(raft.append_entries(req).await.map_err(|e| e.to_string()));
+                let reply = raft.append_entries(req).await.map_err(|e| e.to_string());
+                wire.send(move || {
+                    let _ = tx.send(reply);
+                });
             }
             Rpc::Vote(req, tx) => {
-                let _ = tx.send(raft.vote(req).await.map_err(|e| e.to_string()));
+                let reply = raft.vote(req).await.map_err(|e| e.to_string());
+                wire.send(move || {
+                    let _ = tx.send(reply);
+                });
             }
             Rpc::Shutdown => break,
         }

@@ -17,8 +17,12 @@ and each run prints one JSON line.
   in a closed loop. The run reports writes/s, latency percentiles, and the CPU time of each node
   thread and how often it blocked.
 
-Neither part simulates network latency or a disk sync. A write's round trip is a few µs of work
-plus thread wake-ups, which is what the window removes, so the results are a best case for it.
+Neither part simulates a disk sync, and by default the cluster has no network latency. A write's
+round trip is then a few µs of work plus thread wake-ups, which is what the window removes, so the
+results are a best case for it. `--net-delay-us` adds a one-way delay to every RPC and every reply:
+a thread of its own holds each message and spins until it is due, then sends it into the
+receiver's channel, so a blocked receiver is woken when the message arrives, as by a packet. That
+thread keeps one vCPU busy, and its CPU time is not in the nodes' numbers.
 
 CPU time and blocks come from each thread's POSIX CPU-time clock and its voluntary context
 switches in `/proc`, so they are zero off Linux. Compio uses io_uring on Linux.
@@ -30,15 +34,16 @@ cargo run --release --manifest-path benchmarks/compio-idle-spin/Cargo.toml -- ha
 cargo run --release --manifest-path benchmarks/compio-idle-spin/Cargo.toml -- cluster --window-us 50 --clients 16
 ```
 
-| Option        | Benchmark | Default | Meaning                                                           |
-|---------------|-----------|---------|-------------------------------------------------------------------|
-| `--window-us` | both      | 0       | The spin window of every runtime; 0 turns spinning off.           |
-| `--control`   | both      | `none`  | A label copied to the output, such as `busy`.                     |
-| `--gap-us`    | handoff   | 0       | The wait after the task handled the previous message.             |
-| `--samples`   | handoff   | 2000    | The number of messages.                                           |
-| `--clients`   | cluster   | 1       | The clients writing in a closed loop; 0 leaves the cluster idle.  |
-| `--warmup-s`  | cluster   | 2       | Seconds of writes before the measured window.                     |
-| `--secs`      | cluster   | 10      | Seconds of the measured window.                                   |
+| Option           | Benchmark | Default | Meaning                                                          |
+|------------------|-----------|---------|------------------------------------------------------------------|
+| `--window-us`    | both      | 0       | The spin window of every runtime; 0 turns spinning off.          |
+| `--control`      | both      | `none`  | A label copied to the output, such as `busy`.                    |
+| `--gap-us`       | handoff   | 0       | The wait after the task handled the previous message.            |
+| `--samples`      | handoff   | 2000    | The number of messages.                                          |
+| `--clients`      | cluster   | 1       | The clients writing in a closed loop; 0 leaves the cluster idle. |
+| `--warmup-s`     | cluster   | 2       | Seconds of writes before the measured window.                    |
+| `--secs`         | cluster   | 10      | Seconds of the measured window.                                  |
+| `--net-delay-us` | cluster   | 0       | The one-way delay of every RPC and reply; 0 adds none.           |
 
 ## The grid
 
@@ -51,7 +56,9 @@ row in a fresh process:
 - an idle cluster for each window, and the hand-off at gaps of 0.5, 1 and 2 ms six times each,
   without a window and with 100 µs.
 
-It takes about 12 minutes. `REPS` sets the repetitions. `scripts/summarize.py <out-dir>` prints the
+It takes about 12 minutes. With `PARTS=net-delay` it runs the cluster instead with one-way delays
+of 0, 20, 100 and 500 µs and windows of 0, 50 and 100 µs, which takes about 17 minutes;
+`PARTS="base net-delay"` runs both. `REPS` sets the repetitions. `scripts/summarize.py <out-dir>` prints the
 median of the repetitions as Markdown tables.
 
 The results of 2026-12-07 are in

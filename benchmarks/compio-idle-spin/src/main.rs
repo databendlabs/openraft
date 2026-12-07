@@ -12,6 +12,7 @@ mod percentiles;
 mod state_machine;
 mod thread_usage;
 mod type_config;
+mod wire;
 
 use std::time::Duration;
 
