@@ -6,28 +6,65 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::Context;
 use std::task::Poll;
+use std::time::Duration;
 
 pub use compio;
 use compio_executor::JoinError;
 pub use futures;
 use futures::FutureExt;
+use openraft_macros::since;
 use openraft_rt::AsyncRuntime;
 use openraft_rt::OptionalSend;
 pub use rand;
 use rand::rngs::ThreadRng;
 
+use crate::idle_spin::IdleSpin;
+use crate::idle_spin::Spinner;
+use crate::idle_spin::Tracked;
+use crate::idle_spin::TrackedMain;
 use crate::mpsc::FlumeMpsc;
 use crate::oneshot::FuturesOneshot;
 use crate::watch::See;
 
+mod idle_spin;
 mod mpsc;
 mod mutex;
 mod oneshot;
 mod watch;
 
 /// Compio async runtime.
+#[since(version = "0.10.3", change = "add an optional spin window before blocking")]
 pub struct CompioRuntime {
     rt: compio::runtime::Runtime,
+
+    /// How long [`AsyncRuntime::block_on`] keeps polling after a task last ran, if it spins.
+    idle_spin: Option<Duration>,
+}
+
+impl CompioRuntime {
+    /// Keep polling for `window` after a task last ran, before blocking to wait for I/O or a
+    /// timer.
+    ///
+    /// When no task is ready, Compio blocks the thread in the kernel, and waking it again can cost
+    /// tens of µs, more on a VM. A write passes through several hand-offs that follow each other
+    /// within tens of µs, so polling through a short window, such as 50 µs, can catch the next one
+    /// without the wake-up. The window restarts whenever a task spawned through
+    /// [`AsyncRuntime::spawn`] returns from a poll, and when the future of
+    /// [`AsyncRuntime::block_on`] does after a wake-up.
+    /// While it lasts, the thread polls the driver without waiting, which also fires due timers;
+    /// after it, the runtime blocks as without this setting. A zero `window` turns spinning off,
+    /// which is the default.
+    ///
+    /// Spinning keeps a core busy for up to `window` after every burst of work, so it suits a
+    /// thread that owns its core. It applies only while this runtime's
+    /// [`block_on`](AsyncRuntime::block_on) runs, not to a runtime started in another way, such as
+    /// with `#[compio::main]`, and tasks spawned with `compio::runtime::spawn` directly do not
+    /// restart the window.
+    #[since(version = "0.10.3")]
+    pub fn with_idle_spin(mut self, window: Duration) -> Self {
+        self.idle_spin = Some(window).filter(|window| !window.is_zero());
+        self
+    }
 }
 
 impl Debug for CompioRuntime {
@@ -129,7 +166,11 @@ impl AsyncRuntime for CompioRuntime {
         T: Future + OptionalSend + 'static,
         T::Output: OptionalSend + 'static,
     {
-        CompioJoinHandle(Some(compio::runtime::spawn(fut)))
+        let handle = match IdleSpin::current() {
+            Some(spin) => compio::runtime::spawn(Tracked::new(fut, spin)),
+            None => compio::runtime::spawn(fut),
+        };
+        CompioJoinHandle(Some(handle))
     }
 
     fn sleep(duration: std::time::Duration) -> Self::Sleep {
@@ -169,12 +210,25 @@ impl AsyncRuntime for CompioRuntime {
     fn new(_threads: usize) -> Self {
         // Compio is single-threaded, ignores threads parameter
         let rt = compio::runtime::Runtime::new().expect("Failed to create Compio runtime");
-        CompioRuntime { rt }
+        CompioRuntime { rt, idle_spin: None }
     }
 
+    /// With [`CompioRuntime::with_idle_spin`] set, a task of its own keeps the loop polling for
+    /// the window after each task returns from a poll, and is dropped when `future` completes.
     fn block_on<F, T>(&mut self, future: F) -> T
     where F: Future<Output = T> {
-        self.rt.block_on(future)
+        let Some(window) = self.idle_spin else {
+            return self.rt.block_on(future);
+        };
+        let spin = IdleSpin::new(window);
+        let _current = IdleSpin::enter(spin.clone());
+        self.rt.block_on(async move {
+            let spinner = compio::runtime::spawn(Spinner::new(spin.clone()));
+            let output = TrackedMain::new(future, spin).await;
+            // Dropping the handle cancels the spinner, which never completes.
+            drop(spinner);
+            output
+        })
     }
 }
 

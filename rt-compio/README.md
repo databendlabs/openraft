@@ -3,3 +3,26 @@
 compio [`AsyncRuntime`][rt_link] support for Openraft.
 
 [rt_link]: https://docs.rs/openraft/latest/openraft/async_runtime/trait.AsyncRuntime.html
+
+## Spinning before blocking
+
+When no task is ready, Compio blocks the thread in the kernel until an event or a timer arrives,
+and waking it again can cost tens of µs, more on a VM. `CompioRuntime::with_idle_spin(window)`
+keeps the thread polling for `window` after a task last ran, so a hand-off that arrives within the
+window needs no wake-up:
+
+```rust,ignore
+use std::time::Duration;
+
+use openraft_rt::AsyncRuntime;
+use openraft_rt_compio::CompioRuntime;
+
+let mut rt = CompioRuntime::new(1).with_idle_spin(Duration::from_micros(50));
+rt.block_on(async {
+    // Start Raft and serve requests here.
+});
+```
+
+Due timers still fire while the thread polls. Spinning keeps a core busy for up to `window` after
+every burst of work, so it suits a thread that owns its core; it is off by default. It applies only
+while `CompioRuntime::block_on` runs, not to a runtime started with `#[compio::main]`.

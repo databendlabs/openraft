@@ -25,6 +25,10 @@
 //!       which [`MpscSender::downgrade`](openraft_rt::MpscSender::downgrade) needs.
 //!
 //!    `Oneshot` uses the oneshot channel of `local_sync`.
+//! 4. Unlike `openraft-rt-compio`, this crate cannot spin for a window before blocking. Monoio's
+//!    `block_on` loop blocks in its driver as soon as no task is ready, and fires timers only
+//!    there, so a task kept ready to delay the blocking would also delay every timer, such as
+//!    Raft's heartbeats and election timeouts.
 //!
 //! [`Raft`]: https://docs.rs/openraft/latest/openraft/raft/struct.Raft.html
 
