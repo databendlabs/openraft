@@ -39,11 +39,13 @@ mod test;
 
 mod callback;
 mod codec;
+mod flush_observer;
 mod types;
 
 pub use callback::Callback;
 pub use codec::MsgPack;
 pub use codec::MsgPackVote;
+pub use flush_observer::FlushObserver;
 pub use types::WalTypes;
 
 /// A [`raft_log`]-backed implementation of [`RaftLogStorage`].
@@ -59,6 +61,7 @@ where
     EntryOf<C>: Clone,
 {
     inner: Arc<RwLock<RaftLog<WalTypes<C>>>>,
+    flush_observer: Option<FlushObserver>,
 }
 
 impl<C> WalLogStore<C>
@@ -85,7 +88,15 @@ where
 
         Ok(Self {
             inner: Arc::new(RwLock::new(raft_log)),
+            flush_observer: None,
         })
+    }
+
+    /// Tell `observer` when the flush of each later append through this store, or through a clone
+    /// made from it afterward, finishes; see [`FlushObserver`].
+    pub fn with_flush_observer(mut self, observer: FlushObserver) -> Self {
+        self.flush_observer = Some(observer);
+        self
     }
 
     /// Return the flush worker's metrics since the log was opened: how many batches it wrote and
@@ -211,15 +222,27 @@ where
 
     async fn append<I>(&mut self, entries: I, callback: IOFlushed<C>) -> Result<(), io::Error>
     where I: IntoIterator<Item = EntryOf<C>> + OptionalSend {
+        let mut indexes: Option<(u64, u64)> = None;
         let entries = entries.into_iter().map(|entry| {
             let log_id = entry.log_id();
+            let index = log_id.index;
+            indexes = Some((indexes.map_or(index, |(first, _)| first), index));
             (MsgPack(log_id), MsgPack(entry))
         });
 
         let mut log = self.inner.write().await;
 
         log.append(entries)?;
-        log.flush(true, Some(Callback::IOFlushed(callback)))?;
+        let callback = match (&self.flush_observer, indexes) {
+            (Some(observer), Some((first, last))) => Callback::Observed {
+                callback,
+                first,
+                last,
+                observer: observer.clone(),
+            },
+            _ => Callback::IOFlushed(callback),
+        };
+        log.flush(true, Some(callback))?;
 
         // The flush runs on the `raft_log` worker thread, which calls the
         // callback when the entries are on disk.

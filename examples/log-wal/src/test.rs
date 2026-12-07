@@ -3,6 +3,7 @@ use std::io;
 use std::ops::Bound;
 use std::ops::RangeBounds;
 use std::sync::Arc;
+use std::sync::Mutex;
 
 use openraft::OptionalSend;
 use openraft::RaftLogReader;
@@ -20,6 +21,7 @@ use openraft_memstore::MemStateMachine;
 use openraft_memstore::TypeConfig;
 use tempfile::TempDir;
 
+use crate::FlushObserver;
 use crate::WalLogStore;
 
 /// Builds a `WalLogStore` in a fresh temporary directory.
@@ -263,6 +265,30 @@ fn test_purge_boundaries() {
             assert_eq!(io::ErrorKind::Unsupported, err.kind(), "{}", err);
             let state = store.get_log_state().await.unwrap();
             assert_eq!(Some(log_id::<TypeConfig>(1, 1, 3)), state.last_purged_log_id);
+        }
+    });
+}
+
+/// The flush observer hears of each append, by its first and last index, before the append's
+/// result is reported.
+#[test]
+fn test_flush_observer_sees_each_append_before_its_result() {
+    TypeConfig::run(async {
+        let temp_dir = TempDir::new().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let observer = {
+            let seen = seen.clone();
+            FlushObserver::new(move |first, last| seen.lock().unwrap().push((first, last)))
+        };
+        let store = WalLogStore::open(temp_dir.path().display().to_string()).unwrap();
+        let mut store = store.with_flush_observer(observer);
+
+        tracing::info!("--- append entries 0..=2, then 3, and wait for each result");
+        {
+            append(&mut store, 0..=2).await;
+            assert_eq!(vec![(0, 2)], *seen.lock().unwrap());
+            append(&mut store, 3..=3).await;
+            assert_eq!(vec![(0, 2), (3, 3)], *seen.lock().unwrap());
         }
     });
 }

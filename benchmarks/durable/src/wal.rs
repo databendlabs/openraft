@@ -47,7 +47,12 @@ async fn app(options: &Options, faults: Arc<Faults>) -> std::io::Result<(Arc<App
     let config = config.validate().map_err(std::io::Error::other)?;
     let mut log_config = raft_log::Config::new(options.data_dir.display());
     log_config.wal.flush_batch_wait = options.wal_flush_batch_wait_us.map(Duration::from_micros);
-    let store = wal::LogStore::open_with_config(log_config)?;
+    let mut store = wal::LogStore::open_with_config(log_config)?;
+    if options.write_trace {
+        // Runs on the flush worker thread, when the flush of an append finishes.
+        let flushed = |first, last| write_trace::mark("flushed", first, last);
+        store = store.with_flush_observer(log_wal::FlushObserver::new(flushed));
+    }
     let log = TracedLog::new(store.clone());
     let data = wal::StateMachineStore::default();
     let machine = SlowApply::new(data.clone(), Duration::from_micros(options.apply_delay_us));
