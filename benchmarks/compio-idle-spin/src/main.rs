@@ -20,6 +20,8 @@ use clap::Parser;
 use clap::Subcommand;
 use openraft::AsyncRuntime;
 use openraft_rt_compio::CompioRuntime;
+use openraft_rt_compio::compio::driver::ProactorBuilder;
+use openraft_rt_compio::compio::runtime::RuntimeBuilder;
 
 #[derive(Parser)]
 #[command(about = "Compare CompioRuntime with and without an idle spin window")]
@@ -43,14 +45,29 @@ pub struct Common {
     #[arg(long, default_value_t = 0)]
     pub window_us: u64,
 
+    /// Give each runtime's io_uring a kernel thread that polls its submission queue (SQPOLL), and
+    /// sleeps after this many ms without a submission; 0 leaves SQPOLL off. Off Linux, Compio
+    /// ignores it.
+    #[arg(long, default_value_t = 0)]
+    pub sqpoll_idle_ms: u64,
+
     /// A label copied to the output, such as `busy` for a run beside busy loops.
     #[arg(long, default_value = "none")]
     pub control: String,
 }
 
-/// A single-threaded Compio runtime with the spin window of `common`.
+/// A single-threaded Compio runtime with the spin window and SQPOLL setting of `common`.
 pub fn runtime(common: &Common) -> CompioRuntime {
-    CompioRuntime::new(1).with_idle_spin(Duration::from_micros(common.window_us))
+    let rt = match common.sqpoll_idle_ms {
+        0 => CompioRuntime::new(1),
+        idle_ms => {
+            let mut proactor = ProactorBuilder::new();
+            proactor.sqpoll_idle(Duration::from_millis(idle_ms));
+            let rt = RuntimeBuilder::new().with_proactor(proactor).build().expect("build a Compio runtime with SQPOLL");
+            CompioRuntime::from_runtime(rt)
+        }
+    };
+    rt.with_idle_spin(Duration::from_micros(common.window_us))
 }
 
 fn main() {

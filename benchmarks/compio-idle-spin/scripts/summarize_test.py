@@ -6,19 +6,20 @@ import unittest
 import summarize
 
 
-def handoff(window_us, gap_us, p50, control="none"):
+def handoff(window_us, gap_us, p50, control="none", sqpoll_idle_ms=0):
     return {
         "bench": "handoff", "control": control, "window_us": window_us, "gap_us": gap_us,
+        "sqpoll_idle_ms": sqpoll_idle_ms,
         "latency": {"p50_us": p50, "p99_us": p50 * 2},
         "send_cost": {"p50_us": 1.0},
-        "recv_cpu_pct": 50.0, "recv_blocks_per_msg": 1.0,
+        "recv_cpu_pct": 50.0, "recv_blocks_per_msg": 1.0, "sqpoll_cpu_pct": 30.0,
     }
 
 
-def cluster(window_us, clients, writes_per_s, control="none", net_delay_us=0):
+def cluster(window_us, clients, writes_per_s, control="none", net_delay_us=0, sqpoll_idle_ms=0):
     return {
         "bench": "cluster", "control": control, "window_us": window_us, "clients": clients,
-        "net_delay_us": net_delay_us,
+        "net_delay_us": net_delay_us, "sqpoll_idle_ms": sqpoll_idle_ms, "sqpoll_cores": 0.25,
         "writes_per_s": writes_per_s, "rejected": 0,
         "latency": {"p50_us": 20.0, "p99_us": 50.0, "p999_us": 70.0},
         "node_cores": {"1": 1.0, "2": 0.4, "3": 0.6},
@@ -32,6 +33,11 @@ class SummarizeTest(unittest.TestCase):
         self.assertEqual(summarize.label(handoff(0, 5, 1.0)), "no spin")
         self.assertEqual(summarize.label(handoff(50, 5, 1.0)), "spin 50 µs")
         self.assertEqual(summarize.label(handoff(0, 5, 1.0, control="busy")), "busy vCPUs, no spin")
+        self.assertEqual(summarize.label(handoff(50, 5, 1.0, sqpoll_idle_ms=10)), "spin 50 µs, SQPOLL")
+        # Rows of runs from before the option had no `sqpoll_idle_ms`.
+        row = handoff(0, 5, 1.0)
+        del row["sqpoll_idle_ms"]
+        self.assertEqual(summarize.label(row), "no spin")
 
     def test_fmt_uses_separators_from_100_and_a_dash_for_missing(self):
         self.assertEqual(summarize.fmt(12.345), "12.3")
@@ -68,6 +74,15 @@ class SummarizeTest(unittest.TestCase):
         self.assertTrue(text.startswith("## Cluster with network delay"))
         self.assertIn("**16 clients**", text)
         self.assertNotIn("## Hand-off", text)
+
+    def test_sqpoll_tables_pair_each_runtime_with_and_without_sqpoll(self):
+        rows = [handoff(0, 20, 12.0), handoff(0, 20, 5.0, sqpoll_idle_ms=10),
+                cluster(0, 1, 1000.0), cluster(0, 1, 2000.0, sqpoll_idle_ms=10)]
+        tables = summarize.sqpoll_tables(rows)
+        self.assertIn("| no spin | – | 12.0 | – | – |", tables[0])
+        self.assertIn("| no spin, SQPOLL | – | 5.0 | – | – |", tables[0])
+        self.assertIn("| 0 µs | no spin, SQPOLL | 2,000 (2,000–2,000) |", tables[-1])
+        self.assertTrue(tables[-1].splitlines()[-1].endswith("| 0.25 |"))
 
     def test_summarize_reads_the_files_of_a_run(self):
         with tempfile.TemporaryDirectory() as out:

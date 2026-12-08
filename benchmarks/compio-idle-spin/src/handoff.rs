@@ -19,6 +19,7 @@ use openraft_rt_compio::CompioRuntime;
 use crate::Common;
 use crate::percentiles::Percentiles;
 use crate::thread_usage::Thread;
+use crate::thread_usage::sqpoll_cpu;
 
 /// Below this gap the sender only spins; above it, it sleeps for the rest first.
 const SPIN_ONLY_GAP: Duration = Duration::from_micros(300);
@@ -42,6 +43,7 @@ pub struct Report {
     bench: &'static str,
     control: String,
     window_us: u64,
+    sqpoll_idle_ms: u64,
     gap_us: u64,
     /// From just before `send()` until the task ran with the message.
     pub latency: Percentiles,
@@ -51,6 +53,8 @@ pub struct Report {
     recv_cpu_pct: f64,
     /// How often the runtime thread blocked in the kernel, per message.
     pub recv_blocks_per_msg: f64,
+    /// The CPU time of the runtime's SQPOLL thread over the run, as a share of one core.
+    sqpoll_cpu_pct: f64,
     wall_s: f64,
 }
 
@@ -88,6 +92,7 @@ pub fn run(args: &Args) -> Report {
 
     let mut send_cost = Vec::with_capacity(samples);
     let usage0 = receiver_thread.usage();
+    let sqpoll0 = sqpoll_cpu();
     let t0 = Instant::now();
     for seq in 1..=samples as u64 {
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -115,6 +120,7 @@ pub fn run(args: &Args) -> Report {
     }
     let wall = t0.elapsed();
     let used = receiver_thread.usage().since(&usage0);
+    let sqpoll_used = sqpoll_cpu().saturating_sub(sqpoll0);
     drop(tx);
 
     let mut latencies = receiver.join().unwrap();
@@ -122,11 +128,13 @@ pub fn run(args: &Args) -> Report {
         bench: "handoff",
         control: args.common.control.clone(),
         window_us: args.common.window_us,
+        sqpoll_idle_ms: args.common.sqpoll_idle_ms,
         gap_us: args.gap_us,
         latency: Percentiles::of(&mut latencies),
         send_cost: Percentiles::of(&mut send_cost),
         recv_cpu_pct: used.cpu.as_secs_f64() / wall.as_secs_f64() * 100.0,
         recv_blocks_per_msg: used.blocks as f64 / samples as f64,
+        sqpoll_cpu_pct: sqpoll_used.as_secs_f64() / wall.as_secs_f64() * 100.0,
         wall_s: wall.as_secs_f64(),
     }
 }
@@ -139,10 +147,11 @@ mod tests {
 
     #[test]
     fn every_message_reaches_the_task() {
-        for window_us in [0, 1000] {
+        for (window_us, sqpoll_idle_ms) in [(0, 0), (1000, 0), (0, 10)] {
             let args = Args {
                 common: Common {
                     window_us,
+                    sqpoll_idle_ms,
                     control: "none".to_string(),
                 },
                 gap_us: 20,

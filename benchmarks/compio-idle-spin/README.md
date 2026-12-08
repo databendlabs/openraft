@@ -33,7 +33,11 @@ out first, and the write's own request waits for its reply. The reports of 2026-
 measured that way.
 
 CPU time and blocks come from each thread's POSIX CPU-time clock and its voluntary context
-switches in `/proc`, so they are zero off Linux. Compio uses io_uring on Linux.
+switches in `/proc`, so they are zero off Linux. Compio uses io_uring on Linux. With
+`--sqpoll-idle-ms`, each runtime builds its io_uring with a kernel thread that polls the
+submission queue, through `CompioRuntime::from_runtime()`. Those threads, named `iou-sqp-<pid>`,
+are not runtime threads: their CPU time is reported apart, as `sqpoll_cpu_pct` and
+`sqpoll_cores`.
 
 ## Running
 
@@ -42,16 +46,17 @@ cargo run --release --manifest-path benchmarks/compio-idle-spin/Cargo.toml -- ha
 cargo run --release --manifest-path benchmarks/compio-idle-spin/Cargo.toml -- cluster --window-us 50 --clients 16
 ```
 
-| Option           | Benchmark | Default | Meaning                                                          |
-|------------------|-----------|---------|------------------------------------------------------------------|
-| `--window-us`    | both      | 0       | The spin window of every runtime; 0 turns spinning off.          |
-| `--control`      | both      | `none`  | A label copied to the output, such as `busy`.                    |
-| `--gap-us`       | handoff   | 0       | The wait after the task handled the previous message.            |
-| `--samples`      | handoff   | 2000    | The number of messages.                                          |
-| `--clients`      | cluster   | 1       | The clients writing in a closed loop; 0 leaves the cluster idle. |
-| `--warmup-s`     | cluster   | 2       | Seconds of writes before the measured window.                    |
-| `--secs`         | cluster   | 10      | Seconds of the measured window.                                  |
-| `--net-delay-us` | cluster   | 0       | The one-way delay of every RPC and reply; 0 adds none.           |
+| Option             | Benchmark | Default | Meaning                                                              |
+|--------------------|-----------|---------|----------------------------------------------------------------------|
+| `--window-us`      | both      | 0       | The spin window of every runtime; 0 turns spinning off.              |
+| `--sqpoll-idle-ms` | both      | 0       | Turn on io_uring's SQPOLL thread, idle after this many ms; 0 is off. |
+| `--control`        | both      | `none`  | A label copied to the output, such as `busy`.                        |
+| `--gap-us`         | handoff   | 0       | The wait after the task handled the previous message.                |
+| `--samples`        | handoff   | 2000    | The number of messages.                                              |
+| `--clients`        | cluster   | 1       | The clients writing in a closed loop; 0 leaves the cluster idle.     |
+| `--warmup-s`       | cluster   | 2       | Seconds of writes before the measured window.                        |
+| `--secs`           | cluster   | 10      | Seconds of the measured window.                                      |
+| `--net-delay-us`   | cluster   | 0       | The one-way delay of every RPC and reply; 0 adds none.               |
 
 ## The grid
 
@@ -65,9 +70,11 @@ row in a fresh process:
   without a window and with 100 µs.
 
 It takes about 12 minutes. With `PARTS=net-delay` it runs the cluster instead with one-way delays
-of 0, 20, 100 and 500 µs and windows of 0, 50 and 100 µs, which takes about 15 minutes;
-`PARTS="base net-delay"` runs both. `REPS` sets the repetitions. `scripts/summarize.py <out-dir>` prints the
-median of the repetitions as Markdown tables.
+of 0, 20, 100 and 500 µs and windows of 0, 50 and 100 µs, which takes about 15 minutes.
+`PARTS=sqpoll` runs the hand-off at gaps of 5, 20, 200 and 1,000 µs and the cluster at one-way
+delays of 0 and 20 µs, each with and without SQPOLL, and with no window and a 50 µs window, in
+about 12 minutes. `PARTS="base net-delay sqpoll"` runs all three. `REPS` sets the repetitions.
+`scripts/summarize.py <out-dir>` prints the median of the repetitions as Markdown tables.
 
 The results of 2026-12-07 are in
 [rt-compio/reports/2026-12-07-idle-spin](../../rt-compio/reports/2026-12-07-idle-spin/report-full.md),

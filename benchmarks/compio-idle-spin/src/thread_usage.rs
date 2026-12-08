@@ -84,6 +84,31 @@ impl Thread {
     }
 }
 
+/// The CPU time of this process's io_uring SQPOLL threads, which the kernel names `iou-sqp-<pid>`.
+///
+/// They are threads of the process, but no runtime thread runs them, so a runtime thread's
+/// [`Usage`] leaves them out. Zero off Linux, and while no runtime has SQPOLL on.
+pub fn sqpoll_cpu() -> Duration {
+    let Ok(tasks) = std::fs::read_dir("/proc/self/task") else {
+        return Duration::ZERO;
+    };
+    let mut total = Duration::ZERO;
+    for task in tasks.flatten() {
+        let path = task.path();
+        let is_sqpoll = std::fs::read_to_string(path.join("comm")).is_ok_and(|comm| comm.starts_with("iou-sqp"));
+        if !is_sqpoll {
+            continue;
+        }
+        // The first field of `schedstat` is the time the task has run on a CPU, in ns.
+        let ns = std::fs::read_to_string(path.join("schedstat"))
+            .ok()
+            .and_then(|s| s.split_whitespace().next().and_then(|ns| ns.parse().ok()))
+            .unwrap_or(0);
+        total += Duration::from_nanos(ns);
+    }
+    total
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use std::sync::mpsc;

@@ -33,6 +33,7 @@ use crate::percentiles::Percentiles;
 use crate::state_machine::StateMachine;
 use crate::thread_usage::Thread;
 use crate::thread_usage::Usage;
+use crate::thread_usage::sqpoll_cpu;
 use crate::type_config::Raft;
 use crate::wire::Wire;
 
@@ -66,6 +67,7 @@ pub struct Report {
     bench: &'static str,
     control: String,
     window_us: u64,
+    sqpoll_idle_ms: u64,
     net_delay_us: u64,
     clients: u64,
     secs: u64,
@@ -83,6 +85,9 @@ pub struct Report {
     cpu_us_per_write: f64,
     /// The AppendEntries requests each follower handled per write, heartbeats included.
     follower_appends_per_write: f64,
+    /// The CPU time of the nodes' SQPOLL threads over the measured window, in cores; not in
+    /// `node_cores` or `cpu_us_per_write`.
+    sqpoll_cores: f64,
 }
 
 /// What the leader measured over the window.
@@ -93,6 +98,8 @@ struct Measured {
     rejected: u64,
     /// The AppendEntries requests that the followers handled over the window.
     appends: u64,
+    /// The CPU time of the SQPOLL threads over the window.
+    sqpoll: Duration,
 }
 
 pub fn run(args: &Args) -> Report {
@@ -216,9 +223,11 @@ async fn lead_and_write(raft: &Raft, args: &Args, threads: BTreeMap<u64, Thread>
 
     let usage = || threads.iter().map(|(id, thread)| (*id, thread.usage())).collect::<BTreeMap<_, _>>();
     CompioRuntime::sleep_until(measure_from).await;
-    let (start, before, appends_before) = (Instant::now(), usage(), appends.load(Ordering::Relaxed));
+    let (start, before, appends_before, sqpoll_before) =
+        (Instant::now(), usage(), appends.load(Ordering::Relaxed), sqpoll_cpu());
     CompioRuntime::sleep_until(end).await;
-    let (stop, after, appends_after) = (Instant::now(), usage(), appends.load(Ordering::Relaxed));
+    let (stop, after, appends_after, sqpoll_after) =
+        (Instant::now(), usage(), appends.load(Ordering::Relaxed), sqpoll_cpu());
     for client in clients {
         client.await.unwrap();
     }
@@ -230,6 +239,7 @@ async fn lead_and_write(raft: &Raft, args: &Args, threads: BTreeMap<u64, Thread>
         rejected: rejected.get(),
         // The leader handles none; only the followers do.
         appends: appends_after - appends_before,
+        sqpoll: sqpoll_after.saturating_sub(sqpoll_before),
     }
 }
 
@@ -240,6 +250,7 @@ fn report(args: &Args, measured: Measured) -> Report {
         used,
         rejected,
         appends,
+        sqpoll,
     } = measured;
     let writes = latencies.len();
     let cpu: Duration = used.values().map(|usage| usage.cpu).sum();
@@ -247,6 +258,7 @@ fn report(args: &Args, measured: Measured) -> Report {
         bench: "cluster",
         control: args.common.control.clone(),
         window_us: args.common.window_us,
+        sqpoll_idle_ms: args.common.sqpoll_idle_ms,
         net_delay_us: args.net_delay_us,
         clients: args.clients,
         secs: args.secs,
@@ -258,6 +270,7 @@ fn report(args: &Args, measured: Measured) -> Report {
         node_blocks_per_write: used.iter().map(|(id, usage)| (*id, usage.blocks as f64 / writes as f64)).collect(),
         cpu_us_per_write: cpu.as_secs_f64() * 1e6 / writes as f64,
         follower_appends_per_write: appends as f64 / (NODES - 1) as f64 / writes as f64,
+        sqpoll_cores: sqpoll.as_secs_f64() / wall.as_secs_f64(),
     }
 }
 
@@ -273,6 +286,7 @@ mod tests {
             let args = Args {
                 common: Common {
                     window_us,
+                    sqpoll_idle_ms: 0,
                     control: "none".to_string(),
                 },
                 clients: 2,

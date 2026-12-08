@@ -12,7 +12,9 @@ from collections import defaultdict
 
 GAPS = [0, 5, 20, 50, 80, 200, 1000, 5000]
 LONG_GAPS = [500, 1000, 2000]
-ORDER = ["no spin", "spin 10 µs", "spin 50 µs", "spin 100 µs", "busy vCPUs, no spin"]
+SQPOLL_GAPS = [5, 20, 200, 1000]
+ORDER = [f"{w}{s}" for w in ("no spin", "spin 10 µs", "spin 50 µs", "spin 100 µs") for s in ("", ", SQPOLL")]
+ORDER.append("busy vCPUs, no spin")
 
 
 def load(path):
@@ -26,7 +28,8 @@ def load(path):
 def label(row):
     if row["control"] == "busy":
         return "busy vCPUs, no spin"
-    return "no spin" if row["window_us"] == 0 else f"spin {row['window_us']} µs"
+    name = "no spin" if row["window_us"] == 0 else f"spin {row['window_us']} µs"
+    return name + (", SQPOLL" if row.get("sqpoll_idle_ms", 0) > 0 else "")
 
 
 def median(values):
@@ -42,14 +45,14 @@ def fmt(x, digits=1):
     return f"{x:.{digits}f}"
 
 
-def gap_table(title, by, value, digits=1):
+def gap_table(title, by, value, digits=1, gaps=GAPS):
     """One row per label, one column per gap, of the median of `value` over the runs."""
-    lines = [f"**{title}**", "", "| | " + " | ".join(f"{g} µs" for g in GAPS) + " |",
-             "|:--|" + "--:|" * len(GAPS)]
+    lines = [f"**{title}**", "", "| | " + " | ".join(f"{g} µs" for g in gaps) + " |",
+             "|:--|" + "--:|" * len(gaps)]
     for name in ORDER:
-        if not any((name, g) in by for g in GAPS):
+        if not any((name, g) in by for g in gaps):
             continue
-        cells = [fmt(median([value(r) for r in by.get((name, g), [])]), digits) for g in GAPS]
+        cells = [fmt(median([value(r) for r in by.get((name, g), [])]), digits) for g in gaps]
         lines.append(f"| {name} | " + " | ".join(cells) + " |")
     return "\n".join(lines)
 
@@ -133,6 +136,35 @@ def net_delay_tables(rows):
     return tables
 
 
+def sqpoll_tables(rows):
+    """The hand-off at a few gaps, then the cluster, each with and without SQPOLL."""
+    by = defaultdict(list)
+    for r in rows:
+        if r["bench"] == "handoff":
+            by[(label(r), r["gap_us"])].append(r)
+    tables = [
+        gap_table("Wake latency p50, µs", by, lambda r: r["latency"]["p50_us"], gaps=SQPOLL_GAPS),
+        gap_table("The sender's `send()`, p50, µs", by, lambda r: r["send_cost"]["p50_us"], gaps=SQPOLL_GAPS),
+        gap_table("The runtime thread's CPU, % of a core", by, lambda r: r["recv_cpu_pct"], 0, gaps=SQPOLL_GAPS),
+        gap_table("The SQPOLL thread's CPU, % of a core", by, lambda r: r["sqpoll_cpu_pct"], 0, gaps=SQPOLL_GAPS),
+    ]
+    clusters = defaultdict(list)
+    for r in rows:
+        if r["bench"] == "cluster":
+            clusters[(r["clients"], r["net_delay_us"], label(r))].append(r)
+    for clients in sorted({c for c, _, _ in clusters}):
+        lines = [clients_title(clients), "",
+                 f"| one-way delay | runtime | {CLUSTER_COLUMNS} | SQPOLL cores |", "|--:|:--|" + "--:|" * 11]
+        for delay in sorted({d for c, d, _ in clusters if c == clients}):
+            for name in ORDER:
+                rs = clusters.get((clients, delay, name), [])
+                if rs:
+                    sqpoll = fmt(median([r["sqpoll_cores"] for r in rs]), 2)
+                    lines.append(f"| {delay} µs | {name} | " + " | ".join(cluster_cells(rs)) + f" | {sqpoll} |")
+        tables.append("\n".join(lines))
+    return tables
+
+
 def idle_table(rows):
     by = defaultdict(list)
     for r in rows:
@@ -168,12 +200,15 @@ def summarize(out_dir):
     idle = load(os.path.join(out_dir, "idle.jsonl"))
     long_gaps = load(os.path.join(out_dir, "long_gaps.jsonl"))
     net_delay = load(os.path.join(out_dir, "net_delay.jsonl"))
+    sqpoll = load(os.path.join(out_dir, "sqpoll.jsonl"))
     parts = []
     if results:
         parts += ["## Hand-off", "\n\n".join(handoff_tables(results)),
                   "## Cluster", "\n\n".join(cluster_tables(results))]
     if net_delay:
         parts += ["## Cluster with network delay", "\n\n".join(net_delay_tables(net_delay))]
+    if sqpoll:
+        parts += ["## SQPOLL", "\n\n".join(sqpoll_tables(sqpoll))]
     if idle:
         parts += ["## Idle cluster", idle_table(idle)]
     if long_gaps:

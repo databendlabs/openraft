@@ -7,9 +7,12 @@
 #   window while one `nice -n 19` busy loop per vCPU keeps every vCPU awake, labelled `busy`.
 # - `net-delay`: the cluster with one-way network delays of 0, 20, 100 and 500 µs, to
 #   net_delay.jsonl.
+# - `sqpoll`: the hand-off and the cluster with and without io_uring's SQPOLL thread, each with
+#   no spin window and with 50 µs, to sqpoll.jsonl.
 #
 #   benchmarks/compio-idle-spin/scripts/run_grid.sh <out-dir>
 #   PARTS=net-delay benchmarks/compio-idle-spin/scripts/run_grid.sh <out-dir>
+#   PARTS="base net-delay sqpoll" benchmarks/compio-idle-spin/scripts/run_grid.sh <out-dir>
 #
 # REPS (default 3) sets how many times each part runs; the repetitions are interleaved. Each row
 # is a fresh process. `summarize.py <out-dir>` turns the output into tables.
@@ -25,13 +28,15 @@ WINDOWS="0 10 50 100"
 GAPS="0 5 20 50 80 200 1000 5000"
 NET_DELAYS="0 20 100 500"
 NET_WINDOWS="0 50 100"
+SQPOLL_IDLE_MS=10
 
 has_part() {
   case " $PARTS " in *" $1 "*) return 0 ;; *) return 1 ;; esac
 }
 
 for file in $(has_part base && echo results.jsonl idle.jsonl long_gaps.jsonl) \
-            $(has_part net-delay && echo net_delay.jsonl); do
+            $(has_part net-delay && echo net_delay.jsonl) \
+            $(has_part sqpoll && echo sqpoll.jsonl); do
   test -e "$out/$file" && { echo "$out/$file exists; refusing to overwrite it" >&2; exit 1; }
 done
 
@@ -130,6 +135,28 @@ if has_part net-delay; then
         for w in $NET_WINDOWS; do
           row net_delay.jsonl none cluster --window-us "$w" --net-delay-us "$d" --clients "$c" \
             --warmup-s 2 --secs 10
+        done
+      done
+    done
+  done
+fi
+if has_part sqpoll; then
+  for rep in $(seq "$REPS"); do
+    echo "== sqpoll rep $rep $(date -u +%T)" >&2
+    for s in 0 $SQPOLL_IDLE_MS; do
+      for w in 0 50; do
+        for g in 5 20 200 1000; do
+          row sqpoll.jsonl none handoff --window-us "$w" --sqpoll-idle-ms "$s" --gap-us "$g" --samples 2000
+        done
+      done
+    done
+    for c in 1 16; do
+      for d in 0 20; do
+        for s in 0 $SQPOLL_IDLE_MS; do
+          for w in 0 50; do
+            row sqpoll.jsonl none cluster --window-us "$w" --sqpoll-idle-ms "$s" --net-delay-us "$d" \
+              --clients "$c" --warmup-s 2 --secs 10
+          done
         done
       done
     done
