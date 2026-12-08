@@ -5,7 +5,9 @@ use std::sync::OnceLock;
 use futures::future::join_all;
 use openraft::raft::AppendEntriesRequest;
 use openraft::raft::AppendError;
+use openraft::raft::VoteRequest;
 use raft_kv_memstore_grpc::protobuf as raftpb;
+use raft_kv_memstore_grpc::typ::Membership;
 use raft_kv_memstore_grpc::typ::Snapshot;
 use raft_kv_memstore_grpc::typ::SnapshotMeta;
 use raft_kv_memstore_grpc::typ::StoredMembership;
@@ -103,7 +105,8 @@ impl GroupRaft for RaftService {
         let request = request.ok_or_else(|| Status::invalid_argument("no Vote request"))?;
 
         self.partition.hold().await;
-        let response = self.group(group_id)?.vote(request.into()).await.map_err(internal)?;
+        let request = VoteRequest::try_from(request).map_err(|e| Status::invalid_argument(e.to_string()))?;
+        let response = self.group(group_id)?.vote(request).await.map_err(internal)?;
         Ok(Response::new(response.into()))
     }
 
@@ -112,7 +115,8 @@ impl GroupRaft for RaftService {
         let request = request.ok_or_else(|| Status::invalid_argument("no PreVote request"))?;
 
         self.partition.hold().await;
-        let response = self.group(group_id)?.pre_vote(request.into()).await.map_err(internal)?;
+        let request = VoteRequest::try_from(request).map_err(|e| Status::invalid_argument(e.to_string()))?;
+        let response = self.group(group_id)?.pre_vote(request).await.map_err(internal)?;
         Ok(Response::new(response.into()))
     }
 
@@ -126,11 +130,12 @@ impl GroupRaft for RaftService {
         let vote = meta.vote.ok_or_else(|| Status::invalid_argument("no vote in the snapshot meta"))?;
         let membership =
             meta.last_membership.ok_or_else(|| Status::invalid_argument("no membership in the snapshot meta"))?;
+        let membership = Membership::try_from(membership).map_err(|e| Status::invalid_argument(e.to_string()))?;
 
         let snapshot = Snapshot {
             meta: SnapshotMeta {
                 last_log_id: meta.last_log_id.map(Into::into),
-                last_membership: StoredMembership::new(meta.last_membership_log_id.map(Into::into), membership.into()),
+                last_membership: StoredMembership::new(meta.last_membership_log_id.map(Into::into), membership),
             },
             snapshot: data,
         };
