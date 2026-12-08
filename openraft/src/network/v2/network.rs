@@ -199,6 +199,16 @@ where C: RaftTypeConfig
     /// [`append_entries()`], so a conflict in this stream carries a hint only when that method
     /// returns one.
     ///
+    /// Over a network, the default makes a write that comes alone wait about two round trips.
+    /// When a write commits, log replication sends each follower an AppendEntries request with no
+    /// entries, which carries the new commit index, and the next write's request waits for that
+    /// request's response before it is sent. In a 3-node cluster with a one-way delay of 500 µs
+    /// per message, a lone write took 2,115 µs at p50 with the default, and 1,071 µs with an
+    /// implementation that passes the requests to the follower's [`Raft::stream_append()`] as
+    /// they come and returns its responses in order; 16 clients wrote 7,605 and 14,848 times per
+    /// second. The [`compio-idle-spin`] benchmark measured this, and its network shows such an
+    /// implementation over in-process channels.
+    ///
     /// Custom transports may merge, split, or pipeline requests under the ordering and response
     /// bounds documented by [`NetStreamAppend::stream_append`]. Responses need not map one-to-one
     /// to input requests.
@@ -224,6 +234,7 @@ where C: RaftTypeConfig
     /// [`Raft::stream_append()`]: crate::raft::Raft::stream_append
     /// [`NetStreamAppend::stream_append`]: crate::network::NetStreamAppend::stream_append
     /// [`append_entries()`]: Self::append_entries
+    /// [`compio-idle-spin`]: https://github.com/databendlabs/openraft/blob/main/benchmarks/compio-idle-spin/src/network.rs
     #[since(
         version = "0.10.0",
         change = "response stream yields AppendError with an optional conflict hint"
