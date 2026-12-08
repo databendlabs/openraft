@@ -21,6 +21,8 @@ mod clear_plan_test;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use display_more::DisplayOptionExt;
@@ -74,7 +76,8 @@ use crate::type_config::alias::WatchSenderOf;
 use crate::type_config::async_runtime::mpsc::MpscSender;
 
 /// The error rank that a stream session adds when the target confirmed no log this task did not
-/// know to match, and left an entry it sent unaccepted.
+/// know to match, and left an entry it sent unaccepted, or the transport ended the response stream
+/// before the request stream.
 ///
 /// It exceeds `BACKOFF_RANK_THRESHOLD` (20), as the rank of `Unreachable` does, so the next session
 /// waits on the backoff instead of resending the entries at once. A lower rank would never start
@@ -393,6 +396,7 @@ where
         let inflight_queue = StdMutex::new(inflight_queue);
         let inflight_queue = Arc::new(inflight_queue);
         let fatal_error = Arc::new(C::mutex(None));
+        let ended = Arc::new(AtomicBool::new(false));
 
         // The request stream of this session owns its state, so a stream of an earlier session
         // that the transport still polls neither sees nor advances this session's payload.
@@ -407,6 +411,7 @@ where
             log_reader: self.log_reader.clone(),
             inflight_append_queue: inflight_queue.clone(),
             fatal_error: fatal_error.clone(),
+            ended: ended.clone(),
             #[cfg(test)]
             after_leader_check: None,
         };
@@ -481,6 +486,7 @@ where
             acked.as_ref().is_some_and(|matching| matching > start || matching > &matched_before)
         };
 
+        let answered = acked.is_some();
         let remaining = if stopped_normally {
             match acked {
                 None => Some(payload.clone()),
@@ -490,14 +496,24 @@ where
             None
         };
 
-        // The target confirmed nothing new and left a sent entry unaccepted. Without a backoff, the
-        // same entries would be sent again at once: a `LogsSince` payload resumes unchanged, and
-        // RaftCore sends a probe again whose answer left its search where it was.
+        // The target confirmed nothing new, and either a sent entry is unaccepted or the transport
+        // ended the response stream before the request stream, which it may do before taking any
+        // request, such as when it maps a closed connection to the end of the stream. Without a
+        // backoff, the same entries would be sent again at once: a `LogsSince` payload resumes
+        // unchanged, and RaftCore sends a probe again whose answer left its search where it was.
         let has_unacked = {
             let inflight_queue = inflight_queue.lock().unwrap();
             !inflight_queue.is_empty()
         };
-        if stopped_normally && !confirmed_new && has_unacked {
+        let ended_early = !ended.load(Ordering::Acquire);
+        if stopped_normally && !confirmed_new && (has_unacked || ended_early) {
+            if ended_early && !answered {
+                tracing::warn!(
+                    "ReplicationCore: the response stream to target {} ended with no response or error \
+                     before its request stream; back off before reopening",
+                    self.replication_context.target
+                );
+            }
             self.backoff_state.on_error(NO_PROGRESS_BACKOFF_RANK);
         }
 
