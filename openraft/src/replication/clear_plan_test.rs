@@ -158,6 +158,10 @@ enum Session {
         sessions: MpscSenderOf<C, CapturedSession>,
         fail_first_open: bool,
     },
+    /// The response stream ends at once, with no response and no error, and the transport never
+    /// polls the request stream. Opening yields to the runtime once, so that a task that reopens
+    /// at once does not starve the test.
+    EndAtOnce,
 }
 
 struct CapturedSession {
@@ -237,6 +241,14 @@ impl RaftNetworkV2<C> for PullingNetwork {
                     Some((response, response_rx))
                 });
                 let response: BoxStream<'s, _> = Box::pin(response);
+                Ok(response)
+            });
+        }
+
+        if let Session::EndAtOnce = self.session {
+            return Box::pin(async {
+                C::yield_now().await;
+                let response: BoxStream<'s, _> = Box::pin(futures_util::stream::empty());
                 Ok(response)
             });
         }

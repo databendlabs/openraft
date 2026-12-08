@@ -1,5 +1,6 @@
-//! Exercise retry timing: at stream setup, before the transport polls any input, and after a
-//! session whose answers confirm no log beyond the matching point the task knew.
+//! Exercise retry timing: at stream setup, before the transport polls any input, after a session
+//! whose answers confirm no log beyond the matching point the task knew, and after a response
+//! stream that ends before its request stream.
 
 use std::time::Duration;
 
@@ -393,4 +394,38 @@ fn probe_that_raises_matching_does_not_back_off() {
             }
         });
     }
+}
+
+/// A transport whose response stream ends at once, with no response and no error, before it takes
+/// a request, as one that maps a closed connection to the end of the stream does, leaves no entry
+/// unaccepted. The task must still wait on the backoff before each reopen, see #2670.
+#[test]
+fn response_stream_that_ends_at_once_backs_off() {
+    run_paused(async {
+        let delay = Duration::from_millis(100);
+        let config = Config {
+            backoff: Some("100ms ...100ms".to_string()),
+            ..Default::default()
+        };
+        let (mut h, _channels) = spawn_replication_with_config(true, false, Session::EndAtOnce, config);
+
+        tracing::info!("--- the first stream opens at once, and its response stream ends at once");
+        {
+            let start = Instant::now();
+            publish_plan(&h, 1);
+            C::timeout(TIMER_SLACK, h.opened.wait_until_ge(&1)).await.unwrap().unwrap();
+            assert!(start.elapsed() < TIMER_SLACK, "the first open is not delayed");
+        }
+
+        tracing::info!(?delay, "--- the task reopens once per backoff delay");
+        {
+            let start = Instant::now();
+            C::timeout(3 * delay + TIMER_SLACK, h.opened.wait_until_ge(&4)).await.unwrap().unwrap();
+            let elapsed = start.elapsed();
+            assert!(
+                elapsed >= 3 * delay,
+                "3 reopens took {elapsed:?}, less than 3 backoff delays"
+            );
+        }
+    });
 }

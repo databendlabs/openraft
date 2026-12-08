@@ -3,6 +3,7 @@ use std::io;
 use std::ops::RangeBounds;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -197,6 +198,7 @@ fn probe_stops_after_storage_limited_prefix() {
                     backoff_consumer,
                     inflight_append_queue: Arc::new(StdMutex::new(InflightAppendQueue::new())),
                     fatal_error: Arc::new(UTConfig::<()>::mutex(None)),
+                    ended: Arc::new(AtomicBool::new(false)),
                     has_yielded_request: true,
                     after_leader_check: None,
                 };
@@ -292,6 +294,7 @@ fn stale_stream_does_not_mix_votes_and_later_commits() {
                     backoff_consumer,
                     inflight_append_queue: Arc::new(StdMutex::new(InflightAppendQueue::new())),
                     fatal_error: Arc::new(UTConfig::<()>::mutex(None)),
+                    ended: Arc::new(AtomicBool::new(false)),
                     has_yielded_request: true,
                     after_leader_check: Some(Box::new(move || {
                         paused_tx.send(()).unwrap();
@@ -418,6 +421,7 @@ fn new_stream(
         backoff_consumer,
         inflight_append_queue: Arc::new(StdMutex::new(InflightAppendQueue::new())),
         fatal_error: Arc::new(UTConfig::<()>::mutex(None)),
+        ended: Arc::new(AtomicBool::new(false)),
         has_yielded_request: true,
         after_leader_check: None,
     };

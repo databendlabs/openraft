@@ -1,5 +1,7 @@
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use display_more::DisplayOptionExt;
@@ -88,6 +90,14 @@ where
     /// stream has ended.
     pub(crate) fatal_error: Arc<MutexOf<C, Option<ReplicationClosed>>>,
 
+    /// Set once the stream has no request left to yield, which the task reads once the response
+    /// stream has ended: unset, the transport ended the response stream first.
+    ///
+    /// `Relaxed` suffices: the flag guards no other data, and a transport that ends the response
+    /// stream after the request stream synchronizes the two ends itself, so the task's load sees
+    /// the store.
+    pub(crate) ended: Arc<AtomicBool>,
+
     /// Synchronously pause after checking leadership to model descheduling within one poll.
     #[cfg(test)]
     pub(crate) after_leader_check: Option<Box<dyn FnOnce() + Send>>,
@@ -112,7 +122,10 @@ where
 
         let req = match res {
             Ok(Some(req)) => req,
-            Ok(None) => return None,
+            Ok(None) => {
+                self.ended.store(true, Ordering::Relaxed);
+                return None;
+            }
             Err(err) => {
                 let mut fatal_error = self.fatal_error.lock().await;
                 *fatal_error = Some(err);
