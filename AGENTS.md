@@ -119,6 +119,15 @@ Integration tests live in `tests/tests/`, one test binary per directory. Read `t
 - The type names what part of the codebase changed, not why. A patch entirely under `tests/`, `tests-turmoil/`, or another test harness is `test:`, even when it fixes a bug or adds a new oracle check. `fix:` and `feat:` are for production code under `openraft/src/`; `docs:` for documentation; `chore:` for build, tooling, and CI.
 - `change:` is reserved for breaking public API changes: the changelog generator groups by type, and `change:` signals upgrade work to users. A commit that adds public API or alters internal behavior without breaking anything is `feat:`. There is no `improve:` type.
 
+## Issues
+
+Humans read slowly. Write an issue in as few words as possible without losing information or readability:
+
+- Start with the problem and its trigger. Group the rest under short headings, such as *Seen in*, *Cause*, *Possible fix* and *Done when*.
+- Use a list for separate facts and a numbered list for the steps of a cause.
+- Link code by permalink at a commit, with short link text such as `L576`.
+- Cut each word whose removal leaves the reader knowing the same. When shortening, check that every fact, number and link survives.
+
 ## Error Design
 
 When a receive or wait on a response channel fails (sender dropped, channel closed), handle it at the receiver and return an error that says no response arrived. Do not route it through an unrelated category such as `StorageError`, which claims a failure that did not happen, and do not have the producer side (for example a state-machine worker) synthesize the consumer's error. Give the failure its own accurate error variant even when reusing an existing one would need less code.
