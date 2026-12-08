@@ -1,14 +1,27 @@
 //! An in-process network: each node has a flume inbox, and each RPC carries the oneshot sender
 //! of its reply, so every RPC and every reply crosses threads. Both go through a [`Wire`], which
 //! can delay them.
+//!
+//! Log replication streams: `stream_append()` passes the leader's AppendEntries requests to the
+//! follower's `Raft::stream_append()` as they come, as a streaming transport would, so several are
+//! in flight. Openraft's default, `stream_append_sequential()`, sends one request and waits for
+//! its reply before it sends the next, and a lone write then waits about two round trips: one for
+//! the entry-less request that carries the previous write's commit, and one for its own.
 
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
+use futures::Stream;
+use futures::StreamExt;
 use futures::channel::oneshot;
+use openraft::AsyncRuntime;
 use openraft::BasicNode;
 use openraft::OptionalSend;
+use openraft::base::BoxFuture;
+use openraft::base::BoxStream;
 use openraft::errors::RPCError;
 use openraft::errors::ReplicationClosed;
 use openraft::errors::StreamingError;
@@ -21,6 +34,7 @@ use openraft::raft::AppendResult;
 use openraft::raft::SnapshotResponse;
 use openraft::raft::VoteRequest;
 use openraft::raft::VoteResponse;
+use openraft_rt_compio::CompioRuntime;
 
 use crate::type_config::Raft;
 use crate::type_config::Snapshot;
@@ -39,6 +53,11 @@ pub enum Rpc {
         VoteRequest<TypeConfig>,
         oneshot::Sender<Result<VoteResponse<TypeConfig>, String>>,
     ),
+    /// Pass `requests` to `Raft::stream_append()` and send each of its results into `responses`.
+    Stream {
+        requests: flume::Receiver<AppendEntriesRequest<TypeConfig>>,
+        responses: flume::Sender<Result<AppendResult<TypeConfig>, String>>,
+    },
     /// Stop serving the inbox.
     Shutdown,
 }
@@ -85,6 +104,44 @@ impl RaftNetworkFactory<TypeConfig> for Router {
 impl RaftNetworkV2<TypeConfig> for Connection {
     type SnapshotData = SnapshotData;
 
+    /// Open a stream to the follower: a task sends each request of `input` through the wire as it
+    /// comes, and the follower answers each one through the wire as it handles it, in order.
+    ///
+    /// The task ends when `input` ends, which Openraft also makes it do when it drops the
+    /// returned stream. The follower's stream then ends, and so does the returned one.
+    fn stream_append<'s, S>(
+        &'s mut self,
+        input: S,
+        _option: RPCOption,
+    ) -> BoxFuture<
+        's,
+        Result<BoxStream<'s, Result<AppendResult<TypeConfig>, RPCError<TypeConfig>>>, RPCError<TypeConfig>>,
+    >
+    where
+        S: Stream<Item = AppendEntriesRequest<TypeConfig>> + OptionalSend + Unpin + 'static,
+    {
+        let (requests_tx, requests) = flume::unbounded();
+        let (responses, responses_rx) = flume::unbounded();
+        self.send(Rpc::Stream { requests, responses });
+
+        let wire = self.wire.clone();
+        // Dropping the handle detaches the task.
+        let _forward = CompioRuntime::spawn(async move {
+            let mut input = input;
+            while let Some(request) = input.next().await {
+                let requests_tx = requests_tx.clone();
+                wire.send(move || {
+                    let _ = requests_tx.send(request);
+                });
+            }
+        });
+
+        let results = responses_rx.into_stream().map(|reply| reply.map_err(|e| RPCError::Unreachable(unreachable(e))));
+        let results: BoxStream<'s, _> = Box::pin(results);
+        Box::pin(async move { Ok(results) })
+    }
+
+    /// Required by `RaftNetworkV2`; replication and heartbeats go through `stream_append()`.
     async fn append_entries(
         &mut self,
         rpc: AppendEntriesRequest<TypeConfig>,
@@ -122,11 +179,13 @@ impl RaftNetworkV2<TypeConfig> for Connection {
 }
 
 /// Handle the RPCs of `inbox` one at a time, as one connection would, until `Rpc::Shutdown`, and
-/// send each reply back through `wire`.
-pub async fn serve(raft: Raft, inbox: flume::Receiver<Rpc>, wire: Wire) {
+/// send each reply back through `wire`. A stream runs in a task of its own, beside the inbox.
+/// `appends` counts the AppendEntries requests handled, through either path.
+pub async fn serve(raft: Raft, inbox: flume::Receiver<Rpc>, wire: Wire, appends: Arc<AtomicU64>) {
     while let Ok(rpc) = inbox.recv_async().await {
         match rpc {
             Rpc::Append(req, tx) => {
+                appends.fetch_add(1, Ordering::Relaxed);
                 let reply = raft.append_entries(req).await.map_err(|e| e.to_string());
                 wire.send(move || {
                     let _ = tx.send(reply);
@@ -136,6 +195,25 @@ pub async fn serve(raft: Raft, inbox: flume::Receiver<Rpc>, wire: Wire) {
                 let reply = raft.vote(req).await.map_err(|e| e.to_string());
                 wire.send(move || {
                     let _ = tx.send(reply);
+                });
+            }
+            Rpc::Stream { requests, responses } => {
+                let counted = appends.clone();
+                let requests = requests.into_stream().inspect(move |_| {
+                    counted.fetch_add(1, Ordering::Relaxed);
+                });
+                let results = raft.stream_append(requests);
+                let wire = wire.clone();
+                // Dropping the handle detaches the task; it ends with the leader's requests.
+                let _stream = CompioRuntime::spawn(async move {
+                    let mut results = std::pin::pin!(results);
+                    while let Some(result) = results.next().await {
+                        let reply = result.map_err(|e| e.to_string());
+                        let responses = responses.clone();
+                        wire.send(move || {
+                            let _ = responses.send(reply);
+                        });
+                    }
                 });
             }
             Rpc::Shutdown => break,

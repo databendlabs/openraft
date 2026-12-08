@@ -13,6 +13,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::Barrier;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -79,6 +81,8 @@ pub struct Report {
     node_blocks_per_write: BTreeMap<u64, f64>,
     /// The CPU time of all node threads per write.
     cpu_us_per_write: f64,
+    /// The AppendEntries requests each follower handled per write, heartbeats included.
+    follower_appends_per_write: f64,
 }
 
 /// What the leader measured over the window.
@@ -87,6 +91,8 @@ struct Measured {
     wall: Duration,
     used: BTreeMap<u64, Usage>,
     rejected: u64,
+    /// The AppendEntries requests that the followers handled over the window.
+    appends: u64,
 }
 
 pub fn run(args: &Args) -> Report {
@@ -104,6 +110,7 @@ pub fn run(args: &Args) -> Report {
             (wire, Some(thread))
         }
     };
+    let appends = Arc::new(AtomicU64::new(0));
     let router = Router {
         inboxes: Arc::new(inboxes),
         wire,
@@ -116,6 +123,7 @@ pub fn run(args: &Args) -> Report {
         .map(|id| {
             let router = router.clone();
             let router_wire = router.wire.clone();
+            let appends = appends.clone();
             let inbox = receivers.remove(&id).unwrap();
             let threads = threads.clone();
             let started = started.clone();
@@ -139,10 +147,10 @@ pub fn run(args: &Args) -> Report {
                     let log = Rc::new(LogStore::default());
                     let state_machine = Rc::new(StateMachine::default());
                     let raft = Raft::new(id, config, router, log, state_machine).await.unwrap();
-                    let server = CompioRuntime::spawn(serve(raft.clone(), inbox, router_wire));
+                    let server = CompioRuntime::spawn(serve(raft.clone(), inbox, router_wire, appends.clone()));
                     if id == 1 {
                         let threads = threads.lock().unwrap().clone();
-                        measured_tx.send(lead_and_write(&raft, &args, threads).await).unwrap();
+                        measured_tx.send(lead_and_write(&raft, &args, threads, &appends).await).unwrap();
                     }
                     server.await.unwrap();
                     raft.shutdown().await.unwrap();
@@ -165,7 +173,7 @@ pub fn run(args: &Args) -> Report {
 }
 
 /// Elect node 1, run the clients on its runtime, and measure the window after the warm-up.
-async fn lead_and_write(raft: &Raft, args: &Args, threads: BTreeMap<u64, Thread>) -> Measured {
+async fn lead_and_write(raft: &Raft, args: &Args, threads: BTreeMap<u64, Thread>, appends: &AtomicU64) -> Measured {
     let members: BTreeMap<u64, BasicNode> = (1..=NODES).map(|id| (id, BasicNode::default())).collect();
     raft.initialize(members).await.unwrap();
     // An elected leader rejects writes until a quorum has acknowledged it.
@@ -208,9 +216,9 @@ async fn lead_and_write(raft: &Raft, args: &Args, threads: BTreeMap<u64, Thread>
 
     let usage = || threads.iter().map(|(id, thread)| (*id, thread.usage())).collect::<BTreeMap<_, _>>();
     CompioRuntime::sleep_until(measure_from).await;
-    let (start, before) = (Instant::now(), usage());
+    let (start, before, appends_before) = (Instant::now(), usage(), appends.load(Ordering::Relaxed));
     CompioRuntime::sleep_until(end).await;
-    let (stop, after) = (Instant::now(), usage());
+    let (stop, after, appends_after) = (Instant::now(), usage(), appends.load(Ordering::Relaxed));
     for client in clients {
         client.await.unwrap();
     }
@@ -220,6 +228,8 @@ async fn lead_and_write(raft: &Raft, args: &Args, threads: BTreeMap<u64, Thread>
         wall: stop - start,
         used: after.iter().map(|(id, usage)| (*id, usage.since(&before[id]))).collect(),
         rejected: rejected.get(),
+        // The leader handles none; only the followers do.
+        appends: appends_after - appends_before,
     }
 }
 
@@ -229,6 +239,7 @@ fn report(args: &Args, measured: Measured) -> Report {
         wall,
         used,
         rejected,
+        appends,
     } = measured;
     let writes = latencies.len();
     let cpu: Duration = used.values().map(|usage| usage.cpu).sum();
@@ -246,6 +257,7 @@ fn report(args: &Args, measured: Measured) -> Report {
         node_cores: used.iter().map(|(id, usage)| (*id, usage.cpu.as_secs_f64() / wall.as_secs_f64())).collect(),
         node_blocks_per_write: used.iter().map(|(id, usage)| (*id, usage.blocks as f64 / writes as f64)).collect(),
         cpu_us_per_write: cpu.as_secs_f64() * 1e6 / writes as f64,
+        follower_appends_per_write: appends as f64 / (NODES - 1) as f64 / writes as f64,
     }
 }
 

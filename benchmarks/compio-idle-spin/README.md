@@ -12,10 +12,12 @@ and each run prints one JSON line.
   delay from just before `send()` until the task ran, how long `send()` took, and the CPU time of
   the runtime thread and how often it blocked.
 - `cluster`: three Raft nodes, each a `CompioRuntime` on its own thread, with an in-memory log and
-  a state machine that keeps no data. RPCs go through flume channels and replies through oneshot
-  channels, so every RPC crosses threads. The clients are tasks on the leader's runtime and write
-  in a closed loop. The run reports writes/s, latency percentiles, and the CPU time of each node
-  thread and how often it blocked.
+  a state machine that keeps no data. Every message crosses threads through flume channels. Log
+  replication streams: the network's `stream_append()` passes the leader's AppendEntries requests
+  to the follower's `Raft::stream_append()` as they come, and the follower answers each in order,
+  so several are in flight. The clients are tasks on the leader's runtime and write in a closed
+  loop. The run reports writes/s, latency percentiles, the CPU time of each node thread and how
+  often it blocked, and the AppendEntries requests each follower handled per write.
 
 Neither part simulates a disk sync, and by default the cluster has no network latency. A write's
 round trip is then a few µs of work plus thread wake-ups, which is what the window removes, so the
@@ -23,6 +25,12 @@ results are a best case for it. `--net-delay-us` adds a one-way delay to every R
 a thread of its own holds each message and spins until it is due, then sends it into the
 receiver's channel, so a blocked receiver is woken when the message arrives, as by a packet. That
 thread keeps one vCPU busy, and its CPU time is not in the nodes' numbers.
+
+Before `stream_append()` streamed, the cluster used Openraft's default, `stream_append_sequential()`,
+which sends one AppendEntries and waits for its reply before it sends the next. A lone write then
+waited about two round trips: the entry-less request that carries the previous write's commit goes
+out first, and the write's own request waits for its reply. The reports of 2026-12-07 were
+measured that way.
 
 CPU time and blocks come from each thread's POSIX CPU-time clock and its voluntary context
 switches in `/proc`, so they are zero off Linux. Compio uses io_uring on Linux.
