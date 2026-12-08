@@ -147,8 +147,9 @@ impl RaftNetworkV2<TypeConfig> for Connection {
                     let _ = requests_tx.send(request);
                 });
             }
-            // Set before `requests_tx` drops, so the follower's stream ends after this.
-            ended.store(true, Ordering::Release);
+            // Set before `requests_tx` drops, so the follower's stream ends after this. That order
+            // makes the load below see the store, so `Relaxed` suffices.
+            ended.store(true, Ordering::Relaxed);
         });
 
         let results = futures::stream::unfold(Some(responses_rx.into_stream()), move |replies| {
@@ -157,7 +158,7 @@ impl RaftNetworkV2<TypeConfig> for Connection {
                 let mut replies = replies?;
                 match replies.next().await {
                     Some(reply) => Some((reply.map_err(|e| RPCError::Unreachable(unreachable(e))), Some(replies))),
-                    None if input_ended.load(Ordering::Acquire) => None,
+                    None if input_ended.load(Ordering::Relaxed) => None,
                     None => Some((
                         Err(RPCError::Unreachable(unreachable(
                             "the follower ended the stream first",
