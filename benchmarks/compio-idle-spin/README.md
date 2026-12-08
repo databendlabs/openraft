@@ -76,7 +76,9 @@ delays of 0 and 20 µs, each with and without SQPOLL, and with no window and a 5
 about 12 minutes. `PARTS="base net-delay sqpoll"` runs all three. `REPS` sets the repetitions.
 `scripts/summarize.py <out-dir>` prints the median of the repetitions as Markdown tables.
 
-The results of 2026-12-07 are in
+The results with streaming replication and SQPOLL, of 2026-12-08, are in
+[rt-compio/reports/2026-12-08-idle-spin-streaming](../../rt-compio/reports/2026-12-08-idle-spin-streaming/report-full.md).
+Those of 2026-12-07, with the default `stream_append()`, are in
 [rt-compio/reports/2026-12-07-idle-spin](../../rt-compio/reports/2026-12-07-idle-spin/report-full.md),
 and with network delay in
 [rt-compio/reports/2026-12-07-idle-spin-with-network-delay](../../rt-compio/reports/2026-12-07-idle-spin-with-network-delay/report-full.md).
