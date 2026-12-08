@@ -11,6 +11,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
@@ -109,6 +110,12 @@ impl RaftNetworkV2<TypeConfig> for Connection {
     ///
     /// The task ends when `input` ends, which Openraft also makes it do when it drops the
     /// returned stream. The follower's stream then ends, and so does the returned one.
+    ///
+    /// A closed inbox, or a follower stream that ends before `input` does, is an `Unreachable`
+    /// error, as a closed connection would be. Log replication takes a stream that just ends as a
+    /// finished session and opens the next one at once, so a follower that has shut down would
+    /// otherwise make the leader open streams in a loop, without a backoff, until it runs out of
+    /// memory.
     fn stream_append<'s, S>(
         &'s mut self,
         input: S,
@@ -120,11 +127,17 @@ impl RaftNetworkV2<TypeConfig> for Connection {
     where
         S: Stream<Item = AppendEntriesRequest<TypeConfig>> + OptionalSend + Unpin + 'static,
     {
+        if self.inbox.is_disconnected() {
+            return Box::pin(async { Err(RPCError::Unreachable(unreachable("the inbox is closed"))) });
+        }
+
         let (requests_tx, requests) = flume::unbounded();
         let (responses, responses_rx) = flume::unbounded();
         self.send(Rpc::Stream { requests, responses });
 
+        let input_ended = Arc::new(AtomicBool::new(false));
         let wire = self.wire.clone();
+        let ended = input_ended.clone();
         // Dropping the handle detaches the task.
         let _forward = CompioRuntime::spawn(async move {
             let mut input = input;
@@ -134,9 +147,26 @@ impl RaftNetworkV2<TypeConfig> for Connection {
                     let _ = requests_tx.send(request);
                 });
             }
+            // Set before `requests_tx` drops, so the follower's stream ends after this.
+            ended.store(true, Ordering::Release);
         });
 
-        let results = responses_rx.into_stream().map(|reply| reply.map_err(|e| RPCError::Unreachable(unreachable(e))));
+        let results = futures::stream::unfold(Some(responses_rx.into_stream()), move |replies| {
+            let input_ended = input_ended.clone();
+            async move {
+                let mut replies = replies?;
+                match replies.next().await {
+                    Some(reply) => Some((reply.map_err(|e| RPCError::Unreachable(unreachable(e))), Some(replies))),
+                    None if input_ended.load(Ordering::Acquire) => None,
+                    None => Some((
+                        Err(RPCError::Unreachable(unreachable(
+                            "the follower ended the stream first",
+                        ))),
+                        None,
+                    )),
+                }
+            }
+        });
         let results: BoxStream<'s, _> = Box::pin(results);
         Box::pin(async move { Ok(results) })
     }
@@ -218,5 +248,53 @@ pub async fn serve(raft: Raft, inbox: flume::Receiver<Rpc>, wire: Wire, appends:
             }
             Rpc::Shutdown => break,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use futures::StreamExt;
+    use openraft::AsyncRuntime;
+    use openraft::network::RPCOption;
+    use openraft::network::v2::RaftNetworkV2;
+    use openraft_rt_compio::CompioRuntime;
+
+    use super::Connection;
+    use crate::wire::Wire;
+
+    #[test]
+    fn a_closed_inbox_is_unreachable() {
+        let (inbox, follower) = flume::unbounded();
+        drop(follower);
+        let mut connection = Connection {
+            inbox,
+            wire: Wire::direct(),
+        };
+        let mut rt = CompioRuntime::new(1);
+        let opened = rt.block_on(async {
+            let option = RPCOption::new(Duration::from_secs(1));
+            connection.stream_append(futures::stream::empty(), option).await.map(|_| ())
+        });
+        assert!(opened.is_err(), "a stream to a closed inbox opened");
+    }
+
+    #[test]
+    fn a_follower_that_ends_the_stream_first_is_unreachable() {
+        let (inbox, follower) = flume::unbounded();
+        let mut connection = Connection {
+            inbox,
+            wire: Wire::direct(),
+        };
+        let mut rt = CompioRuntime::new(1);
+        let first = rt.block_on(async {
+            let option = RPCOption::new(Duration::from_secs(1));
+            // The leader's requests never end, and the follower drops the stream at once.
+            let mut results = connection.stream_append(futures::stream::pending(), option).await.unwrap();
+            drop(follower.recv_async().await.unwrap());
+            results.next().await.map(|result| result.is_err())
+        });
+        assert_eq!(first, Some(true), "the stream ended without an error");
     }
 }
