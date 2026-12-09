@@ -769,6 +769,9 @@ per-entry stage latencies in µs over its last 1,024 log ranges (`Config::log_st
 from proposal through persisted and committed to applied, and the entries of its `apply()` calls
 since it started. `--apply-delay-us N` makes every `apply()` call of each owned WAL node's state
 machine take N µs longer, on a blocking-pool thread before the call applies its entries.
+The report's `workload.cpu` gives the user and system CPU time of each owned node process and of
+the driver over the measured window, and per write completed in it: from `/proc` on Linux, and
+from `ps`, at a resolution of 10 ms, elsewhere.
 
 `--scenario transfer|crash|partition|restart|snapshot` injects one event during measurement.
 Crash kills and restarts the leader; restart targets a follower. Partition blocks all outgoing

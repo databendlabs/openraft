@@ -17,6 +17,7 @@ import math
 import os
 import platform
 import queue
+import resource
 import shutil
 import socket
 import subprocess
@@ -959,6 +960,8 @@ class Runner:
             raise TimeoutError("client workers did not stop after bounded drain")
 
     def run(self):
+        cpu = CpuSampler(self.cluster, self.recorder, self.stopped)
+        cpu.thread.start()
         self.start_class("write", self.args.write_rate, self.args.clients)
         self.start_class("read", self.args.read_rate, self.args.read_clients)
         if self.args.scenario != "normal":
@@ -971,11 +974,94 @@ class Runner:
             if self.control.is_alive():
                 raise TimeoutError("recovery control did not finish")
         self.raise_failures()
-        return self.recorder.report()
+        report = self.recorder.report()
+        cpu.thread.join(1)
+        report["cpu"] = cpu.report(self.recorder.counts["write"]["completed_in_window"])
+        return report
 
 
 def workload(cluster):
     return Runner(cluster).run()
+
+
+def parse_proc_stat(text, ticks_per_second):
+    """The user and system CPU seconds in the text of `/proc/PID/stat`."""
+    # The command name, in parentheses, may contain spaces; utime and stime are fields 14 and 15.
+    fields = text[text.rindex(")") + 2:].split()
+    return int(fields[11]) / ticks_per_second, int(fields[12]) / ticks_per_second
+
+
+def parse_ps_time(text):
+    """Seconds of a `ps` time such as `1:02.50` or `1:00:02.50`."""
+    seconds = 0.0
+    for part in text.strip().split(":"):
+        seconds = seconds * 60 + float(part)
+    return seconds
+
+
+def process_cpu_seconds(pid):
+    """The user and system CPU seconds that process `pid` has used: from `/proc` on Linux, from
+    `ps` elsewhere, as on macOS, where they have a resolution of 10 ms."""
+    stat = Path(f"/proc/{pid}/stat")
+    if stat.exists():
+        return parse_proc_stat(stat.read_text(), os.sysconf("SC_CLK_TCK"))
+    found = subprocess.run(["ps", "-o", "utime=,time=", "-p", str(pid)], capture_output=True, text=True,
+                           timeout=10, check=True)
+    user, total = (parse_ps_time(item) for item in found.stdout.split())
+    return user, total - user
+
+
+class CpuSampler:
+    """Read the CPU time of each owned node process and of this driver process when the measured
+    window starts and when it ends."""
+
+    def __init__(self, cluster, recorder, stopped):
+        self.cluster = cluster
+        self.recorder = recorder
+        self.stopped = stopped
+        self.samples = {}
+        self.error = None
+        self.thread = threading.Thread(target=self.run, daemon=True)
+
+    def sample(self):
+        usage = resource.getrusage(resource.RUSAGE_SELF)
+        with self.cluster.lifecycle:
+            processes = {node: process.pid for node, process in self.cluster.processes.items() if process.poll() is None}
+        nodes = {node: (pid, *process_cpu_seconds(pid)) for node, pid in processes.items()}
+        return {"monotonic": time.monotonic(), "client": (usage.ru_utime, usage.ru_stime), "nodes": nodes}
+
+    def run(self):
+        try:
+            for edge, at in (("start", self.recorder.start), ("end", self.recorder.end)):
+                if self.stopped.wait(max(0, at - time.monotonic())):
+                    return
+                self.samples[edge] = self.sample()
+        except Exception as error:  # noqa: BLE001 - a CPU reading that fails is reported, not fatal
+            self.error = f"{type(error).__name__}: {error}"
+
+    def report(self, writes):
+        """CPU seconds over the measured window per owned node and for the driver, and CPU ns per
+        write completed in the window; an `error` when the window was not sampled."""
+        if self.error or set(self.samples) != {"start", "end"}:
+            return {"error": self.error or "the measured window was not sampled"}
+        start, end = self.samples["start"], self.samples["end"]
+
+        def usage(before, after):
+            user, system = after[0] - before[0], after[1] - before[1]
+            return {"user_s": round(user, 3), "system_s": round(system, 3), "total_s": round(user + system, 3),
+                    "ns_per_write": round((user + system) * 1e9 / writes) if writes else None}
+
+        # A node restarted inside the window has another process at its end; its CPU is not known.
+        nodes = {node: usage(sample[1:], end["nodes"][node][1:]) if end["nodes"].get(node, (None,))[0] == sample[0]
+                 else None for node, sample in start["nodes"].items()}
+        client = usage(start["client"], end["client"])
+        known = [item["total_s"] for item in nodes.values() if item]
+        total = sum(known) + client["total_s"]
+        return {"window_s": round(end["monotonic"] - start["monotonic"], 3), "writes": writes, "nodes": nodes,
+                "client": client,
+                "total_ns_per_write": round(total * 1e9 / writes) if writes and len(known) == len(nodes) else None,
+                "scope": "user plus system CPU of each owned node process and of the driver process over the "
+                         "measured window; null for a node restarted inside it"}
 
 
 def endpoint_key(address):
