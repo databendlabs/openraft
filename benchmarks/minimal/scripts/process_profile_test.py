@@ -357,5 +357,48 @@ class NodeDataDirTest(unittest.TestCase):
             self.assertIn("target", report["filesystem"])
 
 
+class CpuTimeTest(unittest.TestCase):
+    def test_proc_stat_and_ps_times_are_parsed(self):
+        stat = "4242 (bench node) 2) S 1 4242 4242 0 -1 4194304 100 0 0 0 250 75 0 0 20 0 17 0 123 456 789"
+        self.assertEqual((2.5, 0.75), profile.parse_proc_stat(stat, 100))
+        self.assertEqual(62.5, profile.parse_ps_time(" 1:02.50 "))
+        self.assertEqual(3602.5, profile.parse_ps_time("1:00:02.50"))
+
+    def test_a_busy_process_reports_its_cpu_time(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time\nend = time.process_time() + 0.3\n"
+                                  "while time.process_time() < end: pass\ntime.sleep(30)"])
+        try:
+            deadline = time.monotonic() + 10
+            user, system = profile.process_cpu_seconds(child.pid)
+            while user + system < 0.3 and time.monotonic() < deadline:
+                time.sleep(0.05)
+                user, system = profile.process_cpu_seconds(child.pid)
+            self.assertGreaterEqual(user + system, 0.29)
+        finally:
+            child.kill()
+            child.wait()
+
+    def test_window_usage_is_per_write_and_unknown_for_a_restarted_node(self):
+        sampler = profile.CpuSampler(None, None, threading.Event())
+        sampler.samples = {
+            "start": {"monotonic": 10.0, "client": (1.0, 0.5), "nodes": {1: (100, 2.0, 1.0), 2: (200, 2.0, 1.0)}},
+            "end": {"monotonic": 40.0, "client": (2.0, 0.5), "nodes": {1: (100, 5.0, 2.0), 2: (200, 3.0, 1.0)}},
+        }
+        report = sampler.report(1000)
+        self.assertEqual(30.0, report["window_s"])
+        self.assertEqual({"user_s": 3.0, "system_s": 1.0, "total_s": 4.0, "ns_per_write": 4_000_000},
+                         report["nodes"][1])
+        self.assertEqual(1_000_000, report["client"]["ns_per_write"])
+        self.assertEqual(6_000_000, report["total_ns_per_write"])
+
+        sampler.samples["end"]["nodes"][2] = (201, 0.1, 0.1)
+        report = sampler.report(1000)
+        self.assertIsNone(report["nodes"][2], "node 2 restarted inside the window")
+        self.assertIsNone(report["total_ns_per_write"])
+
+        sampler.samples.pop("end")
+        self.assertIn("error", sampler.report(1000))
+
+
 if __name__ == "__main__":
     unittest.main()
