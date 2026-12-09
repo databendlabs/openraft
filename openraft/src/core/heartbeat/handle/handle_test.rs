@@ -17,6 +17,7 @@ use crate::core::notification::Notification;
 use crate::engine::TargetProgress;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::UTLeaderId;
+use crate::engine::testing::log_id;
 use crate::errors::RPCError;
 use crate::errors::ReplicationClosed;
 use crate::errors::StreamingError;
@@ -134,11 +135,12 @@ impl RaftNetworkV2<C> for RecordingClient {
         rpc: AppendEntriesRequest<C>,
         _option: RPCOption,
     ) -> Result<AppendResult<C>, RPCError<C>> {
+        let matching = rpc.prev_log_id;
         self.sent.send((self.node.clone(), rpc)).await.ok();
         if self.block {
             std::future::pending::<()>().await;
         }
-        Ok(Ok(None))
+        Ok(Ok(matching))
     }
 
     async fn vote(&mut self, _rpc: VoteRequest<C>, _option: RPCOption) -> Result<VoteResponse<C>, RPCError<C>> {
@@ -200,6 +202,53 @@ async fn next_progress(
         Some(other) => panic!("expected HeartbeatProgress, got: {other}"),
         None => panic!("the notification channel is closed"),
     }
+}
+
+/// A heartbeat advertises the cluster commit but checks only the follower's confirmed match.
+#[test]
+fn test_heartbeat_uses_confirmed_match_when_commit_is_ahead() {
+    C::run(async {
+        let config = Arc::new(Config {
+            heartbeat_interval: HEARTBEAT_MS,
+            ..Config::default()
+        });
+        let mut handle = HeartbeatWorkersHandle::<C>::new(1, config);
+        let (mut factory, mut sent_rx) = RecordingFactory::new();
+        let (tx_notification, mut rx_notification) = C::mpsc(16);
+        let vote = leader_vote(1);
+
+        tracing::info!("--- spawn a heartbeat worker for follower 2");
+        {
+            let progresses = [progress(2, "two", 2)];
+            handle.spawn_workers(vote.clone(), &mut factory, &tx_notification, &progresses, false).await;
+        }
+
+        let cluster_committed = Some(log_id(1, 1, 5));
+        for (round, matching) in [(1, None), (2, Some(log_id(1, 1, 3)))] {
+            tracing::info!(
+                round,
+                ?matching,
+                ?cluster_committed,
+                "--- check the follower's heartbeat request"
+            );
+            {
+                let time = SendStamp::new(C::now(), round);
+                handle.broadcast([(2, HeartbeatEvent {
+                    time,
+                    matching,
+                    cluster_committed,
+                })]);
+
+                let (node, request) = C::timeout(TEST_TIMEOUT, sent_rx.recv()).await.unwrap().unwrap();
+                assert_eq!("two", node);
+                assert_eq!(vote.clone().into_vote::<VoteOf<C>>(), request.vote);
+                assert_eq!(matching, request.prev_log_id);
+                assert_eq!(cluster_committed, request.leader_commit);
+                assert!(request.entries.is_empty());
+                assert_eq!((StreamId::new(2), time, 2), next_progress(&mut rx_notification).await);
+            }
+        }
+    });
 }
 
 /// A worker whose node changed is replaced, even while its RPC is pending: the next heartbeat
