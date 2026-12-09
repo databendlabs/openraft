@@ -43,7 +43,7 @@ class WriteTraceTest(unittest.TestCase):
 
         rows, missing = write_trace.split(run)
 
-        self.assertEqual(0, missing)
+        self.assertEqual({}, missing)
         self.assertEqual(1, len(rows))
         row = rows[0]
         self.assertEqual("3", row["quorum_follower"])
@@ -78,7 +78,7 @@ class WriteTraceTest(unittest.TestCase):
 
         rows, missing = write_trace.split(run)
 
-        self.assertEqual(0, missing)
+        self.assertEqual({}, missing)
         row = rows[0]
         want = {"replication_wakeup": 10, "replication_read": 10, "request_build": 40,
                 "request_encode": 10, "request_transport": 80, "request_decode": 10, "follower_intake": 140,
@@ -101,7 +101,7 @@ class WriteTraceTest(unittest.TestCase):
 
                 rows, missing = write_trace.split(run)
 
-                self.assertEqual(0, missing, "the hops are still split")
+                self.assertEqual({}, missing, "the hops are still split")
                 self.assertIsNone(rows[0]["parts"])
 
     def test_a_write_outside_the_window_or_without_every_step_is_not_split(self):
@@ -117,7 +117,10 @@ class WriteTraceTest(unittest.TestCase):
         rows, missing = write_trace.split(run)
 
         self.assertEqual([], rows)
-        self.assertEqual(1, missing, "write 6 is outside the window; write 5 lacks the follower's append")
+        self.assertEqual({"the follower's `append`": 1}, missing,
+                         "write 6 is outside the window; write 5 lacks the follower's append")
+        self.assertIn("1 lack the follower's `append`", write_trace.markdown(write_trace.summarize(
+            [{"total": 1, **{hop: 0 for hop in write_trace.HOPS}}]), 0, missing))
 
     def test_flush_split_measures_each_nodes_append_from_submission_to_persisted(self):
         o = ORIGIN
@@ -180,6 +183,55 @@ class WriteTraceTest(unittest.TestCase):
         run = self.run_dir({"1": [step("append", 5, o + 150)]}, [self.write(5, 100, 1000)])
 
         self.assertIsNone(write_trace.flush_split(run))
+
+    def test_batched_appends_and_rpcs_give_each_write_the_stamps_of_its_own_batch(self):
+        o = ORIGIN
+        writes = [step("write", index, o + 100 + index, o + 900 + index) for index in (5, 6, 7)]
+        batch = lambda name, first, last, start, end=None, peer=None: {
+            **step(name, first, start, end, peer), "last": last}
+        steps = {
+            "1": writes + [batch("append", 5, 7, o + 150, o + 160), batch("persisted", 5, 7, o + 300)]
+                 + [step("apply", index, o + 800) for index in (5, 6, 7)]
+                 + [batch("replicate", 5, 6, o + 200, o + 600, peer="2"),
+                    step("replicate", 7, o + 210, o + 650, peer="2"),
+                    batch("replicate", 5, 7, o + 205, o + 700, peer="3")],
+            "2": [batch("append", 5, 6, o + 400, o + 410), step("append", 7, o + 420, o + 430),
+                  batch("persisted", 5, 6, o + 500), step("persisted", 7, o + 520)],
+            "3": [batch("append", 5, 7, o + 450, o + 460), batch("persisted", 5, 7, o + 550)],
+        }
+        run = self.run_dir(steps, [self.write(index, 90, 1000) for index in (5, 6, 7)])
+
+        rows, missing = write_trace.split(run)
+
+        self.assertEqual({}, missing)
+        by_index = {row["index"]: row for row in rows}
+        self.assertEqual({5: "2", 6: "2", 7: "2"}, {i: r["quorum_follower"] for i, r in by_index.items()})
+        self.assertEqual((50, 200), (by_index[5]["replication_start"], by_index[5]["rpc_to_follower"]))
+        self.assertEqual((60, 210), (by_index[7]["replication_start"], by_index[7]["rpc_to_follower"]),
+                         "write 7 went in a later RPC and a later follower append")
+        for row in rows:
+            self.assertEqual(row["total"], sum(row[hop] for hop in write_trace.HOPS))
+
+        rows, unmatched, _ = write_trace.flush_split(run)
+        self.assertEqual(0, unmatched)
+        on_node_2 = {row["index"]: row["submit_to_persisted"] for row in rows if row["node"] == "2"}
+        self.assertEqual({5: 100, 6: 100, 7: 100}, on_node_2)
+
+    def test_a_trace_that_dropped_or_evicted_steps_is_refused(self):
+        o = ORIGIN
+        complete = {"1": [step("persisted", 5, o + 300)], "2": [step("persisted", 5, o + 400)]}
+        run = self.run_dir(complete, [self.write(5, 100, 1000)])
+        self.assertEqual([], write_trace.trace_problems(run))
+
+        traces = json.loads((run / "write-trace.json").read_text())
+        traces["2"]["dropped"] = 3
+        traces["1"]["steps"] = [step("persisted", 9, o + 300)]
+        (run / "write-trace.json").write_text(json.dumps(traces))
+
+        problems = write_trace.trace_problems(run)
+        self.assertEqual(2, len(problems))
+        self.assertIn("node 2 kept 1 steps and dropped 3 more", problems[0])
+        self.assertIn("node 1 kept persisted ranges from index 9 on, after the first measured write, 5", problems[1])
 
     def test_summary_reports_percentiles_and_shares(self):
         rows = [{"total": 100, **{hop: 0 for hop in write_trace.HOPS}} for _ in range(4)]

@@ -821,6 +821,11 @@ its decoding and the follower's intake; `follower_to_reply` into the follower's 
 the reply's encoding, the transport and its decoding; and `apply_to_response` into the state
 machine and the `/write` handler's wake-up. Its docstring defines each part.
 
+Each node keeps at most 262,144 steps and its runtime stats the newest 16,384 log ranges.
+`write_trace.py` refuses a run in which a node dropped steps, or kept no `persisted` range for
+the first measured write, and names the limit to raise; it counts the writes it could not
+match by the step they lack.
+
 The trace compares stamps from different processes, so all nodes and the client must run on one
 host. `--wal-flush-batch-wait-us N` sets how long each WAL node's flush worker waits for more
 writes before it syncs a batch; `raft-log` waits 1,000 µs when it is unset.

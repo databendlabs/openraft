@@ -55,6 +55,7 @@ Usage: write_trace.py RUN_DIR [--json OUT]
 """
 
 import argparse
+import collections
 import json
 import sys
 from pathlib import Path
@@ -116,8 +117,31 @@ def client_writes(run):
         yield event["log_id"]["index"], origin + event["attempt_invoked_ns"], origin + event["completed_ns"]
 
 
+def trace_problems(run):
+    """Why the trace of `run` cannot hold every step of every measured write, or no reason.
+
+    A node keeps a bounded number of steps and counts the later ones as dropped, and runtime stats
+    keep only the newest log ranges, from which the `persisted` steps come; a long or fast run can
+    exceed either, and its writes then go unmatched for a reason the run itself does not show."""
+    traces = json.loads((run / "write-trace.json").read_text())
+    problems = []
+    for node, trace in traces.items():
+        if trace.get("dropped"):
+            problems.append(f"node {node} kept {len(trace['steps']):,} steps and dropped {trace['dropped']:,} more: "
+                            "raise CAPACITY in benchmarks/durable/src/write_trace.rs, or shorten the run")
+    indexes = [index for index, _, _ in client_writes(run)]
+    for node, trace in traces.items():
+        persisted = [step["first"] for step in trace["steps"] if step["step"] == "persisted"]
+        if indexes and persisted and min(persisted) > min(indexes):
+            problems.append(f"node {node} kept persisted ranges from index {min(persisted)} on, after the first "
+                            f"measured write, {min(indexes)}: raise TRACED_LOG_STAGE_CAPACITY in "
+                            "benchmarks/durable/src/wal.rs, or shorten the run")
+    return problems
+
+
 def split(run):
-    """Return the hops of every traced write, and the count of writes that could not be split.
+    """Return the hops of every traced write, and the count of writes that could not be split, by
+    the step they lack.
 
     When the nodes stamp the steps of the parts, each row also has `parts`: the parts of four
     hops, or `None` when a step of a part is missing."""
@@ -132,17 +156,20 @@ def split(run):
         detail = {node: {name: steps_by_index(steps, name) for name in PART_STEPS} for node, steps in nodes.items()}
         persisted = {node: first_step_by_index(steps, "persisted") for node, steps in nodes.items()}
 
-    rows, missing = [], 0
+    rows, missing = [], collections.Counter()
     for index, invoked, completed in client_writes(run):
         leader = next((node for node in nodes if index in writes[node]), None)
         rpcs = [] if leader is None else [(peer, by_index[index]) for peer, by_index in replicates[leader].items()
                                           if index in by_index]
-        if leader is None or not rpcs or index not in appends[leader] or index not in applies[leader]:
-            missing += 1
+        lacking = ("the leader's `write`" if leader is None else "a `replicate`" if not rpcs
+                   else "the leader's `append`" if index not in appends[leader]
+                   else "the leader's `apply`" if index not in applies[leader] else None)
+        if lacking:
+            missing[lacking] += 1
             continue
         peer, rpc = min(rpcs, key=lambda item: item[1]["end_ns"])
         if index not in appends.get(peer, {}):
-            missing += 1
+            missing["the follower's `append`"] += 1
             continue
         write = writes[leader][index]
         stamps = [invoked, write["start_ns"], appends[leader][index]["start_ns"], rpc["start_ns"],
@@ -315,7 +342,8 @@ def parts_markdown(summary, count, missing):
 
 
 def markdown(summary, count, missing):
-    lines = [f"{count} writes split into hops; {missing} could not be matched to every step.", "",
+    lacking = "".join(f"; {n} lack {step}" for step, n in sorted(missing.items()))
+    lines = [f"{count} writes split into hops; {sum(missing.values())} could not be matched to every step{lacking}.", "",
              "| hop | p50 µs | p99 µs | mean µs | share of mean |", "| :-- | --: | --: | --: | --: |"]
     for name in (*HOPS, "total"):
         item = summary[name]
@@ -330,6 +358,9 @@ def main():
     parser.add_argument("run", type=Path, help="output directory of process_profile.py --write-trace")
     parser.add_argument("--json", type=Path, help="also write the summary and per-write hops as JSON")
     args = parser.parse_args()
+    problems = trace_problems(args.run)
+    if problems:
+        sys.exit("the trace misses steps of measured writes:\n" + "\n".join(f"- {p}" for p in problems))
     rows, missing = split(args.run)
     if not rows:
         sys.exit("no write could be split; run process_profile.py with --write-trace and --history-every 1")
