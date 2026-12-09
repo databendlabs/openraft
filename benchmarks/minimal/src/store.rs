@@ -37,6 +37,8 @@ use serde::Deserialize;
 use serde::Serialize;
 use tokio::sync::RwLock;
 
+use crate::delays::DelayKind;
+use crate::delays::Delays;
 use crate::profile::Profile;
 use crate::profile_value::ProfileValue;
 
@@ -189,6 +191,8 @@ pub struct LogStore {
     node: u64,
     reads: std::sync::Mutex<store_profile::ReadStats>,
     read_bandwidth: crate::byte_rate::ByteRate,
+    /// Where the append, flush and read delays record the time they took.
+    delays: Arc<Delays>,
     #[cfg(feature = "apply-pipeline")]
     pub(crate) pipeline_observer: OnceLock<Arc<crate::apply_pipeline::Observer>>,
 }
@@ -211,9 +215,16 @@ impl LogStore {
             node: 0,
             reads: std::sync::Mutex::new(store_profile::ReadStats::default()),
             read_bandwidth: crate::byte_rate::ByteRate::default(),
+            delays: Arc::default(),
             #[cfg(feature = "apply-pipeline")]
             pipeline_observer: OnceLock::new(),
         }
+    }
+
+    /// Record the time of every delay of this store in `delays`.
+    pub(crate) fn with_delay_record(mut self, delays: Arc<Delays>) -> Self {
+        self.delays = delays;
+        self
     }
 
     /// Create a store that delays append submission and completes flushing asynchronously.
@@ -277,6 +288,8 @@ pub struct StateMachineStore {
     profile: Option<Arc<Profile>>,
     node: u64,
     transactions: std::sync::Mutex<store_profile::DelayStats>,
+    /// Where the apply delays record the time they took.
+    delays: Arc<Delays>,
     #[cfg(test)]
     publication_gate: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     /// Hold a built snapshot before it is published as the current snapshot; the builder holds
@@ -301,6 +314,7 @@ impl StateMachineStore {
             profile: None,
             node: 0,
             transactions: std::sync::Mutex::new(store_profile::DelayStats::default()),
+            delays: Arc::default(),
             #[cfg(test)]
             publication_gate: std::sync::Mutex::new(None),
             #[cfg(test)]
@@ -310,6 +324,12 @@ impl StateMachineStore {
             #[cfg(all(test, feature = "apply-pipeline"))]
             apply_started: std::sync::Mutex::new(None),
         }
+    }
+
+    /// Record the time of every delay of this state machine in `delays`.
+    pub(crate) fn with_delay_record(mut self, delays: Arc<Delays>) -> Self {
+        self.delays = delays;
+        self
     }
 
     /// Sample a write counter and its applied log ID under the same state-machine read lock.
@@ -425,7 +445,7 @@ impl RaftLogReader<TypeConfig> for Arc<LogStore> {
         let result = if cfg!(feature = "realistic-profiles") && self.profile.is_some() {
             self.profiled_read(range, delay).await
         } else {
-            match blocking_delay(delay).await {
+            match self.delays.wait(DelayKind::ApplyRead, delay).await {
                 Ok(()) => Ok(self.read_entries(range).await),
                 Err(error) => Err(error),
             }
@@ -442,7 +462,7 @@ impl RaftLogReader<TypeConfig> for Arc<LogStore> {
         if cfg!(feature = "realistic-profiles") && self.profile.is_some() {
             return self.profiled_read(start..end, delay).await;
         }
-        blocking_delay(delay).await?;
+        self.delays.wait(DelayKind::ReplicationRead, delay).await?;
         Ok(self.read_entries(start..end).await)
     }
 
@@ -573,14 +593,15 @@ impl RaftLogStorage<TypeConfig> for Arc<LogStore> {
             let mut log = self.log.write().await;
             log.extend(entries.into_iter().map(|entry| (entry.index(), entry)));
         }
-        blocking_delay(self.append_delay).await?;
+        self.delays.wait(DelayKind::Append, self.append_delay).await?;
         if self.flush_delay.is_zero() {
             callback.io_completed(Ok(()));
         } else {
             let deadline = tokio::time::Instant::now() + self.flush_delay;
+            let delays = self.delays.clone();
             tokio::spawn(async move {
                 let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-                let flushed = blocking_delay(remaining).await;
+                let flushed = delays.wait(DelayKind::Flush, remaining).await;
                 callback.io_completed(flushed);
             });
         }
@@ -650,11 +671,12 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
         }
 
         if let Some(background) = &self.background_io {
-            blocking_delay(self.apply_entry_delay * entry_count).await?;
+            self.delays.wait(DelayKind::ApplyEntry, self.apply_entry_delay * entry_count).await?;
             let last_applied = sm.last_applied_log;
             drop(sm);
             self.notify_applied(last_applied, entry_count);
-            let persist = blocking_delay(self.apply_io_delay);
+            let (delays, io_delay) = (self.delays.clone(), self.apply_io_delay);
+            let persist = async move { delays.wait(DelayKind::ApplyIo, io_delay).await };
             let respond = move || {
                 for responder in delayed_responders {
                     responder.send(ClientResponse {});
@@ -665,7 +687,7 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
 
         if delayed {
             let delay = self.apply_io_delay + self.apply_entry_delay * entry_count;
-            blocking_delay(delay).await?;
+            self.delays.wait(DelayKind::ApplyIo, delay).await?;
             for responder in delayed_responders {
                 responder.send(ClientResponse {});
             }
@@ -736,7 +758,8 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
 /// Occupy a blocking-pool thread for `delay`, like synchronous storage I/O.
 ///
 /// Unlike `tokio::time::sleep()`, which rounds up to the 1 ms timer tick, this keeps
-/// sub-millisecond delays accurate.
+/// sub-millisecond delays accurate. [`Delays::wait`] does the same and records the time it took;
+/// the delays of realistic profiles use this one.
 pub(crate) async fn blocking_delay(delay: Duration) -> Result<(), io::Error> {
     if delay.is_zero() {
         return Ok(());
