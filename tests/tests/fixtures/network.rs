@@ -55,7 +55,14 @@ impl RaftNetworkFactory<MemConfig> for RaftRouter {
             target,
             owner: self.clone(),
             append_entries_lock: Arc::new(MemConfig::mutex(())),
+            is_heartbeat: false,
         }
+    }
+
+    async fn new_heartbeat_client(&mut self, target: MemNodeId, node: &()) -> Self::Network {
+        let mut client = self.new_client(target, node).await;
+        client.is_heartbeat = true;
+        client
     }
 }
 
@@ -64,6 +71,8 @@ pub struct RaftRouterNetwork {
     target: MemNodeId,
     owner: RaftRouter,
     append_entries_lock: Arc<MutexOf<MemConfig, ()>>,
+    /// Whether `new_heartbeat_client()` created this client.
+    is_heartbeat: bool,
 }
 
 impl RaftNetworkV2<MemConfig> for RaftRouterNetwork {
@@ -154,7 +163,7 @@ impl RaftNetworkV2<MemConfig> for RaftRouterNetwork {
 
         // Response hooks may block while later requests are delivered in order.
         drop(delivery);
-        self.owner.call_rpc_post_hook(rpc, result.clone(), from_id, self.target).await?;
+        self.owner.call_rpc_post_hook(rpc, result.clone(), from_id, self.target, self.is_heartbeat).await?;
         Ok(result)
     }
 
@@ -196,7 +205,7 @@ impl RaftNetworkV2<MemConfig> for RaftRouterNetwork {
             )))
         })?;
 
-        self.owner.call_rpc_post_hook(rpc, resp.clone(), from_id, self.target).await?;
+        self.owner.call_rpc_post_hook(rpc, resp.clone(), from_id, self.target, self.is_heartbeat).await?;
 
         Ok(resp)
     }
@@ -223,7 +232,7 @@ impl RaftNetworkV2<MemConfig> for RaftRouterNetwork {
 
         let request = RpcRequest::PreVote(rpc);
         let response = RpcResponse::PreVote(resp.clone());
-        self.owner.call_rpc_post_hook(request, response, from_id, self.target).await?;
+        self.owner.call_rpc_post_hook(request, response, from_id, self.target, self.is_heartbeat).await?;
 
         Ok(resp)
     }
@@ -247,7 +256,7 @@ impl RaftNetworkV2<MemConfig> for RaftRouterNetwork {
             )))
         })?;
 
-        self.owner.call_rpc_post_hook(rpc, resp.clone(), from_id, self.target).await?;
+        self.owner.call_rpc_post_hook(rpc, resp.clone(), from_id, self.target, self.is_heartbeat).await?;
 
         Ok(resp)
     }
@@ -295,7 +304,9 @@ impl RaftRouterNetwork {
         } else {
             self.deliver_direct_snapshot(node, vote, snapshot.clone()).await?
         };
-        self.owner.call_rpc_post_hook(snapshot, resp.clone(), from_id, self.target).await?;
+        self.owner
+            .call_rpc_post_hook(snapshot, resp.clone(), from_id, self.target, self.is_heartbeat)
+            .await?;
         Ok(resp)
     }
 

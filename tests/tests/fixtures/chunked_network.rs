@@ -62,7 +62,7 @@ impl RaftNetwork<TypeConfig> for ChunkedNetwork {
             RPCError::RemoteError(remote)
         })?;
         let hook_response = InstallSnapshotResponse { vote: response.vote };
-        self.owner.call_rpc_post_hook(rpc, hook_response, from, to).await?;
+        self.owner.call_rpc_post_hook(rpc, hook_response, from, to, false).await?;
         Ok(response)
     }
 

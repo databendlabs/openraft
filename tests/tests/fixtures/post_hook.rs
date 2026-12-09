@@ -23,6 +23,9 @@ pub struct RpcResponseCall {
     pub from: MemNodeId,
     /// Node that produced the response.
     pub to: MemNodeId,
+    /// Whether the request came through a client from `new_heartbeat_client()`, which sends the
+    /// leader's heartbeats.
+    pub is_heartbeat: bool,
 }
 
 /// Stored post-hook. The setter boxes the caller's future into this type.

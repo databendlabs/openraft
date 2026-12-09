@@ -676,6 +676,7 @@ impl RaftRouter {
         response: impl Into<MemRpcResponse>,
         from: MemNodeId,
         to: MemNodeId,
+        is_heartbeat: bool,
     ) -> Result<(), RPCError<MemConfig, E>>
     where
         E: std::error::Error,
@@ -698,6 +699,7 @@ impl RaftRouter {
                 response,
                 from,
                 to,
+                is_heartbeat,
             };
             hook(call)
         };
