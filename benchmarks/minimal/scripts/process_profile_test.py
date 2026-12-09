@@ -149,6 +149,38 @@ class LifecycleTest(unittest.TestCase):
         thread.join(1)
         self.assertFalse(thread.is_alive())
 
+    def test_a_pooled_connection_serves_requests_back_to_back(self):
+        connections = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def setup(self):
+                super().setup()
+                connections.append(self.client_address)
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, *args):
+                return
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        address = "%s:%s" % server.server_address
+        client = profile.Http()
+        for _ in range(3):
+            self.assertEqual({}, client.request(address, "/", None, time.monotonic() + 1))
+        self.assertEqual(1, len(connections), "every request reuses the first connection")
+        client.close_all()
+        server.shutdown()
+        server.server_close()
+        thread.join(1)
+
     def test_incomplete_generator_fails_the_run(self):
         release = threading.Event()
         original = profile.Recorder

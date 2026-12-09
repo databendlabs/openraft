@@ -155,6 +155,10 @@ class Http:
         while True:
             chunk = response.read1(65536)
             if not chunk:
+                # Python 3.11.6 and 3.12.0 leave a response open after read1() has read its whole
+                # body, so the next request on the connection fails with ResponseNotReady; 3.12.3
+                # closes it. Close it here for every version.
+                response.close()
                 return b"".join(chunks)
             chunks.append(chunk)
             with self.lock:
