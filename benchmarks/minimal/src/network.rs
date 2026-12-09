@@ -35,13 +35,15 @@ use openraft::raft::VoteRequest;
 use openraft::raft::VoteResponse;
 use tokio::sync::watch;
 
+use crate::delays::DelayKind;
+use crate::delays::Delays;
+use crate::delays::LinkKind;
 use crate::profile::Profile;
 use crate::store::LogStore;
 use crate::store::NodeId;
 use crate::store::SnapshotData;
 use crate::store::StateMachineStore;
 use crate::store::TypeConfig;
-use crate::store::blocking_delay;
 use crate::store::snapshot_bytes;
 use crate::store::snapshot_data;
 use crate::wire_append::WireAppend;
@@ -81,6 +83,8 @@ pub struct Router {
     machines: Arc<Mutex<BTreeMap<u64, Arc<StateMachineStore>>>>,
     /// The nodes cut off from every other node, one bit per node ID.
     cut: Arc<watch::Sender<u64>>,
+    /// The time each simulated delay of every node and link took.
+    delays: Arc<Delays>,
 }
 
 impl Router {
@@ -101,7 +105,22 @@ impl Router {
             stores: Arc::new(Mutex::new(BTreeMap::new())),
             machines: Arc::new(Mutex::new(BTreeMap::new())),
             cut: Arc::new(watch::Sender::new(0)),
+            delays: Arc::default(),
         }
+    }
+
+    /// The time each simulated delay took since the router started, by what it stands for: its
+    /// count, and the mean, p50 and p99 of the requested delay, of the parts of its actual time and
+    /// of that time. Each stream link also reports the time from taking an item to yielding it.
+    #[openraft::macros::since(version = "0.10.3")]
+    pub fn delay_report(&self) -> serde_json::Value {
+        self.delays.report()
+    }
+
+    /// [`Self::delay_report`] as one line per kind of delay, in µs.
+    #[openraft::macros::since(version = "0.10.3")]
+    pub fn delay_summary(&self) -> String {
+        self.delays.summary()
     }
 
     /// Create a router with simulated log submission, flush, and one-way network delays.
@@ -279,6 +298,7 @@ impl Router {
             let log_store = LogStore::with_delays(self.append_delay, self.flush_delay);
             let log_store = log_store.with_apply_read_delay(self.apply_read_delay);
             let log_store = log_store.with_replication_read_delay(self.replication_read_delay);
+            let log_store = log_store.with_delay_record(self.delays.clone());
             let log_store = match &self.profile {
                 Some(profile) => log_store.with_profile(profile.clone(), *id),
                 None => log_store,
@@ -288,6 +308,7 @@ impl Router {
             let sm = StateMachineStore::new().with_apply_io_delay(self.apply_io_delay);
             let sm = sm.with_apply_entry_delay(self.apply_entry_delay);
             let sm = sm.with_apply_background_io(self.apply_background_io);
+            let sm = sm.with_delay_record(self.delays.clone());
             let sm = match &self.profile {
                 Some(profile) => sm.with_profile(profile.clone(), *id),
                 None => sm,
@@ -368,6 +389,7 @@ impl RaftNetworkFactory<TypeConfig> for Router {
             response_link: self.link(target, self.source),
             capacity: self.profile.as_ref().map_or(PIPELINE_CAPACITY, |profile| profile.link_capacity),
             cut: self.cut.subscribe(),
+            delays: self.delays.clone(),
         }
     }
 }
@@ -384,6 +406,8 @@ pub struct Network {
     capacity: usize,
     /// The nodes cut off by [`Router::cut_off`].
     cut: watch::Receiver<u64>,
+    /// Where the network delays record the time they took.
+    delays: Arc<Delays>,
 }
 
 impl RaftNetworkV2<TypeConfig> for Network {
@@ -478,8 +502,10 @@ impl RaftNetworkV2<TypeConfig> for Network {
         }
         let link = (self.source, self.target);
         // A cut drops the requests on the wire and ends the follower's stream.
-        let requests = until_cut(delayed(input, self.delay), self.cut.clone(), link);
-        let responses = delayed(self.target_raft.stream_append(requests), self.delay);
+        let request_delay = LinkDelay::new(self.delay, LinkKind::Request, &self.delays);
+        let requests = until_cut(delayed(input, request_delay), self.cut.clone(), link);
+        let response_delay = LinkDelay::new(self.delay, LinkKind::Response, &self.delays);
+        let responses = delayed(self.target_raft.stream_append(requests), response_delay);
         let target = self.target;
         let responses =
             responses.map(move |result| result.map_err(|fatal| RPCError::Unreachable(unreachable(target, fatal))));
@@ -585,7 +611,8 @@ impl Network {
     async fn send<T>(&self, value: T) -> Result<T, RPCError<TypeConfig>>
     where T: serde::Serialize + serde::de::DeserializeOwned {
         let Some(link) = &self.request_link else {
-            blocking_delay(self.delay).await.map_err(|error| RPCError::Unreachable(self.unreachable(error)))?;
+            let delayed = self.delays.wait(DelayKind::NetworkRequest, self.delay).await;
+            delayed.map_err(|error| RPCError::Unreachable(self.unreachable(error)))?;
             return Ok(value);
         };
         link.transmit(value).await.map_err(|error| RPCError::Unreachable(self.unreachable(error)))
@@ -594,7 +621,8 @@ impl Network {
     async fn receive<T>(&self, value: T) -> Result<T, RPCError<TypeConfig>>
     where T: serde::Serialize + serde::de::DeserializeOwned {
         let Some(link) = &self.response_link else {
-            blocking_delay(self.delay).await.map_err(|error| RPCError::Unreachable(self.unreachable(error)))?;
+            let delayed = self.delays.wait(DelayKind::NetworkResponse, self.delay).await;
+            delayed.map_err(|error| RPCError::Unreachable(self.unreachable(error)))?;
             return Ok(value);
         };
         link.transmit(value).await.map_err(|error| RPCError::Unreachable(self.unreachable(error)))
@@ -682,14 +710,42 @@ where
     Box::pin(output)
 }
 
+/// The delay of one direction of a streaming link, and where it records the time it took.
+struct LinkDelay {
+    delay: Duration,
+    kind: LinkKind,
+    delays: Arc<Delays>,
+}
+
+impl LinkDelay {
+    fn new(delay: Duration, kind: LinkKind, delays: &Arc<Delays>) -> Self {
+        Self {
+            delay,
+            kind,
+            delays: delays.clone(),
+        }
+    }
+
+    fn wait_kind(&self) -> DelayKind {
+        match self.kind {
+            LinkKind::Request => DelayKind::NetworkRequest,
+            LinkKind::Response => DelayKind::NetworkResponse,
+        }
+    }
+}
+
 /// Deliver every item of `input` `delay` after `input` yields it, like one direction of a
 /// network link with that latency.
 ///
 /// A spawned task pulls `input` as soon as the link has room, up to [`PIPELINE_CAPACITY`] items
 /// in flight, so an item does not wait for the delivery of the items before it. Dropping the
 /// output stops the task, which drops `input`, also while `input` has no item to yield.
-fn delayed<T>(input: impl Stream<Item = T> + Send + 'static, delay: Duration) -> BoxStream<'static, T>
+///
+/// The blocking wait for each item's remaining delay is recorded as a network delay, and the time
+/// from taking each item from `input` until yielding it as a link delay.
+fn delayed<T>(input: impl Stream<Item = T> + Send + 'static, link: LinkDelay) -> BoxStream<'static, T>
 where T: Send + 'static {
+    let delay = link.delay;
     if delay.is_zero() {
         return Box::pin(input);
     }
@@ -706,20 +762,22 @@ where T: Send + 'static {
             let Some(item) = item else {
                 return;
             };
+            let taken = std::time::Instant::now();
             // Wait for room before stamping, so a full link does not shorten the delay.
             let Ok(permit) = tx.reserve().await else {
                 return;
             };
-            permit.send((tokio::time::Instant::now() + delay, item));
+            permit.send((tokio::time::Instant::now() + delay, taken, item));
         }
     });
 
-    let output = stream::unfold(rx, |mut rx| async move {
-        let (deliver_at, item) = rx.recv().await?;
+    let output = stream::unfold((rx, link), |(mut rx, link)| async move {
+        let (deliver_at, taken, item) = rx.recv().await?;
         let remaining = deliver_at.saturating_duration_since(tokio::time::Instant::now());
         // The wait fails only when the runtime is shutting down; end the link then.
-        blocking_delay(remaining).await.ok()?;
-        Some((item, rx))
+        link.delays.wait(link.wait_kind(), remaining).await.ok()?;
+        link.delays.record_link(link.kind, taken, remaining.is_zero());
+        Some((item, (rx, link)))
     });
     Box::pin(output)
 }
@@ -793,7 +851,7 @@ mod tests {
                     Poll::Ready(None)
                 }))
         };
-        let mut output = delayed(input, delay);
+        let mut output = delayed(input, LinkDelay::new(delay, LinkKind::Request, &Arc::default()));
         let mut released = Vec::new();
 
         tracing::info!(
@@ -991,7 +1049,8 @@ mod cancellation_tests {
             request: Some(request),
             dropped: dropped.clone(),
         };
-        let mut output = delayed(input, Duration::from_millis(10));
+        let link = LinkDelay::new(Duration::from_millis(10), LinkKind::Request, &Arc::default());
+        let mut output = delayed(input, link);
 
         tracing::info!("--- deliver the only item: the producer then waits on the idle input");
         {

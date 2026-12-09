@@ -1014,6 +1014,10 @@ async fn do_bench(
             stats.display().human_readable()
         );
     }
+    let delays = router.delay_summary();
+    if !delays.is_empty() {
+        eprintln!("Simulated delays since the cluster started, µs:\n{delays}");
+    }
 
     let total = client_latencies.completed();
     let memory =
@@ -1046,6 +1050,7 @@ async fn do_bench(
         report["catch_up"] = serde_json::to_value(&catch_up)?;
         report["apply_background_io_tasks"] = router.apply_background_io_report();
         report["apply_pipeline"] = serde_json::to_value(apply_pipeline)?;
+        report["delays"] = router.delay_report();
         println!("{report}");
         return Ok(());
     }
@@ -1078,6 +1083,7 @@ async fn do_bench(
         report["apply_background_io_tasks"] = router.apply_background_io_report();
         report["compiled_features"] = compiled_features();
         report["apply_pipeline"] = serde_json::to_value(apply_pipeline)?;
+        report["delays"] = router.delay_report();
         println!("{report}");
         return Ok(());
     }

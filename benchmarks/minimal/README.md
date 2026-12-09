@@ -97,6 +97,15 @@ I/O, and state-machine work per entry. Each delay column models a different cost
 The client responses of an `apply()` call wait for its I/O and entry delays. All delays occupy a
 blocking-pool thread, so they keep sub-millisecond accuracy.
 
+Each delay still takes longer than it asks for: the hand-off to the blocking-pool thread, the
+sleep's overshoot, and the hand-off back. The JSON report's `delays` records, for each kind of
+delay since the cluster started, the requested time and the actual one split into those three
+parts, and, for each direction of a streaming link, the time from taking an item until yielding
+it; the human-readable output prints one line per kind after the stage table. Subtract them from
+a stage to see what Openraft adds; the [delay accuracy
+report](../reports/2026-12-09-minimal-delay-accuracy/report-full.md) does so for the one-client
+rows. Delays of realistic profiles are not recorded.
+
 `make bench_apply_delays` in the repo root reproduces the whole table: it runs
 `scripts/apply_delays.py`, which builds `bench`, runs every row three times under
 `/usr/bin/time`, and prints the table below. `--runs N` changes the number of runs, and
