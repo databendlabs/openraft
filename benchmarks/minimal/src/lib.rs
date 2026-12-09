@@ -22,6 +22,7 @@ mod wire_append;
 mod wire_link;
 
 mod byte_rate;
+mod delays;
 
 #[cfg(feature = "apply-pipeline")]
 #[openraft::macros::since(version = "0.10.1")]
