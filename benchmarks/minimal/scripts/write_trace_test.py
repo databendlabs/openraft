@@ -8,10 +8,12 @@ import write_trace
 ORIGIN = 1_000_000
 
 
-def step(name, index, start, end=None, peer=None):
+def step(name, index, start, end=None, peer=None, task=None):
     item = {"step": name, "first": index, "last": index, "start_ns": start, "end_ns": start if end is None else end}
     if peer is not None:
         item["peer"] = peer
+    if task is not None:
+        item["task"] = task
     return item
 
 
@@ -50,6 +52,57 @@ class WriteTraceTest(unittest.TestCase):
         self.assertEqual(want, {hop: row[hop] for hop in write_trace.HOPS})
         self.assertEqual(900, row["total"])
         self.assertEqual(row["total"], sum(row[hop] for hop in write_trace.HOPS))
+        self.assertNotIn("parts", row, "a run without the part steps has no parts")
+
+    def part_steps(self):
+        """The steps of one write with every part stamped; follower 3 answers first, through
+        replication task 8, while task 7 replicates to follower 2."""
+        o = ORIGIN
+        return {
+            "1": [step("write", 5, o + 110, o + 900), step("append", 5, o + 150), step("apply", 5, o + 800),
+                  step("responded", 5, o + 850),
+                  step("replicate", 5, o + 200, o + 700, peer="2", task=7),
+                  step("replicate", 5, o + 210, o + 600, peer="3", task=8),
+                  step("replication_read", 5, o + 160, o + 170, task=8),
+                  step("replication_read", 5, o + 165, o + 195, task=7),
+                  step("request_encode", 5, o + 202, o + 205, peer="2", task=7),
+                  step("request_encode", 5, o + 212, o + 220, peer="3", task=8),
+                  step("response_decode", 5, o + 590, o + 595, peer="3", task=8)],
+            "2": [step("append", 5, o + 400)],
+            "3": [step("request_decode", 5, o + 300, o + 310), step("append", 5, o + 450),
+                  step("persisted", 5, o + 500), step("response_encode", 5, o + 540, o + 545)],
+        }
+
+    def test_parts_follow_the_quorum_rpc_and_sum_to_their_hops(self):
+        run = self.run_dir(self.part_steps(), [self.write(5, 100, 1000)])
+
+        rows, missing = write_trace.split(run)
+
+        self.assertEqual(0, missing)
+        row = rows[0]
+        want = {"replication_wakeup": 10, "replication_read": 10, "request_build": 40,
+                "request_encode": 10, "request_transport": 80, "request_decode": 10, "follower_intake": 140,
+                "follower_flush": 50, "follower_answer": 40, "response_encode": 5, "response_transport": 45,
+                "response_decode": 10, "state_machine": 50, "response_wakeup": 50}
+        self.assertEqual(want, row["parts"], "the read of task 7, though later, belongs to follower 2's RPC")
+        for hop, parts in write_trace.PARTS.items():
+            self.assertEqual(row[hop], sum(row["parts"][part] for part in parts), hop)
+        summary = write_trace.summarize_parts(rows)
+        self.assertIn("| `rpc_to_follower` | `request_encode` | 0.0 |",
+                      write_trace.parts_markdown(summary, 1, 0))
+
+    def test_a_write_missing_a_part_step_has_no_parts(self):
+        for node, name in (("1", "replication_read"), ("3", "response_encode"), ("1", "responded"),
+                           ("3", "persisted")):
+            with self.subTest(name):
+                steps = self.part_steps()
+                steps[node] = [item for item in steps[node] if item["step"] != name]
+                run = self.run_dir(steps, [self.write(5, 100, 1000)])
+
+                rows, missing = write_trace.split(run)
+
+                self.assertEqual(0, missing, "the hops are still split")
+                self.assertIsNone(rows[0]["parts"])
 
     def test_a_write_outside_the_window_or_without_every_step_is_not_split(self):
         o = ORIGIN

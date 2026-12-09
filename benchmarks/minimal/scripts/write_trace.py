@@ -30,6 +30,27 @@ batch, so these rows are distributions beside the per-append ones. A run whose n
 `flushed` steps, from before the callback was stamped, has `enqueued_to_persisted` in place of
 the two middle stages, and the callback and RaftCore's side only as a difference of means.
 
+When the nodes also stamp the JSON coding of each AppendEntries request and reply in the
+benchmark's RPC client and server, each replication read, and when the state machine is done
+with each entry, it splits four hops of each write into parts that sum to the hop:
+
+  replication_start   replication_wakeup  the leader's append until its replication task reads
+                                          the entries; the read is the last one of the task that
+                                          sent the RPC
+                      replication_read    the read
+                      request_build       the read until the RPC starts
+  rpc_to_follower     request_encode      the RPC start until the client has the request's JSON
+                      request_transport   reqwest, loopback and hyper, up to the follower's decode
+                      request_decode      the follower decodes the request's JSON
+                      follower_intake     Raft::append_entries() until RaftCore submits the append
+  follower_to_reply   follower_flush      the follower's append until its RaftCore handles the flush
+                      follower_answer     RaftCore answers; the RPC handler wakes
+                      response_encode     the follower encodes the reply's JSON
+                      response_transport  hyper, loopback and reqwest, up to the leader's decode
+                      response_decode     the leader decodes the reply's JSON; the RPC returns
+  apply_to_response   state_machine       the state machine applies the entry and sends its response
+                      response_wakeup     the /write handler wakes and returns
+
 Usage: write_trace.py RUN_DIR [--json OUT]
 """
 
@@ -41,6 +62,16 @@ from pathlib import Path
 HOPS = ("client_to_leader", "leader_intake", "replication_start", "rpc_to_follower",
         "follower_to_reply", "reply_to_apply", "apply_to_response", "leader_to_client")
 
+PARTS = {
+    "replication_start": ("replication_wakeup", "replication_read", "request_build"),
+    "rpc_to_follower": ("request_encode", "request_transport", "request_decode", "follower_intake"),
+    "follower_to_reply": ("follower_flush", "follower_answer", "response_encode", "response_transport",
+                          "response_decode"),
+    "apply_to_response": ("state_machine", "response_wakeup"),
+}
+PART_STEPS = ("replication_read", "request_encode", "request_decode", "response_encode", "response_decode",
+              "responded")
+
 
 def first_step_by_index(steps, name):
     """Map each log index to the earliest step `name` that covers it."""
@@ -48,6 +79,16 @@ def first_step_by_index(steps, name):
     for step in sorted((s for s in steps if s["step"] == name), key=lambda s: s["start_ns"]):
         for index in range(step["first"], step["last"] + 1):
             found.setdefault(index, step)
+    return found
+
+
+def steps_by_index(steps, name):
+    """Map each log index to every step `name` that covers it."""
+    found = {}
+    for step in steps:
+        if step["step"] == name:
+            for index in range(step["first"], step["last"] + 1):
+                found.setdefault(index, []).append(step)
     return found
 
 
@@ -76,13 +117,20 @@ def client_writes(run):
 
 
 def split(run):
-    """Return the hops of every traced write, and the count of writes that could not be split."""
+    """Return the hops of every traced write, and the count of writes that could not be split.
+
+    When the nodes stamp the steps of the parts, each row also has `parts`: the parts of four
+    hops, or `None` when a step of a part is missing."""
     traces = json.loads((run / "write-trace.json").read_text())
     nodes = {str(node): trace["steps"] for node, trace in traces.items()}
     writes = {node: first_step_by_index(steps, "write") for node, steps in nodes.items()}
     appends = {node: first_step_by_index(steps, "append") for node, steps in nodes.items()}
     applies = {node: first_step_by_index(steps, "apply") for node, steps in nodes.items()}
     replicates = {node: replicate_by_peer(steps) for node, steps in nodes.items()}
+    detailed = any(step["step"] == "request_decode" for steps in nodes.values() for step in steps)
+    if detailed:
+        detail = {node: {name: steps_by_index(steps, name) for name in PART_STEPS} for node, steps in nodes.items()}
+        persisted = {node: first_step_by_index(steps, "persisted") for node, steps in nodes.items()}
 
     rows, missing = [], 0
     for index, invoked, completed in client_writes(run):
@@ -101,8 +149,47 @@ def split(run):
                   appends[peer][index]["start_ns"], rpc["end_ns"], applies[leader][index]["start_ns"],
                   write["end_ns"], completed]
         hops = {name: stamps[i + 1] - stamps[i] for i, name in enumerate(HOPS)}
-        rows.append({"index": index, "leader": leader, "quorum_follower": peer, "total": completed - invoked, **hops})
+        row = {"index": index, "leader": leader, "quorum_follower": peer, "total": completed - invoked, **hops}
+        if detailed:
+            row["parts"] = split_parts(detail[leader], detail[peer], persisted[peer].get(index), index, rpc, stamps)
+        rows.append(row)
     return rows, missing
+
+
+def split_parts(lead, follow, stored, index, rpc, stamps):
+    """Split four hops of the write at `index` into their parts; `None` when a step is missing.
+
+    `lead` and `follow` are the part steps of the leader and of the follower that answered first,
+    `stored` the follower's `persisted` step, and `stamps` the write's hop boundaries. The leader's
+    steps are those of the replication task that sent `rpc`; the follower's lie within `rpc`."""
+    task = rpc.get("task")
+
+    def within(step):
+        return rpc["start_ns"] <= step["start_ns"] and step["end_ns"] <= rpc["end_ns"]
+
+    def found(steps, name, keep):
+        return [step for step in steps[name].get(index, ()) if keep(step)]
+
+    def sent(step):
+        return step.get("task") == task and within(step)
+
+    reads = found(lead, "replication_read", lambda step: step.get("task") == task and step["end_ns"] <= rpc["start_ns"])
+    encoded, decoded = found(lead, "request_encode", sent), found(lead, "response_decode", sent)
+    received, answered = found(follow, "request_decode", within), found(follow, "response_encode", within)
+    responded = found(lead, "responded", lambda step: step["start_ns"] >= stamps[6])
+    if not (reads and encoded and decoded and received and answered and responded and stored):
+        return None
+    read = max(reads, key=lambda step: step["end_ns"])
+    encode, decode, receive, answer, respond = (min(steps, key=lambda step: step["start_ns"])
+                                                for steps in (encoded, decoded, received, answered, responded))
+    bounds = {
+        "replication_start": (stamps[2], read["start_ns"], read["end_ns"], rpc["start_ns"]),
+        "rpc_to_follower": (rpc["start_ns"], encode["end_ns"], receive["start_ns"], receive["end_ns"], stamps[4]),
+        "follower_to_reply": (stamps[4], stored["start_ns"], answer["start_ns"], answer["end_ns"],
+                              decode["start_ns"], rpc["end_ns"]),
+        "apply_to_response": (stamps[6], respond["start_ns"], stamps[7]),
+    }
+    return {part: edges[i + 1] - edges[i] for hop, edges in bounds.items() for i, part in enumerate(PARTS[hop])}
 
 
 FLUSH_STAGES = ("submit_to_enqueued", "enqueued_to_flushed", "flushed_to_persisted", "submit_to_persisted")
@@ -204,6 +291,29 @@ def summarize(rows):
     return summary
 
 
+def summarize_parts(rows):
+    """p50, p99 and mean µs of each part, over the rows that have parts."""
+    rows = [row["parts"] for row in rows if row.get("parts")]
+    summary = {}
+    for parts in PARTS.values():
+        for name in parts:
+            values = [row[name] for row in rows]
+            summary[name] = {"p50_us": percentile(values, 50) / 1000, "p99_us": percentile(values, 99) / 1000,
+                             "mean_us": sum(values) / len(values) / 1000}
+    return summary
+
+
+def parts_markdown(summary, count, missing):
+    lines = [f"{count} writes split into parts; {missing} lack a step of a part.", "",
+             "| hop | part | p50 µs | p99 µs | mean µs |", "| :-- | :-- | --: | --: | --: |"]
+    for hop, parts in PARTS.items():
+        for i, name in enumerate(parts):
+            item = summary[name]
+            label = f"`{hop}`" if i == 0 else ""
+            lines.append(f"| {label} | `{name}` | {item['p50_us']:,.1f} | {item['p99_us']:,.1f} | {item['mean_us']:,.1f} |")
+    return "\n".join(lines)
+
+
 def markdown(summary, count, missing):
     lines = [f"{count} writes split into hops; {missing} could not be matched to every step.", "",
              "| hop | p50 µs | p99 µs | mean µs | share of mean |", "| :-- | --: | --: | --: | --: |"]
@@ -226,6 +336,16 @@ def main():
     summary = summarize(rows)
     print(markdown(summary, len(rows), missing))
     output = {"summary": summary, "missing": missing, "writes": rows}
+    detailed = [row for row in rows if "parts" in row]
+    split_rows = [row for row in detailed if row["parts"]]
+    if split_rows:
+        parts = summarize_parts(split_rows)
+        print()
+        print(parts_markdown(parts, len(split_rows), len(detailed) - len(split_rows)))
+        output["parts"] = {"summary": parts, "missing": len(detailed) - len(split_rows)}
+    elif detailed:
+        print()
+        print(f"No write could be split into parts: all {len(detailed)} lack a step of a part.")
     split_flush = flush_split(args.run)
     if split_flush is not None:
         appends, unmatched, flush = split_flush

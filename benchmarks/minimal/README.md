@@ -754,9 +754,11 @@ python3 benchmarks/minimal/scripts/process_profile.py --backend wal \
 ```
 
 For persistent state-machine checkpoints, build the same crate with `--features rocks` and
-select `--backend rocks`. The harness reuses example stores, handlers, and RPC servers;
-benchmark probes and fault controls live under `benchmarks/durable`. Both profiles use pooled client connections, the examples' unary
-sequential replication adapter, and ReadIndex authorization. Follower reads add a real HTTP
+select `--backend rocks`. The harness reuses example stores and handlers; benchmark probes and
+fault controls live under `benchmarks/durable`. The WAL profile serves and sends Raft RPCs with
+the benchmark's own copy of `network-v2-http`'s server and client, with the same routes and JSON
+wire format; the RocksDB profile uses its example's. Both profiles use pooled client connections,
+unary sequential replication, and ReadIndex authorization. Follower reads add a real HTTP
 `/get_linearizer` exchange with the leader; per-route body counters expose that traffic.
 These measurements have a different transport and read policy from the in-process controls.
 The WAL profile syncs its log and rebuilds its volatile state machine from retained logs after
@@ -809,6 +811,15 @@ the flush worker's metrics. `write_trace.py` then splits every node's append, fr
 submission to RaftCore handling its flush, into `log-wal`'s `append()`, the flush worker up to the
 callback, and the callback and RaftCore, and sets the worker's queue wait, write and sync beside
 them.
+
+The trace also stamps, on every node, the JSON coding of each AppendEntries request and reply in
+the benchmark's RPC client and server, each read of log replication, with the Tokio task that
+read it, and when the state machine is done with each entry. `write_trace.py` then splits four
+hops into parts that sum to them: `replication_start` into the replication task's wake-up, its
+log read and building the request; `rpc_to_follower` into the request's encoding, the transport,
+its decoding and the follower's intake; `follower_to_reply` into the follower's flush, its answer,
+the reply's encoding, the transport and its decoding; and `apply_to_response` into the state
+machine and the `/write` handler's wake-up. Its docstring defines each part.
 
 The trace compares stamps from different processes, so all nodes and the client must run on one
 host. `--wal-flush-batch-wait-us N` sets how long each WAL node's flush worker waits for more

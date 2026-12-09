@@ -1,19 +1,27 @@
-//! Separate-process benchmark node, reusing example stores and transport adapters.
+//! Separate-process benchmark node, reusing example stores. The WAL backend serves and sends Raft
+//! RPCs with its own copy of `network-v2-http`, which the write trace stamps; the RocksDB backend
+//! uses its example's transport.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::Parser;
 
+#[path = "../../../examples/utils/append_reply.rs"]
+mod append_reply;
 mod benchmark_metrics;
 mod faults;
 mod http_server;
 mod network;
 #[cfg(feature = "rocks")]
 mod rocks;
+mod rpc_client;
+mod rpc_server;
 mod runtime_stats;
 mod slow_apply;
+mod traced_entries;
 mod traced_log;
+mod traced_reader;
 mod wal;
 mod write_trace;
 

@@ -16,6 +16,8 @@ use crate::Options;
 use crate::faults::Faults;
 use crate::http_server::Server;
 use crate::network::Factory;
+use crate::rpc_client;
+use crate::rpc_server;
 use crate::slow_apply::SlowApply;
 use crate::traced_log::TracedLog;
 use crate::write_trace;
@@ -33,7 +35,7 @@ const TRACED_LOG_STAGE_CAPACITY: u64 = 16_384;
 
 pub(crate) async fn run(options: &Options, faults: Arc<Faults>) -> std::io::Result<()> {
     let (app, store) = app(options, faults).await?;
-    let rpc = network_v2_http::Server::new(app.raft.clone()).run(options.raft_addr.clone());
+    let rpc = rpc_server::Server::new(app.raft.clone()).run(options.raft_addr.clone());
     let http = http(app, store, options).run(options.api_addr.clone());
     tokio::try_join!(http, rpc)?;
     Ok(())
@@ -56,7 +58,7 @@ async fn app(options: &Options, faults: Arc<Faults>) -> std::io::Result<(Arc<App
     let log = TracedLog::new(store.clone());
     let data = wal::StateMachineStore::default();
     let machine = SlowApply::new(data.clone(), Duration::from_micros(options.apply_delay_us));
-    let network = Factory::new(network_v2_http::NetworkFactory::new(), faults);
+    let network = Factory::new(rpc_client::NetworkFactory::new()?, faults);
     let raft = openraft::Raft::new(options.id, Arc::new(config), network, log, machine)
         .await
         .map_err(std::io::Error::other)?;

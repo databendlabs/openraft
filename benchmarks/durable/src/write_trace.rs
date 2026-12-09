@@ -8,6 +8,7 @@
 use std::sync::Mutex;
 use std::sync::OnceLock;
 
+use openraft::entry::RaftEntry;
 use serde::Serialize;
 
 /// The most steps one node keeps; later steps are counted as dropped.
@@ -30,6 +31,12 @@ struct Step {
     /// The node a replication step sends to.
     #[serde(skip_serializing_if = "Option::is_none")]
     peer: Option<String>,
+    /// The Tokio task that recorded the step, when it ran in one.
+    ///
+    /// A replication task reads the log and sends the RPC that carries the entries it read, so the
+    /// read of an RPC is the read with the RPC's task.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    task: Option<u64>,
     start_ns: u64,
     end_ns: u64,
 }
@@ -48,13 +55,26 @@ pub(crate) fn now() -> Option<u64> {
     TRACE.get().map(|_| monotonic_ns())
 }
 
+/// The first and last log index of `entries`, or `None` when there are none: a request without
+/// entries, such as a heartbeat, carries no write.
+pub(crate) fn indexes<E>(entries: &[E]) -> Option<(u64, u64)>
+where E: RaftEntry {
+    match (entries.first(), entries.last()) {
+        (Some(first), Some(last)) => Some((first.log_id().index(), last.log_id().index())),
+        _ => None,
+    }
+}
+
 /// Record a step that happened at one instant, `at`, on the host's monotonic clock.
+///
+/// The step happened before this call, so it has no task.
 pub(crate) fn mark_at(step: &'static str, first: u64, last: u64, at: u64) {
     push(Step {
         step,
         first,
         last,
         peer: None,
+        task: None,
         start_ns: at,
         end_ns: at,
     });
@@ -68,6 +88,7 @@ pub(crate) fn mark(step: &'static str, first: u64, last: u64) {
             first,
             last,
             peer: None,
+            task: current_task(),
             start_ns: now,
             end_ns: now,
         });
@@ -84,9 +105,18 @@ pub(crate) fn span(step: &'static str, first: u64, last: u64, peer: Option<&str>
         first,
         last,
         peer: peer.map(str::to_string),
+        task: current_task(),
         start_ns,
         end_ns: monotonic_ns(),
     });
+}
+
+/// The ID of the Tokio task that runs this call, or `None` outside a task, as on `raft-log`'s flush
+/// thread.
+fn current_task() -> Option<u64> {
+    // `tokio::task::Id` shows its number but does not give it out.
+    let id = tokio::task::try_id()?;
+    Some(id.to_string().parse().expect("a Tokio task ID displays as a number"))
 }
 
 fn push(step: Step) {
@@ -170,5 +200,21 @@ mod tests {
         let persisted = steps.iter().find(|step| step["step"] == "persisted" && step["first"] == 9).unwrap();
         assert_eq!(1_234, persisted["start_ns"]);
         assert_eq!(1_234, persisted["end_ns"]);
+        assert!(persisted.get("task").is_none(), "a step recorded afterward has no task");
+    }
+
+    #[tokio::test]
+    async fn a_step_names_the_task_that_recorded_it() {
+        enable();
+        let recorder = tokio::spawn(async {
+            mark("tasked", 11, 11);
+            tokio::task::id().to_string()
+        });
+        let task = recorder.await.unwrap();
+
+        let report = report();
+        let steps = report["steps"].as_array().unwrap();
+        let tasked = steps.iter().find(|step| step["step"] == "tasked").unwrap();
+        assert_eq!(task, tasked["task"].to_string());
     }
 }
