@@ -359,7 +359,7 @@ class Cluster:
         if apply_delay:
             command += ["--apply-delay-us", str(apply_delay)]
         if getattr(self.args, "write_trace", False):
-            command += ["--write-trace"]
+            command += ["--write-trace", "--write-trace-capacity", str(self.args.write_trace_capacity)]
         flush_wait = getattr(self.args, "wal_flush_batch_wait_us", None)
         if flush_wait is not None:
             command += ["--wal-flush-batch-wait-us", str(flush_wait)]
@@ -1130,6 +1130,8 @@ def process_arguments(parser):
                              "[default: raft-log's 1000]")
     parser.add_argument("--write-trace", action="store_true",
                         help="record the steps of each write on every owned WAL node into write-trace.json")
+    parser.add_argument("--write-trace-capacity", type=int, default=16384, metavar="WRITES",
+                        help="writes each node's trace holds, warmup included [default: 16384]")
     parser.add_argument("--node-data-dir", action="append", default=[], metavar="ID=PATH",
                         help="keep owned node ID's log and state in PATH, which must not exist yet; repeatable "
                              "[default: OUTPUT/node-ID/data]")
@@ -1146,7 +1148,8 @@ def reproducibility_arguments(parser):
 
 
 def validate_durations(args, parser):
-    positive = [args.seconds, args.drain, args.request_timeout, args.queue_capacity, args.keys, args.history_capacity]
+    positive = [args.seconds, args.drain, args.request_timeout, args.queue_capacity, args.keys, args.history_capacity,
+                args.write_trace_capacity]
     if not all(math.isfinite(value) and value > 0 for value in positive):
         parser.error("durations, capacities and keys must be positive")
     nonnegative = [args.write_rate, args.read_rate, args.payload_bytes, args.warmup,

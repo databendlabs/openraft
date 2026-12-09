@@ -271,7 +271,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_append_records_its_json_coding_on_both_sides() -> io::Result<()> {
-        write_trace::enable();
+        write_trace::enable(write_trace::DEFAULT_WRITES);
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let node = NodeInfo {
             raft_addr: listener.local_addr()?.to_string(),

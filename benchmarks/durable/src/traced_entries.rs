@@ -59,7 +59,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_entry_is_responded_when_the_next_one_is_asked_for() {
-        write_trace::enable();
+        write_trace::enable(write_trace::DEFAULT_WRITES);
         let entries = [41, 42].map(|index| Ok::<_, io::Error>((blank_ent::<TypeConfig>(1, 1, index), ())));
         let mut traced = TracedEntries::new(futures::stream::iter(entries));
 

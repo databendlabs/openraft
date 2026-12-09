@@ -99,7 +99,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_replication_read_is_recorded_and_an_apply_read_is_not() -> io::Result<()> {
-        write_trace::enable();
+        write_trace::enable(write_trace::DEFAULT_WRITES);
         let mut store = LogStore::<TypeConfig>::default();
         let entries = (31..=33).map(|index| blank_ent::<TypeConfig>(1, 1, index));
         store.blocking_append(entries).await.map_err(io::Error::other)?;

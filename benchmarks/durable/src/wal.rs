@@ -29,10 +29,6 @@ const DEFAULT_FLUSH_BATCH_WAIT_US: u64 = 1_000;
 type Machine = SlowApply<wal::StateMachineStore>;
 type App = app_http::App<TypeConfig, Machine, wal::StateMachineStore>;
 
-/// The ranges of log stages a node keeps with the write trace on: enough for every write of a
-/// traced run, so that each write's Persisted time can be matched.
-const TRACED_LOG_STAGE_CAPACITY: u64 = 16_384;
-
 pub(crate) async fn run(options: &Options, faults: Arc<Faults>) -> std::io::Result<()> {
     let (app, store) = app(options, faults).await?;
     let rpc = rpc_server::Server::new(app.raft.clone()).run(options.raft_addr.clone());
@@ -44,7 +40,9 @@ pub(crate) async fn run(options: &Options, faults: Arc<Faults>) -> std::io::Resu
 async fn app(options: &Options, faults: Arc<Faults>) -> std::io::Result<(Arc<App>, wal::LogStore)> {
     let mut config = wal::example_config();
     if options.write_trace {
-        config.log_stage_capacity = Some(TRACED_LOG_STAGE_CAPACITY);
+        // One range per write of the trace's capacity, so that each traced write's Persisted time
+        // can be matched.
+        config.log_stage_capacity = Some(options.write_trace_capacity);
     }
     let config = config.validate().map_err(std::io::Error::other)?;
     let mut log_config = raft_log::Config::new(options.data_dir.display());

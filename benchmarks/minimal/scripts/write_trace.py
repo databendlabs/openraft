@@ -128,14 +128,14 @@ def trace_problems(run):
     for node, trace in traces.items():
         if trace.get("dropped"):
             problems.append(f"node {node} kept {len(trace['steps']):,} steps and dropped {trace['dropped']:,} more: "
-                            "raise CAPACITY in benchmarks/durable/src/write_trace.rs, or shorten the run")
+                            "raise process_profile.py's --write-trace-capacity, or shorten the run")
     indexes = [index for index, _, _ in client_writes(run)]
     for node, trace in traces.items():
         persisted = [step["first"] for step in trace["steps"] if step["step"] == "persisted"]
         if indexes and persisted and min(persisted) > min(indexes):
             problems.append(f"node {node} kept persisted ranges from index {min(persisted)} on, after the first "
-                            f"measured write, {min(indexes)}: raise TRACED_LOG_STAGE_CAPACITY in "
-                            "benchmarks/durable/src/wal.rs, or shorten the run")
+                            f"measured write, {min(indexes)}: raise process_profile.py's "
+                            "--write-trace-capacity, or shorten the run")
     return problems
 
 

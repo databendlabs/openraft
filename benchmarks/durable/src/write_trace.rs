@@ -1,6 +1,6 @@
 //! Timestamps of the steps of each write on one node, for splitting a write's latency into hops.
 //!
-//! Recording is off until [`enable()`]. Every step is stamped with the host's monotonic clock,
+//! Recording is off until [`enable()`] sets how many writes a node keeps. Every step is stamped with the host's monotonic clock,
 //! `CLOCK_UPTIME_RAW` on macOS and `CLOCK_MONOTONIC` elsewhere, the clock that Python's
 //! `time.monotonic_ns()` reads. Processes on one host can thus be compared step by step without
 //! estimating clock offsets.
@@ -11,14 +11,19 @@ use std::sync::OnceLock;
 use openraft::entry::RaftEntry;
 use serde::Serialize;
 
-/// The most steps one node keeps; later steps are counted as dropped.
-const CAPACITY: usize = 1 << 18;
+/// How many writes a node's trace holds unless `--write-trace-capacity` says otherwise.
+pub(crate) const DEFAULT_WRITES: u64 = 16_384;
+
+/// The steps a node keeps per write of its capacity. A leader of three nodes records 14 per write,
+/// fewer when appends and RPCs carry several.
+const STEPS_PER_WRITE: u64 = 16;
 
 static TRACE: OnceLock<Mutex<Trace>> = OnceLock::new();
 
-#[derive(Default)]
 struct Trace {
     steps: Vec<Step>,
+    /// The most steps this node keeps; later steps are counted as dropped.
+    capacity: usize,
     dropped: u64,
 }
 
@@ -41,9 +46,16 @@ struct Step {
     end_ns: u64,
 }
 
-/// Start recording steps in this process.
-pub(crate) fn enable() {
-    TRACE.get_or_init(Mutex::default);
+/// Start recording steps in this process, keeping those of `writes` writes; a later call keeps the
+/// first capacity.
+pub(crate) fn enable(writes: u64) {
+    TRACE.get_or_init(|| {
+        Mutex::new(Trace {
+            steps: Vec::new(),
+            capacity: usize::try_from(writes.saturating_mul(STEPS_PER_WRITE)).unwrap_or(usize::MAX),
+            dropped: 0,
+        })
+    });
 }
 
 pub(crate) fn enabled() -> bool {
@@ -123,11 +135,16 @@ fn push(step: Step) {
     let Some(trace) = TRACE.get() else {
         return;
     };
-    let mut trace = trace.lock().unwrap();
-    if trace.steps.len() < CAPACITY {
-        trace.steps.push(step);
-    } else {
-        trace.dropped += 1;
+    trace.lock().unwrap().push(step);
+}
+
+impl Trace {
+    fn push(&mut self, step: Step) {
+        if self.steps.len() < self.capacity {
+            self.steps.push(step);
+        } else {
+            self.dropped += 1;
+        }
     }
 }
 
@@ -173,7 +190,7 @@ mod tests {
 
     #[test]
     fn steps_are_kept_once_enabled() {
-        enable();
+        enable(DEFAULT_WRITES);
         let start = now();
         assert!(start.is_some());
         mark("append", 7, 8);
@@ -192,7 +209,7 @@ mod tests {
 
     #[test]
     fn a_step_can_be_recorded_at_a_given_time() {
-        enable();
+        enable(DEFAULT_WRITES);
         mark_at("persisted", 9, 9, 1_234);
 
         let report = report();
@@ -203,9 +220,33 @@ mod tests {
         assert!(persisted.get("task").is_none(), "a step recorded afterward has no task");
     }
 
+    #[test]
+    fn steps_beyond_the_capacity_are_counted_as_dropped() {
+        let mut trace = Trace {
+            steps: Vec::new(),
+            capacity: 2,
+            dropped: 0,
+        };
+        for index in 1..=5 {
+            trace.push(Step {
+                step: "append",
+                first: index,
+                last: index,
+                peer: None,
+                task: None,
+                start_ns: 0,
+                end_ns: 0,
+            });
+        }
+
+        let kept: Vec<u64> = trace.steps.iter().map(|step| step.first).collect();
+        assert_eq!(vec![1, 2], kept, "the first steps are kept");
+        assert_eq!(3, trace.dropped);
+    }
+
     #[tokio::test]
     async fn a_step_names_the_task_that_recorded_it() {
-        enable();
+        enable(DEFAULT_WRITES);
         let recorder = tokio::spawn(async {
             mark("tasked", 11, 11);
             tokio::task::id().to_string()

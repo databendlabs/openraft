@@ -357,6 +357,40 @@ class NodeDataDirTest(unittest.TestCase):
             self.assertIn("target", report["filesystem"])
 
 
+class WriteTraceCapacityTest(unittest.TestCase):
+    parse = NodeDataDirTest.parse
+
+    def node_command(self, root, *options):
+        args = self.parse(root, *options)
+        args.output.mkdir()
+        cluster = profile.Cluster(args, args.output)
+        commands = []
+        with mock.patch.object(cluster, "spawn", lambda node, command, log: commands.append(command)), \
+                mock.patch.object(cluster, "wait"):
+            cluster.start(1)
+        return commands[0]
+
+    def test_a_traced_node_gets_the_capacity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            command = self.node_command(Path(directory), "--write-trace", "--write-trace-capacity", "200000")
+            at = command.index("--write-trace")
+            self.assertEqual(["--write-trace", "--write-trace-capacity", "200000"], command[at:at + 3])
+
+        with tempfile.TemporaryDirectory() as directory:
+            command = self.node_command(Path(directory), "--write-trace")
+            self.assertEqual("16384", command[command.index("--write-trace-capacity") + 1], "the node's default")
+
+        with tempfile.TemporaryDirectory() as directory:
+            command = self.node_command(Path(directory), "--write-trace-capacity", "200000")
+            self.assertNotIn("--write-trace-capacity", command, "an untraced node gets no capacity")
+
+    def test_a_capacity_below_one_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(SystemExit):
+                self.parse(Path(directory), "--write-trace", "--write-trace-capacity", "0")
+            self.assertIn("capacities and keys must be positive", self.error)
+
+
 class CpuTimeTest(unittest.TestCase):
     def test_proc_stat_and_ps_times_are_parsed(self):
         stat = "4242 (bench node) 2) S 1 4242 4242 0 -1 4194304 100 0 0 0 250 75 0 0 20 0 17 0 123 456 789"

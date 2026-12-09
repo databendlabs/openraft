@@ -60,6 +60,11 @@ struct Options {
     /// `/benchmark/write_trace`. Requires the WAL backend.
     #[arg(long)]
     write_trace: bool,
+    /// How many writes the write trace holds: 16 steps on this node and one range of
+    /// runtime stats' log stages per write. Later steps are counted as dropped, older log stages
+    /// evicted.
+    #[arg(long, default_value_t = write_trace::DEFAULT_WRITES, value_parser = clap::value_parser!(u64).range(1..))]
+    write_trace_capacity: u64,
 }
 
 #[tokio::main]
@@ -72,7 +77,7 @@ async fn main() -> std::io::Result<()> {
         .init();
     benchmark_metrics::enable();
     if options.write_trace {
-        write_trace::enable();
+        write_trace::enable(options.write_trace_capacity);
     }
     let faults = faults::Faults::new();
     let node = run(&options, faults.clone());
