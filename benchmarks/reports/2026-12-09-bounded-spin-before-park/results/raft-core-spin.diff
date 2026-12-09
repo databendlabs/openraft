@@ -1,0 +1,103 @@
+diff --git openraft/src/core/raft_core.rs openraft/src/core/raft_core.rs
+index d89407f4b..f3086ef4f 100644
+--- openraft/src/core/raft_core.rs
++++ openraft/src/core/raft_core.rs
+@@ -1528,28 +1528,53 @@ where
+                 self.engine.state.log_progress()
+             );
+ 
+             // In each loop, it does not have to check rx_control and flush metrics for every
+             // RaftMsg processed.
+             // In each loop, the first step is blocking waiting for any message from any channel.
+             // Then if there is any message, process as many as possible to maximize throughput.
+ 
+             // Check shutdown first so that a message flood in `tx_api` won't block shutting down.
+             self.runtime_stats.end_core_busy(busy_since);
+-            let selected = C::select5(
+-                self.rx_control.changed(),
+-                self.notifications.recv(),
+-                self.local_io_completion_rx.changed(),
+-                self.rx_install_snapshot.recv(),
+-                self.rx_api.wait_non_empty(),
+-            )
+-            .await;
++            let selected = 'select: {
++                // Local experiment for #2649, not for merging: poll the inputs for up to
++                // `OPENRAFT_EXP_SPIN_US` before parking, yielding to the other tasks between polls.
++                let spin = exp_spin_window();
++                if !spin.is_zero() {
++                    let until = std::time::Instant::now() + spin;
++                    loop {
++                        let polled = C::select5(
++                            self.rx_control.changed(),
++                            self.notifications.recv(),
++                            self.local_io_completion_rx.changed(),
++                            self.rx_install_snapshot.recv(),
++                            self.rx_api.wait_non_empty(),
++                        )
++                        .now_or_never();
++                        if let Some(selected) = polled {
++                            break 'select selected;
++                        }
++                        if std::time::Instant::now() >= until {
++                            break;
++                        }
++                        ExpYield(false).await;
++                    }
++                }
++                C::select5(
++                    self.rx_control.changed(),
++                    self.notifications.recv(),
++                    self.local_io_completion_rx.changed(),
++                    self.rx_install_snapshot.recv(),
++                    self.rx_api.wait_non_empty(),
++                )
++                .await
++            };
+             busy_since = self.runtime_stats.begin_core_busy();
+             match selected {
+                 Select5::First(Ok(())) => {
+                     // A wake-up: the top of the loop reads the runtime switches again.
+                     tracing::debug!("woken up through rx_control");
+                 }
+ 
+                 Select5::First(Err(_)) => {
+                     tracing::info!("rx_control is closed, shut down");
+                     return Err(Fatal::Stopped);
+@@ -3480,10 +3505,36 @@ mod tests {
+             err.to_string()
+         };
+ 
+         assert_eq!(timeout(VoteRequestKind::Vote), "timeout after 5ms when Vote 1->2");
+         assert_eq!(timeout(VoteRequestKind::PreVote), "timeout after 5ms when PreVote 1->2");
+     }
+ }
+ 
+ #[cfg(test)]
+ mod command_test;
++
++/// Local experiment for #2649: the spin window of `OPENRAFT_EXP_SPIN_US`, zero when unset.
++fn exp_spin_window() -> Duration {
++    static WINDOW: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
++    *WINDOW.get_or_init(|| {
++        let us = std::env::var("OPENRAFT_EXP_SPIN_US").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
++        Duration::from_micros(us)
++    })
++}
++
++/// Local experiment for #2649: return `Pending` once after waking the task, which Tokio runs again
++/// after the tasks already queued, as `tokio::task::yield_now()` does.
++struct ExpYield(bool);
++
++impl Future for ExpYield {
++    type Output = ();
++
++    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
++        if self.0 {
++            return std::task::Poll::Ready(());
++        }
++        self.0 = true;
++        cx.waker().wake_by_ref();
++        std::task::Poll::Pending
++    }
++}
