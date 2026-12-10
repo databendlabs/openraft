@@ -99,6 +99,75 @@ spin   0 us  burst 3 gap  50 us  first(gap 4900 us) polled     0 n  2000 p50   1
 spin   0 us  burst 3 gap 200 us  first(gap 4600 us) polled     0 n  2000 p50   10.2 p90   10.5 p99   10.8 mean   10.3  later polled     2 n  4000 p50    9.7 p90    9.9 p99   10.1 mean    9.8  cpu/msg     9.8 us
 ```
 
+## Wake-up benchmark, bare-metal Linux
+
+AWS c6id.metal; `run-2649.sh` prints the host first.
+
+```text
+== host
+7.0.0-1021-aws
+Model name:                              Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz
+Thread(s) per core:                      2
+Core(s) per socket:                      32
+Socket(s):                               2
+NUMA node(s):                            2
+NUMA node0 CPU(s):                       0-31,64-95
+NUMA node1 CPU(s):                       32-63,96-127
+cpuidle driver: intel_idle
+cpuidle governor: menu
+POLL latency 0 us disabled 0
+C1 latency 1 us disabled 0
+C1E latency 4 us disabled 0
+C6 latency 170 us disabled 0
+cpufreq governor: performance
+ 10:27:14 up 26 min,  1 user,  load average: 1.13, 1.14, 0.49
+spin   0 us  burst 1 gap   0 us  first(gap 5000 us) polled     0 n  2000 p50    5.0 p90    6.7 p99   13.8 mean    5.5  cpu/msg     3.2 us  send late p99 0.2 us
+spin   0 us  burst 3 gap   5 us  first(gap 4990 us) polled     0 n  2000 p50    5.0 p90    6.6 p99   13.7 mean    5.4  later polled   770 n  4000 p50    3.1 p90    3.9 p99    8.3 mean    2.4  cpu/msg     1.9 us  send late p99 0.2 us
+spin   0 us  burst 3 gap  20 us  first(gap 4960 us) polled     0 n  2000 p50    5.2 p90    6.8 p99   13.7 mean    5.6  later polled     0 n  4000 p50    3.6 p90    3.8 p99   10.2 mean    3.7  cpu/msg     2.5 us  send late p99 0.2 us
+spin   0 us  burst 3 gap  50 us  first(gap 4900 us) polled     0 n  2000 p50    5.0 p90    6.6 p99   13.0 mean    5.3  later polled     0 n  4000 p50    3.8 p90    4.1 p99   11.1 mean    3.9  cpu/msg     2.5 us  send late p99 0.2 us
+spin   0 us  burst 3 gap 100 us  first(gap 4800 us) polled     0 n  2000 p50    5.2 p90    6.8 p99   14.0 mean    5.6  later polled     1 n  4000 p50    3.6 p90    3.8 p99    6.1 mean    3.7  cpu/msg     2.5 us  send late p99 0.1 us
+spin   0 us  burst 3 gap 200 us  first(gap 4600 us) polled     0 n  2000 p50    5.0 p90    6.4 p99   13.7 mean    5.4  later polled     0 n  4000 p50    3.6 p90    3.8 p99   11.2 mean    3.7  cpu/msg     2.5 us  send late p99 0.2 us
+spin  10 us  burst 1 gap   0 us  first(gap 5000 us) polled     0 n  2000 p50    5.0 p90   13.5 p99   15.3 mean    7.6  cpu/msg    14.7 us  send late p99 0.3 us
+spin  10 us  burst 3 gap   5 us  first(gap 4990 us) polled     0 n  2000 p50    5.2 p90   13.8 p99   15.7 mean    8.0  later polled  4000 n  4000 p50    0.3 p90    8.7 p99   10.6 mean    2.3  cpu/msg     6.1 us  send late p99 0.3 us
+spin  10 us  burst 3 gap  20 us  first(gap 4960 us) polled     0 n  2000 p50    4.9 p90    6.5 p99   13.4 mean    5.3  later polled    49 n  4000 p50    3.5 p90    3.8 p99    9.6 mean    3.5  cpu/msg    12.4 us  send late p99 0.2 us
+spin  10 us  burst 3 gap  50 us  first(gap 4900 us) polled     0 n  2000 p50    5.0 p90    6.7 p99   13.6 mean    5.5  later polled     0 n  4000 p50    3.6 p90    4.0 p99   11.2 mean    3.9  cpu/msg    12.6 us  send late p99 0.2 us
+spin  10 us  burst 3 gap 100 us  first(gap 4800 us) polled     0 n  2000 p50    4.6 p90    4.8 p99   13.1 mean    4.9  later polled     1 n  4000 p50    3.6 p90    3.9 p99   10.9 mean    3.7  cpu/msg    12.4 us  send late p99 0.2 us
+spin  10 us  burst 3 gap 200 us  first(gap 4600 us) polled     0 n  2000 p50    5.1 p90    6.9 p99   14.1 mean    5.9  later polled     2 n  4000 p50    3.7 p90    4.1 p99   11.7 mean    4.2  cpu/msg    12.9 us  send late p99 0.2 us
+spin  50 us  burst 1 gap   0 us  first(gap 5000 us) polled     0 n  2000 p50    4.8 p90   12.9 p99   14.8 mean    6.4  cpu/msg    54.0 us  send late p99 0.3 us
+spin  50 us  burst 3 gap   5 us  first(gap 4990 us) polled     0 n  2000 p50    5.0 p90   13.3 p99   15.2 mean    7.8  later polled  4000 n  4000 p50    0.3 p90    8.3 p99   10.2 mean    2.2  cpu/msg    19.5 us  send late p99 0.3 us
+spin  50 us  burst 3 gap  20 us  first(gap 4960 us) polled     0 n  2000 p50    5.0 p90   13.3 p99   15.1 mean    7.3  later polled  4000 n  4000 p50    0.2 p90    0.6 p99    0.8 mean    0.3  cpu/msg    29.2 us  send late p99 0.3 us
+spin  50 us  burst 3 gap  50 us  first(gap 4900 us) polled     0 n  2000 p50    5.4 p90   13.8 p99   15.6 mean    7.7  later polled  4000 n  4000 p50    0.3 p90    0.6 p99    0.8 mean    0.3  cpu/msg    49.1 us  send late p99 0.3 us
+spin  50 us  burst 3 gap 100 us  first(gap 4800 us) polled     0 n  2000 p50    5.1 p90   13.8 p99   15.6 mean    7.9  later polled     0 n  4000 p50    3.7 p90   11.1 p99   11.8 mean    5.6  cpu/msg    53.9 us  send late p99 0.3 us
+spin  50 us  burst 3 gap 200 us  first(gap 4600 us) polled     0 n  2000 p50    5.2 p90   13.5 p99   15.5 mean    7.5  later polled     0 n  4000 p50    3.9 p90    4.2 p99   11.6 mean    4.3  cpu/msg    53.2 us  send late p99 0.2 us
+spin 100 us  burst 1 gap   0 us  first(gap 5000 us) polled     0 n  2000 p50    4.7 p90    6.1 p99    6.8 mean    4.9  cpu/msg   102.9 us  send late p99 0.1 us
+spin 100 us  burst 3 gap   5 us  first(gap 4990 us) polled     0 n  2000 p50    5.1 p90    6.4 p99    7.1 mean    5.3  later polled  4000 n  4000 p50    0.2 p90    0.4 p99    2.0 mean    0.4  cpu/msg    36.0 us  send late p99 0.2 us
+spin 100 us  burst 3 gap  20 us  first(gap 4960 us) polled     0 n  2000 p50    4.8 p90    6.3 p99    7.0 mean    5.0  later polled  4000 n  4000 p50    0.2 p90    0.2 p99    0.3 mean    0.2  cpu/msg    46.1 us  send late p99 0.1 us
+spin 100 us  burst 3 gap  50 us  first(gap 4900 us) polled     0 n  2000 p50    5.3 p90    6.7 p99    7.4 mean    5.5  later polled  4000 n  4000 p50    0.2 p90    0.3 p99    0.4 mean    0.2  cpu/msg    66.0 us  send late p99 0.1 us
+spin 100 us  burst 3 gap 100 us  first(gap 4800 us) polled     0 n  2000 p50    4.9 p90    6.6 p99   13.8 mean    5.6  later polled  4000 n  4000 p50    0.2 p90    0.3 p99    0.6 mean    0.2  cpu/msg    99.3 us  send late p99 0.2 us
+spin 100 us  burst 3 gap 200 us  first(gap 4600 us) polled     0 n  2000 p50    5.4 p90   14.0 p99   15.8 mean    7.4  later polled     0 n  4000 p50    3.7 p90   10.2 p99   11.8 mean    4.7  cpu/msg   103.3 us  send late p99 0.2 us
+spin 200 us  burst 1 gap   0 us  first(gap 5000 us) polled     0 n  2000 p50    4.8 p90    6.8 p99   13.8 mean    5.5  cpu/msg   203.4 us  send late p99 0.2 us
+spin 200 us  burst 3 gap   5 us  first(gap 4990 us) polled     0 n  2000 p50    5.2 p90   13.7 p99   15.7 mean    7.3  later polled  4000 n  4000 p50    0.3 p90    8.4 p99   10.6 mean    1.8  cpu/msg    69.6 us  send late p99 0.3 us
+spin 200 us  burst 3 gap  20 us  first(gap 4960 us) polled     0 n  2000 p50    5.2 p90    7.2 p99   14.7 mean    6.1  later polled  4000 n  4000 p50    0.2 p90    0.3 p99    0.7 mean    0.3  cpu/msg    79.3 us  send late p99 0.2 us
+spin 200 us  burst 3 gap  50 us  first(gap 4900 us) polled     0 n  2000 p50    5.2 p90    6.8 p99   13.6 mean    5.6  later polled  4000 n  4000 p50    0.2 p90    0.3 p99    0.6 mean    0.3  cpu/msg    99.2 us  send late p99 0.2 us
+spin 200 us  burst 3 gap 100 us  first(gap 4800 us) polled     0 n  2000 p50    5.0 p90    6.5 p99   13.4 mean    5.4  later polled  4000 n  4000 p50    0.2 p90    0.3 p99    0.5 mean    0.2  cpu/msg   132.6 us  send late p99 0.2 us
+spin 200 us  burst 3 gap 200 us  first(gap 4600 us) polled     0 n  2000 p50    4.9 p90    6.5 p99   13.3 mean    5.3  later polled  4000 n  4000 p50    0.2 p90    0.2 p99    0.6 mean    0.2  cpu/msg   199.4 us  send late p99 0.2 us
+spin inf us  burst 1 gap   0 us  first(gap 5000 us) polled  2000 n  2000 p50    0.3 p90    0.3 p99    0.4 mean    0.3  cpu/msg  4999.7 us  send late p99 0.1 us
+spin inf us  burst 3 gap   5 us  first(gap 4990 us) polled  2000 n  2000 p50    0.3 p90    0.3 p99    0.4 mean    0.3  later polled  4000 n  4000 p50    0.3 p90    0.3 p99    0.3 mean    0.3  cpu/msg  1666.6 us  send late p99 0.1 us
+spin inf us  burst 3 gap  20 us  first(gap 4960 us) polled  2000 n  2000 p50    0.2 p90    0.3 p99    0.3 mean    0.2  later polled  4000 n  4000 p50    0.2 p90    0.3 p99    0.3 mean    0.2  cpu/msg  1666.6 us  send late p99 0.1 us
+spin inf us  burst 3 gap  50 us  first(gap 4900 us) polled  2000 n  2000 p50    0.2 p90    0.3 p99    0.5 mean    0.3  later polled  4000 n  4000 p50    0.2 p90    0.3 p99    0.4 mean    0.2  cpu/msg  1666.6 us  send late p99 0.1 us
+spin inf us  burst 3 gap 100 us  first(gap 4800 us) polled  2000 n  2000 p50    0.3 p90    0.3 p99    0.4 mean    0.3  later polled  4000 n  4000 p50    0.2 p90    0.3 p99    0.3 mean    0.2  cpu/msg  1666.6 us  send late p99 0.1 us
+spin inf us  burst 3 gap 200 us  first(gap 4600 us) polled  2000 n  2000 p50    0.2 p90    0.3 p99    0.3 mean    0.2  later polled  4000 n  4000 p50    0.2 p90    0.2 p99    0.3 mean    0.2  cpu/msg  1666.6 us  send late p99 0.1 us
+ 10:33:14 up 32 min,  1 user,  load average: 0.87, 0.68, 0.47
+every vCPU busy:
+spin   0 us  burst 1 gap   0 us  first(gap 5000 us) polled     0 n  2000 p50   17.9 p90   19.2 p99   20.2 mean   13.3  cpu/msg     5.4 us  send late p99 0.1 us
+spin   0 us  burst 3 gap   5 us  first(gap 4990 us) polled     0 n  2000 p50   17.5 p90   21.1 p99   24.1 mean   18.1  later polled  4000 n  4000 p50   11.0 p90   12.4 p99   17.4 mean   10.1  cpu/msg     1.7 us  send late p99 6.1 us
+spin   0 us  burst 3 gap  20 us  first(gap 4960 us) polled     0 n  2000 p50    4.0 p90   18.7 p99   19.8 mean    7.5  later polled    26 n  4000 p50    3.0 p90   16.4 p99   17.8 mean    5.6  cpu/msg     5.2 us  send late p99 16.1 us
+spin   0 us  burst 3 gap  50 us  first(gap 4900 us) polled     0 n  2000 p50    3.2 p90    4.6 p99   18.9 mean    4.3  later polled    14 n  4000 p50    3.0 p90    3.2 p99   11.8 mean    3.5  cpu/msg     5.4 us  send late p99 0.1 us
+spin   0 us  burst 3 gap 100 us  first(gap 4800 us) polled     0 n  2000 p50   24.0 p90   29.4 p99   33.3 mean   24.9  later polled     8 n  4000 p50   13.5 p90   17.8 p99   18.8 mean   14.6  cpu/msg     4.9 us  send late p99 0.1 us
+spin   0 us  burst 3 gap 200 us  first(gap 4600 us) polled     0 n  2000 p50   17.2 p90   18.3 p99   19.5 mean   17.3  later polled    10 n  4000 p50   11.2 p90   11.9 p99   12.6 mean   11.2  cpu/msg     4.7 us  send late p99 0.1 us
+ 10:34:16 up 33 min,  1 user,  load average: 81.73, 23.97, 8.49
+```
+
 ## Wake-up benchmark, Mac
 
 ```text
