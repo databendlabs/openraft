@@ -1,0 +1,345 @@
+# A write's phases with a real network delay and a real disk
+
+## Summary
+
+- For #2648: three `benchmarks/durable` WAL nodes on an AWS c6id.metal, each node's log on its
+  own instance-store NVMe drive, the Raft RPCs delayed with netem on loopback by 100 µs each way,
+  as within one datacenter, and by 500 µs, as across availability zones. `raft-log`'s flush batch
+  wait at 0 and at its default 1 ms; one client at 200 writes/s, and 16 and 256 clients paced at
+  70% of their saturated rate. Three rounds, each row traced and untraced; every write of every
+  traced run was split into hops, 3.3 million writes.
+- **With one client, Openraft's own phases take 250 to 370 µs of a write at p50**, the HTTP RPC
+  stack and every thread's wake-up included. The rest is netem, 206 or 1,016 µs both ways; the
+  follower's flush worker, 142 to 174 µs, or 1,200 to 1,256 µs with the 1 ms wait; and the
+  client's own HTTP hops, 318 to 362 µs. Openraft is 12 to 28% of a one-client write's mean.
+- **Under load, the largest Openraft phase is waiting for the previous RPC.** The replication
+  task sends one AppendEntries request at a time to each follower, so a new entry waits until the
+  request in flight returns. With 16 clients that took 140 µs at p50 with 100 µs of netem and no
+  flush wait, 446 µs with 500 µs of netem, and 691 and 1,123 µs with the 1 ms wait. The
+  followers sync once per request at every load; the entries per request grow instead.
+- **The request and the reply take 28 to 150 µs each beyond netem** at p50: HTTP, JSON and, for
+  the request, the follower's intake. The request takes 43 to 48 µs with 16 clients, 98 to
+  150 µs with one.
+- **With one client the leader's intake and the request are slower than with 16.** The intake
+  took 10 to 24 µs against 6, and the request 98 to 150 µs beyond netem against 43 to 48. One row varied from 628
+  to 986 µs at p50 between rounds. Disabling the C6 idle state on every CPU did not speed it up.
+- **raft-log's default 1 ms flush wait is the largest part of every row that keeps it**: it holds
+  each follower append 1.14 to 1.15 ms before its sync, and the request in flight with it. The
+  sync itself took 89 to 187 µs at p50.
+- **The driver limits the 256-client rows.** They saturated at 28,800 to 31,000 writes/s in all
+  four profiles, with the driver at 8.1 to 9.0 of its 10 cores. At the paced rates, 70% of that,
+  the driver used about 5.5 cores and the p50 was at most 24% above that of 2,000 writes/s, so
+  the paced rows measure the cluster; #2685 would find the cluster's own limit.
+
+## What was measured
+
+The nodes are the WAL backend of `benchmarks/durable` with `--write-trace` (#2637, #2639, #2647):
+each node stamps every step of each write on the host's monotonic clock, and
+[`write_trace.py`](../../minimal/scripts/write_trace.py) splits each write into eight hops, four
+of them into parts, and each append into its flush stages. #2684 sized each node's trace for the
+run: `--write-trace-capacity` was the run's writes, warmup and drain included, plus 20%.
+
+The Raft RPCs go through netem; nothing else does. [`results/netem.sh`](results/netem.sh) puts a
+`prio` qdisc on `lo` whose band 1 holds a `netem delay` and sends every other packet to a FIFO
+band; u32 filters send a packet to band 1 when its source or destination port is one of the
+nodes' Raft ports, 42001 to 42003, or the echo probe's, 42999. The client's requests to the
+leader and the control traffic are not delayed. [`results/echo_probe.rs`](results/echo_probe.rs)
+times TCP round trips of 64 bytes, one every millisecond, on the probe's port:
+
+| netem | round trip p50 | p99 | added each way |
+| --: | --: | --: | --: |
+| off | 39.9–40.1 µs | 48.0–49.1 µs | |
+| 100 µs | 245.7–253.1 µs | 261.2–262.1 µs | 103 µs |
+| 500 µs | 1,055–1,056 µs | 1,064–1,065 µs | 508 µs |
+
+A write is split into phases, sums of hops and parts, and each phase's external delay is
+subtracted per write:
+
+| phase | hops or parts | external delay, subtracted per write |
+| :-- | :-- | :-- |
+| client HTTP | `client_to_leader`, `leader_to_client` | none: the driver and the leader's `/write` server |
+| leader intake | `leader_intake` | |
+| replication start | `replication_start` | |
+| RPC to follower | `rpc_to_follower` | netem, the probe's added delay each way |
+| follower flush | `follower_flush` | the flush worker: the quorum follower's `enqueued_to_flushed` for the write's append, its wait, write and sync until the callback |
+| reply to leader | `follower_answer` to `response_decode` | netem |
+| commit and apply | `reply_to_apply`, `apply_to_response` | |
+
+What remains of a write without the client's HTTP hops, netem both ways and the flush worker is
+called **Openraft** below: the phases of the leader and the follower, the HTTP RPC stack with
+its JSON, the follower's `append()` call and its RaftCore handling the flush, and every thread's
+wake-up between them. Each value is a percentile over a run's writes; a table cell is the median
+of the three rounds. [`results/analyze_2648.py`](results/analyze_2648.py) computes them, and
+[`results/tables.md`](results/tables.md) holds every round.
+
+## Method
+
+- **Host:** AWS c6id.metal in ap-southeast-1, 2 × Intel Xeon Platinum 8375C, 64 cores, 128
+  CPUs, 256 GiB; Ubuntu 24.04, Linux 7.0.0-1021-aws; `intel_idle` with C1, C1E and C6 enabled,
+  `performance` frequency governor. Four 1.7 TB instance-store NVMe drives, each ext4 with
+  `noatime`: node N's log on drive N − 1, the outputs on the fourth.
+  [`results/host-setup.sh`](results/host-setup.sh) prepares the host.
+- **Pinning:** the three nodes ran on 22 cores of NUMA node 0, both threads of each, and the
+  driver on the other 10 cores of that node.
+- **Build:** `fc83cc58`, with #2684; `nightly-2026-11-20`, release. Each node has 16 Tokio
+  workers; the WAL nodes' HTTP RPC client and server of #2676, one request at a time to each
+  follower.
+- **Driver:** `process_profile.py` under free-threaded Python 3.14.10, writes only, 256-byte
+  payloads on 64 keys.
+- **Rates:** [`results/calibrate-2648.sh`](results/calibrate-2648.sh) offered 2,000, 4,000, …
+  writes/s for 8 s each until a row completed less than 95% of what was offered or its p50
+  exceeded 10 ms; the paced rate is 70% of the most a row completed per second. One client ran
+  at 200 writes/s.
+- **Rows:** netem 100 and 500 µs × flush wait 0 and default × 1, 16 and 256 clients, each traced
+  and untraced; 5 s warmup and 5 s drain, then 30 s measured, or 10 s for traced rows with more
+  than one client. [`results/run-2648.sh`](results/run-2648.sh) runs three rounds, each probing
+  netem first. The probe binary was missing during rounds 1 and 2; the added delay is the median
+  of the round-3 probe and three probes after the grid, which agree within 4 µs.
+- **Control:** after the grid, the one-client rows of both delays with flush wait 0 ran three
+  rounds again with C6 disabled on every CPU ([`results/post-2648.sh`](results/post-2648.sh)).
+- **fsync probe:** #2646's [`fsync_bench.rs`](../2026-12-09-wal-sync-on-shared-disk/results/fsync_bench.rs)
+  on one drive, 6,000 records of 300 bytes every 5 ms.
+
+## Results
+
+### Saturation and the paced rates
+
+With 16 clients a row saturates once every client always has a write outstanding: 16 writes per
+write latency, such as 17,842 writes/s at about 0.9 ms. With 256 clients every profile stopped at 28,800 to 31,000 writes/s, the driver
+then running 8.1 to 9.0 of its 10 cores. At the paced rates the untraced p50 was 0 to 24% above
+the p50 of 2,000 writes/s with 256 clients, and with 16 clients −18 to +22%:
+
+| netem | flush wait | clients | saturated writes/s | driver cores there | leader cores there | paced at | p50 µs at 2,000/s |
+| --: | :-- | --: | --: | --: | --: | --: | --: |
+| 100 µs | 0 | 16 | 17,842 | 3.8 | 1.3 | 12,489 | 753 |
+| 100 µs | 0 | 256 | 31,041 | 9.0 | 1.9 | 21,728 | 819 |
+| 100 µs | default | 16 | 5,543 | 1.3 | 0.4 | 3,880 | 2,883 |
+| 100 µs | default | 256 | 30,092 | 8.7 | 1.5 | 21,064 | 2,883 |
+| 500 µs | 0 | 16 | 7,235 | 1.7 | 0.5 | 5,064 | 2,097 |
+| 500 µs | 0 | 256 | 30,474 | 8.9 | 1.6 | 21,331 | 2,097 |
+| 500 µs | default | 16 | 3,989 | 1.1 | 0.3 | 2,792 | 3,801 |
+| 500 µs | default | 256 | 28,776 | 8.1 | 1.4 | 20,143 | 3,932 |
+
+Every step of the calibration is in [`results/tables.md`](results/tables.md).
+
+### Every row
+
+Untraced latency is the driver's, from each write's scheduled arrival, so it includes the 82 to
+172 µs the driver takes to send; traced latency is the sum of a write's hops, from the send.
+
+| delay | flush wait | clients | writes/s | untraced p50 | untraced p99 | traced p50 | traced p99 | CPU per write, untraced | splits |
+| --: | :-- | --: | --: | --: | --: | --: | --: | --: | --: |
+| 100 µs | 0 | 1 | 200 | 786–1,245 | 1,507–1,704 | 628–986 | 1,192–1,492 | 1,324–1,658 | 18,000 of 18,000 |
+| 100 µs | 0 | 16 | 12,489 | 885–918 | 1,245–1,311 | 810–853 | 1,116–1,202 | 360–363 | 373,804 of 373,804 |
+| 100 µs | 0 | 256 | 21,728 | 983–1,016 | 1,507–1,573 | 949–965 | 1,886–1,910 | 362–364 | 645,123 of 645,123 |
+| 100 µs | default | 1 | 200 | 2,228–2,359 | 2,753 | 1,962–2,079 | 2,387–2,585 | 1,619–2,110 | 18,000 of 18,000 |
+| 100 µs | default | 16 | 3,880 | 2,359–2,490 | 3,277–3,408 | 2,202–2,467 | 3,324–3,614 | 359–367 | 116,400 of 116,400 |
+| 100 µs | default | 256 | 21,064 | 2,884–3,015 | 3,932–4,063 | 2,622–2,714 | 5,228–5,395 | 349 | 631,915 of 631,915 |
+| 500 µs | 0 | 1 | 200 | 2,097–2,228 | 2,490–2,621 | 1,856–1,908 | 2,280–2,330 | 2,170–2,454 | 18,000 of 18,000 |
+| 500 µs | 0 | 16 | 5,064 | 1,966–2,032 | 2,884 | 1,875–1,922 | 2,691–2,724 | 363–367 | 151,920 of 151,920 |
+| 500 µs | 0 | 256 | 21,331 | 2,359–2,490 | 3,277–3,408 | 2,193–2,224 | 4,397–4,458 | 355–356 | 638,807 of 638,807 |
+| 500 µs | default | 1 | 200 | 3,146–3,408 | 3,539–3,670 | 2,996–3,045 | 3,386–3,419 | 2,210–2,461 | 18,000 of 18,000 |
+| 500 µs | default | 16 | 2,792 | 3,801–4,063 | 5,505–5,767 | 3,766–3,917 | 5,404–5,499 | 477–485 | 83,760 of 83,760 |
+| 500 µs | default | 256 | 20,143 | 4,063–4,194 | 5,767–6,029 | 3,909–3,930 | 7,302–7,595 | 348–350 | 604,032 of 604,032 |
+
+### Where a write's time goes
+
+| delay | flush wait | clients | write p50 / p99 | client HTTP p50 | netem, both ways | flush worker p50 | Openraft p50 / p99 | Openraft mean, share of the write's |
+| --: | :-- | --: | --: | --: | --: | --: | --: | --: |
+| 100 µs | 0 | 1 | 893 / 1,429 | 318 | 206 | 142 | 248 / 493 | 242, 28% |
+| 100 µs | 0 | 16 | 811 / 1,127 | 165 | 206 | 130 | 303 / 609 | 323, 38% |
+| 100 µs | 0 | 256 | 949 / 1,895 | 217 | 206 | 135 | 368 / 829 | 406, 38% |
+| 100 µs | default | 1 | 2,025 / 2,489 | 326 | 206 | 1,200 | 305 / 457 | 299, 15% |
+| 100 µs | default | 16 | 2,463 / 3,607 | 172 | 206 | 1,214 | 860 / 1,757 | 883, 35% |
+| 100 µs | default | 256 | 2,624 / 5,298 | 357 | 206 | 1,208 | 822 / 2,168 | 899, 30% |
+| 500 µs | 0 | 1 | 1,882 / 2,315 | 358 | 1,016 | 174 | 332 / 511 | 329, 18% |
+| 500 µs | 0 | 16 | 1,913 / 2,694 | 164 | 1,016 | 134 | 604 / 1,353 | 647, 33% |
+| 500 µs | 0 | 256 | 2,207 / 4,422 | 320 | 1,016 | 156 | 672 / 1,814 | 747, 30% |
+| 500 µs | default | 1 | 3,022 / 3,394 | 362 | 1,016 | 1,256 | 366 / 536 | 366, 12% |
+| 500 µs | default | 16 | 3,845 / 5,450 | 187 | 1,016 | 1,192 | 1,354 / 2,724 | 1,368, 35% |
+| 500 µs | default | 256 | 3,911 / 7,500 | 437 | 1,016 | 1,217 | 1,205 / 2,769 | 1,190, 28% |
+
+The 1 ms flush wait adds 1.13 to 1.14 ms to a one-client write at p50 and 1.65 to 1.93 ms with
+16 or 256 clients, where the replication task waits longer for the request in flight too.
+raft-log holds each follower append 1,142 to 1,152 µs at p50 before it syncs, waiting for more
+writes that, with one request at a time per follower, do not come. With the wait at 0 the flush
+worker takes 127 to 185 µs at p50, 89 to 187 µs of it the sync. Alone on one drive, #2646's
+fsync probe synced 300 bytes that grow a file in 161 µs at p50, 154 µs with three writers, and
+300 bytes that overwrite in place in 66 µs, 35 µs with three.
+
+### Each phase
+
+The four tables give each phase's p50 and p99 with its external delay and the remainder, for each
+delay, flush wait and client count. µs, median of the three rounds.
+
+netem 100 µs each way, flush wait 0; netem added 103 µs each way:
+
+| phase | 1 client p50 / p99 | 16 clients p50 / p99 | 256 clients p50 / p99 |
+| :-- | --: | --: | --: |
+| client HTTP | 318 / 545 | 165 / 269 | 217 / 919 |
+| leader intake | 23.2 / 40.6 | 5.7 / 30.5 | 6.0 / 53.9 |
+| replication start | 49.7 / 73.5 | 140 / 423 | 146 / 497 |
+| &nbsp;&nbsp;of which `replication_wakeup` | 42.8 / 59.9 | 135 / 419 | 138 / 484 |
+| RPC to follower | 209 / 304 | 150 / 169 | 162 / 227 |
+| &nbsp;&nbsp;of which `follower_intake` | 7.5 / 35.3 | 7.1 / 13.3 | 8.0 / 17.0 |
+| &nbsp;&nbsp;netem | 103 | 103 | 103 |
+| &nbsp;&nbsp;remainder | 106 / 201 | 46.6 / 65.6 | 59.2 / 124 |
+| follower flush | 154 / 288 | 149 / 213 | 159 / 226 |
+| &nbsp;&nbsp;flush worker | 142 / 263 | 130 / 190 | 135 / 172 |
+| &nbsp;&nbsp;remainder | 12.1 / 46.8 | 19.2 / 30.0 | 23.7 / 63.2 |
+| reply to leader | 133 / 223 | 137 / 155 | 141 / 164 |
+| &nbsp;&nbsp;netem | 103 | 103 | 103 |
+| &nbsp;&nbsp;remainder | 28.2 / 120 | 33.8 / 51.5 | 38.1 / 60.3 |
+| commit and apply | 23.4 / 86.0 | 54.2 / 97.3 | 75.0 / 192 |
+| &nbsp;&nbsp;of which `response_wakeup` | 2.4 / 10.3 | 7.3 / 21.1 | 11.3 / 39.5 |
+| **write** | **893 / 1,429** | **811 / 1,127** | **949 / 1,895** |
+
+netem 100 µs each way, flush wait default:
+
+| phase | 1 client p50 / p99 | 16 clients p50 / p99 | 256 clients p50 / p99 |
+| :-- | --: | --: | --: |
+| client HTTP | 326 / 557 | 172 / 431 | 357 / 2,247 |
+| leader intake | 24.1 / 44.6 | 5.7 / 19.3 | 5.1 / 85.7 |
+| replication start | 63.0 / 95.0 | 691 / 1,495 | 465 / 1,605 |
+| &nbsp;&nbsp;of which `replication_wakeup` | 46.7 / 83.0 | 687 / 1,490 | 446 / 1,578 |
+| RPC to follower | 253 / 301 | 151 / 294 | 203 / 373 |
+| &nbsp;&nbsp;of which `follower_intake` | 19.7 / 32.9 | 7.5 / 24.8 | 11.6 / 22.0 |
+| &nbsp;&nbsp;netem | 103 | 103 | 103 |
+| &nbsp;&nbsp;remainder | 150 / 194 | 47.5 / 191 | 100 / 269 |
+| follower flush | 1,214 / 1,367 | 1,235 / 1,380 | 1,261 / 1,431 |
+| &nbsp;&nbsp;flush worker | 1,200 / 1,335 | 1,214 / 1,322 | 1,208 / 1,289 |
+| &nbsp;&nbsp;remainder | 18.5 / 42.2 | 21.5 / 63.0 | 52.9 / 166 |
+| reply to leader | 134 / 244 | 137 / 228 | 148 / 180 |
+| &nbsp;&nbsp;netem | 103 | 103 | 103 |
+| &nbsp;&nbsp;remainder | 30.5 / 141 | 33.5 / 125 | 44.7 / 73.2 |
+| commit and apply | 24.1 / 97.9 | 58.7 / 215 | 128 / 384 |
+| &nbsp;&nbsp;of which `response_wakeup` | 2.5 / 13.4 | 9.8 / 28.3 | 20.7 / 63.6 |
+| **write** | **2,025 / 2,489** | **2,463 / 3,607** | **2,624 / 5,298** |
+
+netem 500 µs each way, flush wait 0; netem added 508 µs each way:
+
+| phase | 1 client p50 / p99 | 16 clients p50 / p99 | 256 clients p50 / p99 |
+| :-- | --: | --: | --: |
+| client HTTP | 358 / 579 | 164 / 326 | 320 / 1,846 |
+| leader intake | 23.3 / 33.5 | 5.6 / 20.8 | 5.2 / 79.4 |
+| replication start | 49.4 / 75.7 | 446 / 1,179 | 356 / 1,325 |
+| &nbsp;&nbsp;of which `replication_wakeup` | 42.6 / 63.8 | 441 / 1,175 | 339 / 1,300 |
+| RPC to follower | 606 / 696 | 551 / 575 | 592 / 730 |
+| &nbsp;&nbsp;of which `follower_intake` | 20.6 / 36.6 | 7.1 / 13.9 | 10.6 / 19.9 |
+| &nbsp;&nbsp;netem | 508 | 508 | 508 |
+| &nbsp;&nbsp;remainder | 97.8 / 188 | 43.2 / 67.6 | 84.2 / 222 |
+| follower flush | 207 / 333 | 154 / 210 | 207 / 329 |
+| &nbsp;&nbsp;flush worker | 174 / 296 | 134 / 185 | 156 / 221 |
+| &nbsp;&nbsp;remainder | 29.9 / 54.4 | 20.4 / 34.1 | 47.9 / 130 |
+| reply to leader | 598 / 652 | 537 / 553 | 546 / 576 |
+| &nbsp;&nbsp;netem | 508 | 508 | 508 |
+| &nbsp;&nbsp;remainder | 90.5 / 144 | 28.8 / 45.5 | 38.4 / 67.9 |
+| commit and apply | 74.2 / 123 | 56.1 / 93.6 | 117 / 332 |
+| &nbsp;&nbsp;of which `response_wakeup` | 7.9 / 23.2 | 8.4 / 24.3 | 18.9 / 54.3 |
+| **write** | **1,882 / 2,315** | **1,913 / 2,694** | **2,207 / 4,422** |
+
+netem 500 µs each way, flush wait default:
+
+| phase | 1 client p50 / p99 | 16 clients p50 / p99 | 256 clients p50 / p99 |
+| :-- | --: | --: | --: |
+| client HTTP | 362 / 577 | 187 / 662 | 437 / 3,350 |
+| leader intake | 10.5 / 32.9 | 6.2 / 34.8 | 5.1 / 77.6 |
+| replication start | 21.7 / 70.4 | 1,123 / 2,409 | 787 / 2,217 |
+| &nbsp;&nbsp;of which `replication_wakeup` | 18.1 / 58.2 | 1,117 / 2,400 | 761 / 2,188 |
+| RPC to follower | 620 / 700 | 553 / 709 | 620 / 825 |
+| &nbsp;&nbsp;of which `follower_intake` | 22.0 / 38.9 | 7.5 / 29.3 | 13.2 / 25.2 |
+| &nbsp;&nbsp;netem | 508 | 508 | 508 |
+| &nbsp;&nbsp;remainder | 112 / 192 | 45.6 / 201 | 112 / 317 |
+| follower flush | 1,289 / 1,401 | 1,216 / 1,407 | 1,285 / 1,454 |
+| &nbsp;&nbsp;flush worker | 1,256 / 1,365 | 1,192 / 1,363 | 1,217 / 1,278 |
+| &nbsp;&nbsp;remainder | 32.6 / 54.2 | 24.5 / 69.5 | 70.0 / 184 |
+| reply to leader | 604 / 660 | 542 / 656 | 550 / 577 |
+| &nbsp;&nbsp;netem | 508 | 508 | 508 |
+| &nbsp;&nbsp;remainder | 95.8 / 153 | 34.3 / 148 | 42.6 / 69.3 |
+| commit and apply | 72.8 / 116 | 64.2 / 314 | 154 / 370 |
+| &nbsp;&nbsp;of which `response_wakeup` | 7.8 / 22.3 | 13.1 / 65.7 | 22.5 / 69.2 |
+| **write** | **3,022 / 3,394** | **3,845 / 5,450** | **3,911 / 7,500** |
+
+### Replication start: waiting for the request in flight
+
+`replication_start` runs from the leader's append to its replication task sending the RPC; nearly
+all of it is `replication_wakeup`, until the task reads the entries. With one client the task is
+idle and wakes in 18 to 47 µs at p50. With more clients it is still waiting for the reply to its
+previous request, because the WAL nodes' network sends one AppendEntries at a time per follower,
+through `RaftNetworkV2`'s default `stream_append`. The wait grows with that request's round
+trip:
+
+| netem | flush wait | 16 clients | 256 clients | entries per follower append, 16 / 256 clients |
+| --: | :-- | --: | --: | --: |
+| 100 µs | 0 | 140 | 146 | 5.6–6.1 / 10.8–11.1 |
+| 100 µs | default | 691 | 465 | 5.9–6.1 / 36.3–37.4 |
+| 500 µs | 0 | 446 | 356 | 6.4–6.6 / 30.5–31.5 |
+| 500 µs | default | 1,123 | 787 | 6.7–6.8 / 52.8–53.4 |
+
+p50 µs. The leader appends about one entry at a time, 1.00 to 1.17 per append; each request
+carries what arrived while the previous one was out, so the followers append, and sync, once per
+request, 5.6 to 53 entries at a time. The entries per append are whole-run counts, warmup
+included. The p99 of `replication_start` reached 0.4 to 2.4 ms, about one request's round
+trip.
+
+`RaftNetworkV2::stream_append`'s documentation describes this default and what a streaming
+implementation gains: in the `compio-idle-spin` benchmark, with 500 µs each way over in-process
+channels, it took a lone write from 2,115 to 1,071 µs at p50 and 16 clients from 7,605 to 14,848
+writes/s. The WAL nodes' HTTP RPC client has no streaming implementation.
+
+### One client
+
+With one write every 5 ms, the leader's intake, the request and the client's HTTP hops are
+slower than with 16 clients. At p50 over the profiles, the intake took 10.5 to 24 µs against 5.6
+to 6.2, the request 98 to 150 µs beyond netem against 43 to 48, and the client's HTTP hops 318
+to 362 µs against 164 to 187. The reply and commit and apply were not slower. The
+row with 100 µs of netem and no flush wait varied most between rounds, 628, 893 and 986 µs at
+p50; the other one-client rows stayed within 120 µs.
+
+With C6 disabled on every CPU, the one-client rows were no faster: 986 and 2,002 µs at p50 for the
+two delays, against 893 and 1,882, with 894 to 1,055 and 1,954 to 2,160 µs between rounds.
+Leaving C6 is not what makes them slow; these runs do not show what is. The
+[bounded-spin report](../2026-12-09-bounded-spin-before-park/report-full.md) measured a parked
+thread on this host waking in 5 µs at p50.
+
+### CPU per write
+
+With 16 and 256 clients, the three nodes and the driver used 348 to 485 µs of CPU per write, the
+leader 53 to 122 µs of it. With one client, 1.3 to 2.5 ms, of which the leader 0.6 to 1.1 ms: the
+heartbeats, the replication tasks and the runtimes' idle work spread over 200 writes/s.
+
+### Tracing cost
+
+The trace adds a stamp under one mutex per step. Against the untraced run of the same round, a
+traced run's mean service time was −13 to +11% with one client, +2 to +12% with 16 and +17 to
++23% with 256, at 20,000 to 21,700 writes/s; the 256-client rows overstate each phase somewhat.
+
+## What these numbers do not show
+
+- **A real network.** netem delays packets on loopback by a fixed time, 3 and 8 µs above its
+  setting; there is no NIC, jitter or loss, and the three nodes share one host's CPUs.
+- **The cluster's own throughput limit.** The driver limited the 256-client rows; #2685 moves
+  its load generator into Rust.
+- **A pipelined transport.** One request at a time per follower makes `replication_start` the
+  largest Openraft phase under load. A `stream_append` that keeps several requests in flight
+  would shorten it; it was not tried.
+- **Why one client is slow.** Not the C6 state; the runs do not split it further.
+- **Exact remainders for every part.** netem and the flush worker are subtracted per write; the
+  other phases are percentiles of their own, so their p50s do not add up to the write's.
+- **The raw output.** The traces and histories, 1.3 GB compressed, are not committed.
+
+## Reproduce
+
+On a Linux host with `sch_netem`, four NVMe drives and the scripts of `results/` in `~`:
+
+```sh
+R=benchmarks/reports/2026-12-10-phases-with-network-delay-and-disk/results
+cp $R/* ~ && cd ~
+./host-setup.sh <commit at or after #2684>     # drives at /mnt/nvme0..3, Rust, Python 3.14t
+./calibrate-2648.sh /mnt/nvme3/cal ~/rates.txt  # the paced rates
+./run-2648.sh /mnt/nvme3/r2648 ~/rates.txt 3     # the grid, three rounds
+./post-2648.sh                                   # probes, the C6 control, both tables.md
+```
+
+On the host, `post-2648.sh` waited for the grid to finish, and the C6 control was analyzed by hand
+afterwards; the script here runs after `run-2648.sh` and analyzes both.
