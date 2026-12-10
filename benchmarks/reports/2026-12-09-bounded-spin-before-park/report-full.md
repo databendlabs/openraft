@@ -1,18 +1,23 @@
 # What a bounded spin before parking saves a single write
 
-For #2649, on a Linux VM and a Mac. The bare-metal Linux runs follow in a later commit.
+For #2649, on a Linux VM, bare-metal Linux and a Mac.
 
 ## Summary
 
 - For #2649: a wake-up benchmark whose receiver polls for a bounded window after each message
-  before it blocks, on a Linux VM and a Mac; and a local experiment in which RaftCore polls its
-  inputs for 50, 100 or 200 µs before parking, on three `benchmarks/durable` WAL nodes with one
-  paced client on the VM.
+  before it blocks, on a Linux VM, an AWS bare-metal host and a Mac; and a local experiment in
+  which RaftCore polls its inputs for 50, 100 or 200 µs before parking, on three
+  `benchmarks/durable` WAL nodes with one paced client on the VM.
 - **A spin window helps only a message that arrives after the receiver woke and inside the
   window.** On the VM a thread blocked in `recv()` woke 157 to 159 µs after a lone send at p50.
   The second message of a burst, 50 to 200 µs later, arrived in 0.4 to 0.5 µs when the window
   covered the gap, against 13 to 97 µs without one. A message sent while the receiver was still
   waking for the previous one, 5 or 20 µs later, waited for that wake-up whatever the window.
+- **On bare metal a parked thread wakes in 5 µs, so a window has little to save.** On a
+  c6id.metal a thread blocked in `recv()` woke 5.0 µs after a lone send at p50 and 13.8 µs at
+  p99, against 159 and 295 µs on the VM. A window that covered the gap took the later messages of
+  a burst from 3.1 to 3.9 µs down to 0.2 to 0.3 µs. Keeping every CPU busy slowed the wake-up
+  there to 17.9 µs, the opposite of the VM, where it fell to 2.4 µs.
 - **A window costs its length in CPU per message, idle or not.** A lone message every 5 ms gained
   nothing from any window up to 200 µs; the receiver's CPU per message rose from 21 to 122 µs
   with a 100 µs window and 220 µs with 200.
@@ -23,7 +28,8 @@ For #2649, on a Linux VM and a Mac. The bare-metal Linux runs follow in a later 
   the write, to 372 to 401 µs, because every hand-off of a write got fast, not one.
 - **For Tokio, a spin inside one task is not worth it; for #2609, the runtime-wide window that
   #2652 added to `CompioRuntime` is the form that pays**, as its own reports show, while the
-  messages of a write follow each other within the window.
+  messages of a write follow each other within the window, and on a host whose wake-up is slow:
+  on this bare-metal host a window saves at most about 5 µs per hand-off.
 
 ## What was measured
 
@@ -59,6 +65,10 @@ with windows of 0, 50, 100 and 200 µs on every node, then window 0 beside the b
   and 16 GiB; no `cpuidle` driver, so no guest halt polling, `menu` governor. Load 0.0 to 0.8
   during the wake-up runs, 0.3 to 1.9 during the experiment, except the window-0 runs that
   followed a run with busy loops, which started at up to 5.1.
+- **Bare-metal Linux:** AWS c6id.metal in ap-southeast-1, 2 × Intel Xeon Platinum 8375C,
+  64 cores and 128 CPUs, Ubuntu 24.04, Linux 7.0.0-1021-aws; `intel_idle` with the `menu`
+  governor and the states POLL, C1 (1 µs exit latency), C1E (4 µs) and C6 (170 µs), all enabled;
+  `performance` frequency governor. Nothing else ran; load 1.1 before the runs and 0.9 after.
 - **Mac:** Apple M1 Max, macOS 13.2.1, 16 cores; other applications ran, load 1.2 to 1.9.
 - Build: `rustc -O --edition 2024` for the benchmark; the experiment on `cde63d9e` with #2678's
   commit and the patch, `nightly-2026-11-20`, release.
@@ -104,6 +114,40 @@ The rows of 5 and 20 µs gaps, and window 100 µs with gap 100 µs, agreed.
 With every vCPU busy, a lone message took 2.4 µs, as the WAL append report found. The bursts
 beside the busy loops behaved oddly, the first message waiting about twice the gap, and are left
 out; they are in [`results/tables.md`](results/tables.md).
+
+### Wake-up latency, bare-metal Linux
+
+p50 µs of the later messages of a burst, against the gap before them; the first message of each
+burst took 4.6 to 5.4 µs in every cell with a window below `inf`:
+
+| window | 5 µs | 20 µs | 50 µs | 100 µs | 200 µs | receiver CPU per message, 3-message bursts |
+| --: | --: | --: | --: | --: | --: | --: |
+| 0 | 3.1 | 3.6 | 3.8 | 3.6 | 3.6 | 1.9–2.5 |
+| 10 µs | **0.3** | 3.5 | 3.6 | 3.6 | 3.7 | 6.1–12.9 |
+| 50 µs | **0.3** | **0.2** | **0.3** | 3.7 | 3.9 | 19.5–53.9 |
+| 100 µs | **0.2** | **0.2** | **0.2** | **0.2** | 3.7 | 36.0–103 |
+| 200 µs | **0.3** | **0.2** | **0.2** | **0.2** | **0.2** | 69.6–199 |
+| never blocks | 0.3 | 0.2 | 0.2 | 0.2 | 0.2 | 1,667 |
+
+A lone message every 5 ms, µs:
+
+| window | p50 | p99 | receiver CPU per message |
+| --: | --: | --: | --: |
+| 0 | 5.0 | 13.8 | 3.2 |
+| 10 µs | 5.0 | 15.3 | 14.7 |
+| 50 µs | 4.8 | 14.8 | 54.0 |
+| 100 µs | 4.7 | 6.8 | 103 |
+| 200 µs | 4.8 | 13.8 | 203 |
+| never blocks | 0.3 | 0.4 | 5,000 |
+| 0, every CPU busy | 17.9 | 20.2 | 5.4 |
+
+The receiver wakes in about 5 µs, so every message after it woke was caught by a window at least
+as long as the gap, including the 5 µs gap that no window caught on the VM. A window still costs
+its length per lone message in CPU, now against a wake-up of 5 µs instead of 159. With every CPU
+running a `nice -n 19` loop, the receiver had to preempt one instead of leaving an idle state,
+and the lone message took 17.9 µs; the later messages of the busy bursts took 3.0 to 13.5 µs,
+erratic as on the VM, and are in [`results/tables.md`](results/tables.md). The #2648 rehearsal's
+c6id.8xlarge, a Nitro VM of the same CPU, woke in 10.3 µs at p50 with window 0.
 
 ### Wake-up latency, Mac
 
@@ -159,10 +203,16 @@ measured 3× more writes/s for one client with no network delay, and the gain va
 100 µs network delay on. These results agree with that: a window must outlast the wait between a
 write's messages, and costs CPU while it spins.
 
+How much a window can save depends on how slowly the host wakes a parked thread. The evot VM
+leaves an idle vCPU through the hypervisor, about 150 µs; the bare-metal host leaves C1 or C1E
+in about 5 µs. A write in #2648's bare-metal runs crosses eight hops, each a hand-off to another
+thread or process, so a window there could save some 40 µs of a write that takes 850 µs or more
+at p50 with a 100 µs network delay each way, for its length in CPU on every thread that spins.
+
 ## What these numbers do not show
 
-- **Bare metal.** An idle core may wake in a few µs there, which leaves less for a spin to save;
-  the wake-up benchmark runs on #2648's bare-metal host next.
+- **The experiment on bare metal.** Only the wake-up benchmark ran there; the RaftCore
+  experiment ran on the VM.
 - **Guest halt polling.** The VM has no `cpuidle` driver, so the guest's `haltpoll` cannot be
   tried as a control.
 - **Concurrent writers.** With more writes in flight, threads park less often.
@@ -178,6 +228,11 @@ for spin in 0 10 50 100 200 inf; do
   /tmp/wakeup-bench $spin 5000 2000 1 0
   for gap in 5 20 50 100 200; do /tmp/wakeup-bench $spin 5000 2000 3 $gap; done
 done
+# Window 0 beside one busy loop per CPU:
+for i in $(seq $(nproc)); do nice -n 19 sh -c 'while :; do :; done' & done
+/tmp/wakeup-bench 0 5000 2000 1 0
+for gap in 5 20 50 100 200; do /tmp/wakeup-bench 0 5000 2000 3 $gap; done
+kill $(jobs -p)
 
 # The experiment, from the repository root at #2678 or later:
 git apply -p0 $R/raft-core-spin.diff
