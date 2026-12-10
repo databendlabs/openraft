@@ -784,6 +784,20 @@ The report's `workload.cpu` gives the user and system CPU time of each owned nod
 the driver over the measured window, and per write completed in it: from `/proc` on Linux, and
 from `ps`, at a resolution of 10 ms, elsewhere.
 
+The driver's Python threads limit how many writes per second it can send and time: near 4,000
+with the GIL on a 32-vCPU host. `--load-generator rust` sends the
+writes from `bench-durable-load` instead, which `cargo build --release --manifest-path
+benchmarks/durable/Cargo.toml` builds beside the node; `--load-binary` names another build. It
+runs only the workload phase: the same arrivals, keys, values, queue, retries and history
+sampling, scheduled from the driver's clock origin, on `--clients` Tokio tasks and
+`--load-threads` workers, all CPUs by default. Its outcomes, histograms, history and
+acknowledgements come back through `load.json` into the usual report, with its CPU time counted
+as the driver's. It sends writes only, in the normal scenario, so it needs `--read-rate 0`, and it
+retries on the leader it started with instead of looking for a new one. Its arrivals count from
+the driver's origin, so a run fails if the binary begins after the warmup; the first exec of a new
+build on macOS can take 230 ms. `workload.load_generator` records when it began and which binary
+ran.
+
 `--scenario transfer|crash|partition|restart|snapshot` injects one event during measurement.
 Crash kills and restarts the leader; restart targets a follower. Partition blocks all outgoing
 Raft RPCs, including in-flight snapshots, in both directions around one node. Application HTTP

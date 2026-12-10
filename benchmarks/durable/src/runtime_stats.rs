@@ -65,7 +65,7 @@ where
 
     let stats = raft.runtime_stats().await.map_err(|error| error.to_string())?;
     let now = InstantOf::<C>::now();
-    let now_ns = crate::write_trace::monotonic_ns();
+    let now_ns = crate::clock::monotonic_ns();
     for segment in stats.log_stage.segments() {
         let persisted = segment.values[PERSISTED];
         let ago = now.saturating_duration_since(persisted).as_nanos() as u64;

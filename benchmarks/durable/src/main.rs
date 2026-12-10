@@ -10,6 +10,7 @@ use clap::Parser;
 #[path = "../../../examples/utils/append_reply.rs"]
 mod append_reply;
 mod benchmark_metrics;
+mod clock;
 mod faults;
 mod http_server;
 mod network;

@@ -1,7 +1,7 @@
 //! Timestamps of the steps of each write on one node, for splitting a write's latency into hops.
 //!
-//! Recording is off until [`enable()`] sets how many writes a node keeps. Every step is stamped with the host's monotonic clock,
-//! `CLOCK_UPTIME_RAW` on macOS and `CLOCK_MONOTONIC` elsewhere, the clock that Python's
+//! Recording is off until [`enable()`] sets how many writes a node keeps. Every step is stamped
+//! with the host's monotonic clock, from [`crate::clock`], the clock that Python's
 //! `time.monotonic_ns()` reads. Processes on one host can thus be compared step by step without
 //! estimating clock offsets.
 
@@ -10,6 +10,9 @@ use std::sync::OnceLock;
 
 use openraft::entry::RaftEntry;
 use serde::Serialize;
+
+use crate::clock::CLOCK_NAME;
+use crate::clock::monotonic_ns;
 
 /// How many writes a node's trace holds unless `--write-trace-capacity` says otherwise.
 pub(crate) const DEFAULT_WRITES: u64 = 16_384;
@@ -157,36 +160,9 @@ pub(crate) fn report() -> serde_json::Value {
     serde_json::json!({"clock": CLOCK_NAME, "steps": trace.steps, "dropped": trace.dropped})
 }
 
-#[cfg(target_os = "macos")]
-const CLOCK: libc::clockid_t = libc::CLOCK_UPTIME_RAW;
-#[cfg(target_os = "macos")]
-const CLOCK_NAME: &str = "CLOCK_UPTIME_RAW";
-
-#[cfg(not(target_os = "macos"))]
-const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
-#[cfg(not(target_os = "macos"))]
-const CLOCK_NAME: &str = "CLOCK_MONOTONIC";
-
-/// The current time on the host's monotonic clock, in nanoseconds.
-pub(crate) fn monotonic_ns() -> u64 {
-    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: `time` is a valid `timespec` for the call to write, and `CLOCK` is a clock that
-    // every supported host provides.
-    let result = unsafe { libc::clock_gettime(CLOCK, &mut time) };
-    assert_eq!(0, result, "clock_gettime({CLOCK_NAME}) failed");
-    time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_clock_does_not_go_back() {
-        let first = monotonic_ns();
-        let second = monotonic_ns();
-        assert!(first <= second);
-    }
 
     #[test]
     fn steps_are_kept_once_enabled() {

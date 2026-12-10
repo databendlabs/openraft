@@ -9,6 +9,11 @@ description = "Optional durable-process benchmark harness"
 name = "bench-durable-node"
 path = "src/main.rs"
 
+# The load generator of `process_profile.py --load-generator rust`.
+[[bin]]
+name = "bench-durable-load"
+path = "src/load/main.rs"
+
 [features]
 default = ["runtime-stats"]
 rocks = ["dep:raft-kv-rocksdb"]
@@ -25,6 +30,7 @@ types-kv = { path = "../../examples/types-kv" }
 bytes = "1.0"
 futures = "0.3"
 clap = { version = "4.1", features = ["derive"] }
+flume = { version = "0.11.1", default-features = false, features = ["async"] }
 http-body-util = "0.1"
 hyper = { version = "1.0", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
