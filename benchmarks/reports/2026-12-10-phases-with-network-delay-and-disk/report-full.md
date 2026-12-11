@@ -17,6 +17,10 @@
   request in flight returns. With 16 clients that took 140 µs at p50 with 100 µs of netem and no
   flush wait, 446 µs with 500 µs of netem, and 691 and 1,123 µs with the 1 ms wait. The
   followers sync once per request at every load; the entries per request grow instead.
+- **Streaming AppendEntries removes that wait** ([below](#with-streamed-appendentries), #2694).
+  With 16 clients, replication start fell to 14 to 15 µs at p50, and a write's p50 by 22 to 53%.
+  But each entry then travels and, without a flush wait, syncs alone: the followers synced 0.72
+  to 0.99 times per write instead of 0.16 to 0.18, for 42 to 60% more CPU per write.
 - **The request and the reply take 28 to 150 µs each beyond netem** at p50: HTTP, JSON and, for
   the request, the follower's intake. The request takes 43 to 48 µs with 16 clients, 98 to
   150 µs with one.
@@ -285,7 +289,8 @@ trip.
 `RaftNetworkV2::stream_append`'s documentation describes this default and what a streaming
 implementation gains: in the `compio-idle-spin` benchmark, with 500 µs each way over in-process
 channels, it took a lone write from 2,115 to 1,071 µs at p50 and 16 clients from 7,605 to 14,848
-writes/s. The WAL nodes' HTTP RPC client has no streaming implementation.
+writes/s. [With streamed AppendEntries](#with-streamed-appendentries) measures the WAL nodes after
+#2694 gave them one.
 
 ### One client
 
@@ -314,15 +319,49 @@ The trace adds a stamp under one mutex per step. Against the untraced run of the
 traced run's mean service time was −13 to +11% with one client, +2 to +12% with 16 and +17 to
 +23% with 256, at 20,000 to 21,700 writes/s; the 256-client rows overstate each phase somewhat.
 
+## With streamed AppendEntries
+
+#2694 made the WAL nodes stream AppendEntries: one upgraded HTTP connection per follower session,
+up to 64 requests in flight, into the follower's `Raft::stream_append()`. The 16-client rows ran
+again on a new c6id.metal, set up as above: three rounds, each row once with the node binary
+before #2694 (`seq`, `1e91546c`) and once after it (`stream`, `19f3ff7a`), interleaved, at the
+paced rates above. netem added 103 and 508 µs each way. The `seq` rows matched the grid's within
+one histogram bucket at p50. Every table is in [`results/tables-stream.md`](results/tables-stream.md).
+
+| netem | flush wait | write p50, seq / stream | write p99 | replication start p50 | follower syncs per write | CPU per write |
+| --: | :-- | --: | --: | --: | --: | --: |
+| 100 µs | 0 | 885–918 / 688 | 1,245 / 786 | 136 / 14 | 0.17–0.18 / 0.72–0.75 | 362–363 / 514–516 |
+| 100 µs | default | 2,490–2,621 / 1,180–1,245 | 3,408 / 1,769–1,835 | 720 / 15 | 0.17 / 0.20 | 365–369 / 446–447 |
+| 500 µs | 0 | 1,966 / 1,442 | 2,753–2,884 / 1,507 | 402 / 14 | 0.16 / 0.99 | 366–368 / 585–588 |
+| 500 µs | default | 3,801–3,932 / 1,966–2,228 | 5,505 / 2,753 | 1,086 / 15 | 0.15 / 0.28 | 473–476 / 453–455 |
+
+µs, ranges over the rounds. Write latencies are the untraced driver's; replication start is the
+traced median; CPU is the three nodes' and the driver's.
+
+- **The wait for the request in flight is gone.** Replication start took 14 to 15 µs at p50 in
+  every row, against 136 to 1,086 µs. Openraft's phases took 81 to 129 µs at p50, against 294 to
+  1,319 µs.
+- **A write's p50 fell by 22 to 27% without a flush wait, and by 43 to 53% with the 1 ms wait.**
+  Its p99 fell by 37 to 50%, all medians of the rounds.
+- **Each entry now travels alone.** A request no longer collects the entries that arrive while
+  the previous one is out, so the followers appended 1.0 to 1.1 entries at a time, against 5.5
+  to 6.8. Without a flush wait each append also syncs almost alone, so the CPU per write rose by
+  42 to 60%, mostly on the followers: 73 to 98 µs per write each, against 19 to 21.
+- **raft-log's 1 ms wait now groups appends**: 3.5 to 5.0 per sync, 0.20 to 0.28 syncs per
+  write. The CPU per write changed by +22% and −4%. The follower flush shrank, from 1,232 to 457
+  µs and from 1,220 to 790 µs at p50, because an append that joins a batch already waiting waits
+  less than 1 ms. A write still took 1.81 and 1.55 times as long at p50 as without the wait.
+- **16 clients saturate later.** The search of [Saturation](#saturation-and-the-paced-rates)
+  stopped at 23,339, 9,260, 11,297 and 6,232 writes/s, in the table's order, against 17,842,
+  5,543, 7,235 and 3,989: 1.3 to 1.7 times.
+
 ## What these numbers do not show
 
 - **A real network.** netem delays packets on loopback by a fixed time, 3 and 8 µs above its
   setting; there is no NIC, jitter or loss, and the three nodes share one host's CPUs.
 - **The cluster's own throughput limit.** The driver limited the 256-client rows; #2685 moves
   its load generator into Rust.
-- **A pipelined transport.** One request at a time per follower makes `replication_start` the
-  largest Openraft phase under load. A `stream_append` that keeps several requests in flight
-  would shorten it; it was not tried.
+- **Streaming with 1 or 256 clients.** Only the 16-client rows ran with streamed AppendEntries.
 - **Why one client is slow.** Not the C6 state; the runs do not split it further.
 - **Exact remainders for every part.** netem and the flush worker are subtracted per write; the
   other phases are percentiles of their own, so their p50s do not add up to the write's.
@@ -339,6 +378,17 @@ cp $R/* ~ && cd ~
 ./calibrate-2648.sh /mnt/nvme3/cal ~/rates.txt  # the paced rates
 ./run-2648.sh /mnt/nvme3/r2648 ~/rates.txt 3     # the grid, three rounds
 ./post-2648.sh                                   # probes, the C6 control, both tables.md
+```
+
+The streamed rows need the node binary before #2694 at `~/bin/seq` and after it at
+`~/bin/stream`, with `~/openraft` at or after #2694:
+
+```sh
+./run-stream.sh /mnt/nvme3/rs 3                  # both transports, three rounds
+~/echo_probe 42999 5000 1000 > /mnt/nvme3/rs/echo-d0.txt
+sed 's/for clients in 16 256; do/for clients in 16; do/' calibrate-2648.sh > calibrate-16.sh
+bash calibrate-16.sh /mnt/nvme3/cal-stream ~/rates-stream.txt
+python3 analyze_stream.py /mnt/nvme3/rs --calibration /mnt/nvme3/cal-stream/calibration.tsv > tables-stream.md
 ```
 
 On the host, `post-2648.sh` waited for the grid to finish, and the C6 control was analyzed by hand
