@@ -18,7 +18,8 @@ let log_store = WalLogStore::<TypeConfig>::open("/path/to/raft-log-dir")?;
 ```
 
 `WalLogStore::open_with_config` takes a `raft_log::Config` instead of a directory, which sets the
-chunk size limits and the size of the payload cache that serves reads without touching disk.
+chunk size limits, the size of the payload cache that serves reads without touching disk, and the
+flush wait below.
 
 [raft-kv-log-wal-sm-mem](../raft-kv-log-wal-sm-mem/) is a runnable key-value application built on
 this log store.
@@ -56,3 +57,32 @@ as losing the two above, but `raft-log` unlinks a purged chunk file only after t
 record is on disk. Without the fsync the freed space would wait for the next `append`, and a node
 that stops writing after a purge would never get it back. `purge` queues the fsync and returns
 without waiting for it.
+
+## The flush wait
+
+`raft-log`'s flush worker waits up to `wal.flush_batch_wait`, 1 ms by default, for more writes
+before it syncs, so that one sync covers several appends. Whether the wait pays depends on how the
+leader replicates. Three `benchmarks/durable` nodes on NVMe drives, with 100 or 500 µs of network
+delay each way, [measured both](../../benchmarks/reports/2026-12-10-phases-with-network-delay-and-disk/report-full.md):
+
+- With `RaftNetworkV2`'s default `stream_append()`, one AppendEntries request in flight per
+  follower, no second append reaches a follower while it waits. The wait held each follower append
+  1.14 to 1.15 ms before its sync, the largest part of a write, which took 1.13 to 1.93 ms longer
+  at p50 than with no wait.
+- With a `stream_append()` that streams up to 64 requests, the 1 ms wait grouped 3.5 to 5.0
+  appends per sync, 0.20 to 0.28 syncs per write against 0.72 to 0.99 without it. But a write with
+  16 clients took 1.55 to 1.81 times as long at p50 as with no wait.
+- With the same streaming, a 200 µs wait raised a write's p50 by 9 to 14% over no wait and cut the
+  CPU per write by 14 to 16%. Where each request already carried several entries, with 2 or 4
+  requests in flight, it raised the p50 by 16 to 52% for 7 to 15% less CPU, and with 2 in flight
+  one round fell behind its load.
+
+The examples keep the default. To sync without waiting:
+
+```rust
+let mut config = raft_log::Config::new("/path/to/raft-log-dir");
+config.wal.flush_batch_wait = Some(std::time::Duration::ZERO);
+let log_store = WalLogStore::<TypeConfig>::open_with_config(config)?;
+```
+
+A zero wait still groups the writes already queued when the worker starts a sync.

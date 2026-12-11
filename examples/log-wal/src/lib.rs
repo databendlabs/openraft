@@ -77,7 +77,8 @@ where
     }
 
     /// Open the log with a caller-built [`Config`], which sets the directory,
-    /// the chunk size limits and the payload cache size.
+    /// the chunk size limits, the payload cache size and the flush worker's
+    /// wait for more writes before a sync, `wal.flush_batch_wait`.
     pub fn open_with_config(config: Config) -> Result<Self, io::Error> {
         // `raft_log` creates the lock file in this directory but not the
         // directory itself, so a first start on a fresh path fails without
