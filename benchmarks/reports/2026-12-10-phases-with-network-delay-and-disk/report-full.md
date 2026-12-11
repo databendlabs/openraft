@@ -322,7 +322,18 @@ heartbeats, the replication tasks and the runtimes' idle work spread over 200 wr
 
 The trace adds a stamp under one mutex per step. Against the untraced run of the same round, a
 traced run's mean service time was −13 to +11% with one client, +2 to +12% with 16 and +17 to
-+23% with 256, at 20,000 to 21,700 writes/s; the 256-client rows overstate each phase somewhat.
++23% with 256, at 20,000 to 21,700 writes/s. Little of it is the nodes': with 256 clients their
+CPU per write changed by −1 to +2%, while the driver's rose 5 to 8%, because a traced run also
+kept every write's history, `--history-every 1`, against one write in 128. The increase sat in
+the tail: the 256-client p50 rose 0 to 15% and the p99 55 to 79%.
+
+A later check on a 10-core M1 Max, every node's data on a RAM disk, separates the two
+([`tables-trace-cost.md`](results/tables-trace-cost.md)). With the driver on Python 3.11, at 3,500
+writes/s and 256 clients, keeping every write's history raised the mean service time by a median
+39%, almost all in the tail, without the trace as much as with it. With the Rust load generator,
+at 38,000 writes/s and the default sampling, the trace changed the mean service time by a median
+−1% and the nodes' CPU per write by 0%. The extra time of the traced 256-client rows is thus
+mostly the driver's, not the trace's.
 
 ## With streamed AppendEntries
 
@@ -456,3 +467,16 @@ python3 analyze_cap.py /mnt/nvme3/rc > tables-cap.md
 
 On the host, `post-2648.sh` waited for the grid to finish, and the C6 control was analyzed by hand
 afterwards; the script here runs after `run-2648.sh` and analyzes both.
+
+The tracing-cost check runs on macOS, from a checkout at or after #2688, with
+`cargo build --release --manifest-path benchmarks/durable/Cargo.toml` and a 2 GiB RAM disk:
+
+```sh
+diskutil erasevolume HFS+ orb-ram $(hdiutil attach -nomount ram://4194304)
+R=benchmarks/reports/2026-12-10-phases-with-network-delay-and-disk/results
+B=benchmarks/durable/target/release
+$R/run-trace-cost-rust.sh /tmp/tc-rust $B 9 256 38000      # traced against untraced
+$R/run-trace-cost-rust.sh /tmp/tc-rust $B 3 16 20000
+$R/run-trace-cost-history.sh /tmp/tc-py $B 6 256 3500 python  # history, with and without the trace
+python3 $R/analyze_trace_cost.py /tmp/tc-rust /tmp/tc-py > $R/tables-trace-cost.md
+```
