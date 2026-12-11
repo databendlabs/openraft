@@ -270,6 +270,9 @@ where C: RaftTypeConfig
         let db = self.db.clone();
         std::thread::spawn(move || {
             let res = db.flush_wal(true).map_err(io::Error::other);
+            // Drop this DB handle before the callback reports completion: a caller that then
+            // drops the store can reopen the DB, which stays locked until its last handle drops.
+            drop(db);
             callback.io_completed(res);
         });
 
