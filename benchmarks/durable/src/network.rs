@@ -1,12 +1,19 @@
-//! Fault gates around existing unary HTTP adapters, including complete snapshot transfers.
+//! Fault gates around existing unary HTTP adapters, including complete snapshot transfers, and
+//! around streamed AppendEntries.
 
+use std::collections::VecDeque;
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::Mutex;
 
+use futures::Stream;
+use futures::StreamExt;
 use openraft::OptionalSend;
 use openraft::RaftTypeConfig;
 use openraft::alias::SnapshotOf;
 use openraft::alias::VoteOf;
+use openraft::base::BoxFuture;
+use openraft::base::BoxStream;
 use openraft::entry::RaftEntry;
 use openraft::errors::RPCError;
 use openraft::errors::ReplicationClosed;
@@ -68,6 +75,67 @@ where
     N: RaftNetworkV2<C>,
 {
     type SnapshotData = N::SnapshotData;
+
+    /// Forward the stream to the inner network. Each request's `replicate` step runs from when the
+    /// inner network takes it to when its answer arrives, one answer per request, in order. A
+    /// partition of the link at any time since the stream opened fails it, as it fails a request
+    /// in flight.
+    fn stream_append<'s, S>(
+        &'s mut self,
+        input: S,
+        option: RPCOption,
+    ) -> BoxFuture<'s, Result<BoxStream<'s, Result<AppendResult<C>, RPCError<C>>>, RPCError<C>>>
+    where
+        S: Stream<Item = AppendEntriesRequest<C>> + OptionalSend + Unpin + 'static,
+    {
+        let faults = self.faults.clone();
+        let target = self.target.clone();
+        let generation = faults.generation();
+
+        // The entries of each request taken and when, oldest first, until its answer arrives.
+        let sent = Arc::new(Mutex::new(VecDeque::new()));
+        let taken = sent.clone();
+        let input = input.map(move |request| {
+            let entries = write_trace::indexes(&request.entries);
+            let start = entries.and(write_trace::now());
+            taken.lock().unwrap().push_back((entries, start));
+            request
+        });
+
+        Box::pin(async move {
+            let opening = self.inner.stream_append(input, option);
+            let answers = faults.run_since(&target, generation, opening).await.map_err(unavailable::<C>)??;
+
+            let gated = futures::stream::unfold(Some(answers), move |answers| {
+                let faults = faults.clone();
+                let target = target.clone();
+                let sent = sent.clone();
+                async move {
+                    let mut answers = answers?;
+                    let answer = match faults.run_since(&target, generation, answers.next()).await {
+                        Ok(answer) => answer?,
+                        Err(blocked) => Err(unavailable::<C>(blocked)),
+                    };
+                    // The answer ends the oldest request's RPC; an error ends every request still
+                    // in flight, as it ends a unary request.
+                    let ended = {
+                        let mut sent = sent.lock().unwrap();
+                        let count = if answer.is_ok() { 1.min(sent.len()) } else { sent.len() };
+                        sent.drain(..count).collect::<Vec<_>>()
+                    };
+                    for (entries, start) in ended {
+                        if let Some((first, last)) = entries {
+                            write_trace::span("replicate", first, last, Some(&target), start);
+                        }
+                    }
+                    let rest = answer.is_ok().then_some(answers);
+                    Some((answer, rest))
+                }
+            });
+            let gated: BoxStream<'s, _> = Box::pin(gated);
+            Ok(gated)
+        })
+    }
 
     async fn append_entries(
         &mut self,
@@ -228,6 +296,88 @@ mod tests {
         }
         let released = dropped.load(Ordering::SeqCst);
         assert!(released);
+        Ok(())
+    }
+
+    /// A stream that takes every request and answers none.
+    struct Silent;
+
+    impl RaftNetworkV2<TypeConfig> for Silent {
+        type SnapshotData = Cursor<Vec<u8>>;
+
+        fn stream_append<'s, S>(
+            &'s mut self,
+            input: S,
+            _: RPCOption,
+        ) -> BoxFuture<
+            's,
+            Result<BoxStream<'s, Result<AppendResult<TypeConfig>, RPCError<TypeConfig>>>, RPCError<TypeConfig>>,
+        >
+        where
+            S: Stream<Item = AppendEntriesRequest<TypeConfig>> + OptionalSend + Unpin + 'static,
+        {
+            let answers = input.filter_map(|_| std::future::ready(None));
+            let answers: BoxStream<'s, _> = Box::pin(answers.chain(futures::stream::pending()));
+            Box::pin(std::future::ready(Ok(answers)))
+        }
+
+        async fn append_entries(
+            &mut self,
+            _: AppendEntriesRequest<TypeConfig>,
+            _: RPCOption,
+        ) -> Result<AppendResult<TypeConfig>, RPCError<TypeConfig>> {
+            Err(unavailable(io::Error::other("stream-only fixture")))
+        }
+
+        async fn vote(
+            &mut self,
+            _: VoteRequest<TypeConfig>,
+            _: RPCOption,
+        ) -> Result<VoteResponse<TypeConfig>, RPCError<TypeConfig>> {
+            Err(unavailable(io::Error::other("stream-only fixture")))
+        }
+
+        async fn full_snapshot(
+            &mut self,
+            _: VoteOf<TypeConfig>,
+            _: SnapshotOf<TypeConfig, Self::SnapshotData>,
+            _: impl Future<Output = ReplicationClosed> + OptionalSend + 'static,
+            _: RPCOption,
+        ) -> Result<SnapshotResponse<TypeConfig>, StreamingError<TypeConfig>> {
+            Err(StreamingError::Unreachable(Unreachable::new(&io::Error::other(
+                "stream-only fixture",
+            ))))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_partition_fails_an_open_stream() -> io::Result<()> {
+        let faults = Faults::new();
+        let mut network = Network {
+            inner: Silent,
+            target: "2".into(),
+            faults: faults.clone(),
+        };
+        let option = RPCOption::new(Duration::from_secs(60));
+        let input = futures::stream::pending::<AppendEntriesRequest<TypeConfig>>();
+        let mut answers = network.stream_append(input, option).await.map_err(io::Error::other)?;
+
+        tracing::info!("the stream waits for an answer; cut the link to node 2, then heal it");
+        {
+            let waiting = futures::FutureExt::now_or_never(answers.next());
+            assert!(waiting.is_none(), "no answer yet");
+            faults.partition(std::collections::BTreeSet::from(["2".to_string()]));
+            faults.partition(std::collections::BTreeSet::new());
+        }
+
+        tracing::info!("the stream fails, though the link is healed now, then ends");
+        {
+            let failed = tokio::time::timeout(Duration::from_secs(5), answers.next()).await?;
+            let unreachable = matches!(failed, Some(Err(RPCError::Unreachable(_))));
+            assert!(unreachable, "expect an Unreachable error, got {failed:?}");
+            let after = answers.next().await;
+            assert!(after.is_none(), "the stream ends after its error");
+        }
         Ok(())
     }
 }

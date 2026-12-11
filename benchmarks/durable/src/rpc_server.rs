@@ -1,18 +1,23 @@
 //! The Raft RPC server of a WAL node.
 //!
 //! A copy of `network_v2_http::Server`, with the same routes, body limits and JSON wire format, so
-//! that the transport costs what it cost in the earlier reports. The copy adds what the benchmark
+//! that the transport costs what it cost in the earlier reports, plus [`append_stream::PATH`],
+//! which serves a streamed AppendEntries session. The copy adds what the benchmark
 //! measures and the example leaves out to stay short: with the write trace on, an AppendEntries
 //! request that carries entries records a `request_decode` step, while its JSON is decoded, and a
 //! `response_encode` step, while the reply's JSON is encoded.
 
+use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::error::Error;
 use std::fmt::Display;
 use std::io::Cursor;
 use std::sync::Arc;
+use std::sync::Mutex as StdMutex;
 
 use bytes::Bytes;
+use futures::SinkExt;
+use futures::StreamExt;
 use http_body_util::BodyExt;
 use http_body_util::Full;
 use http_body_util::LengthLimitError;
@@ -37,8 +42,11 @@ use openraft::raft::TransferLeaderResponse;
 use openraft::storage::RaftStateMachine;
 use serde::Serialize;
 use tokio::net::TcpListener;
+use tokio_util::codec::FramedRead;
+use tokio_util::codec::FramedWrite;
 
 use crate::append_reply::AppendReply;
+use crate::append_stream;
 use crate::write_trace;
 
 /// The body limit of every RPC except a full snapshot, 16 MiB, as in the example.
@@ -73,13 +81,18 @@ where
         let server = Arc::new(self);
         loop {
             let (stream, _) = listener.accept().await?;
+            // A streamed session writes many small replies; Nagle's algorithm would hold each one
+            // back until the previous one is acknowledged.
+            if let Err(e) = stream.set_nodelay(true) {
+                log::warn!("TCP_NODELAY: {}", e);
+            }
             let io = TokioIo::new(stream);
             let server = server.clone();
 
             tokio::spawn(async move {
                 let service = service_fn(move |req: Request<Incoming>| handle(server.clone(), req));
 
-                if let Err(e) = http1::Builder::new().serve_connection(io, service).await {
+                if let Err(e) = http1::Builder::new().serve_connection(io, service).with_upgrades().await {
                     log::warn!("HTTP connection error: {}", e);
                 }
             });
@@ -120,13 +133,34 @@ impl Route {
 }
 
 /// Resolve the route of `req`, then read at most that route's body limit of its body.
-async fn handle<C, SM, B>(server: Arc<Server<C, SM>>, req: Request<B>) -> Result<Response<Full<Bytes>>, Infallible>
+async fn handle<C, SM, B>(server: Arc<Server<C, SM>>, mut req: Request<B>) -> Result<Response<Full<Bytes>>, Infallible>
 where
     C: RaftTypeConfig,
     SM: RaftStateMachine<C, SnapshotData = Cursor<Vec<u8>>> + 'static,
     B: Body,
     B::Error: Into<Box<dyn Error + Send + Sync>>,
 {
+    if req.uri().path() == append_stream::PATH && req.method() == Method::POST {
+        let upgrade = req.headers().get(header::UPGRADE).map(HeaderValue::as_bytes);
+        if upgrade != Some(append_stream::PROTOCOL.as_bytes()) {
+            let message = format!("{} needs `Upgrade: {}`", append_stream::PATH, append_stream::PROTOCOL);
+            return Ok(error_response(StatusCode::BAD_REQUEST, message));
+        }
+        let upgrading = hyper::upgrade::on(&mut req);
+        let raft = server.raft.clone();
+        tokio::spawn(async move {
+            match upgrading.await {
+                Ok(upgraded) => serve_append_stream(raft, TokioIo::new(upgraded)).await,
+                Err(e) => log::warn!("{} upgrade failed: {}", append_stream::PATH, e),
+            }
+        });
+        let mut resp = Response::new(Full::new(Bytes::new()));
+        *resp.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
+        resp.headers_mut().insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
+        resp.headers_mut().insert(header::UPGRADE, HeaderValue::from_static(append_stream::PROTOCOL));
+        return Ok(resp);
+    }
+
     let route = match Route::of(req.uri().path()) {
         Some(route) if req.method() == Method::POST => route,
         _ => return Ok(error_response(StatusCode::NOT_FOUND, "not found")),
@@ -215,6 +249,71 @@ where T: Serialize {
         Ok(body) => response(StatusCode::OK, "application/json", Bytes::from(body)),
         Err(e) => internal_server_error(e),
     }
+}
+
+/// Serve one streamed AppendEntries session on `io`, see [`append_stream`]: pass each request to
+/// `Raft::stream_append()` and write its answers in order, until the leader stops sending and
+/// every request it sent is answered, or the connection or Raft fails.
+async fn serve_append_stream<C, SM, IO>(raft: Arc<openraft::Raft<C, SM>>, io: IO)
+where
+    C: RaftTypeConfig,
+    SM: RaftStateMachine<C>,
+    IO: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + 'static,
+{
+    let (read, write) = tokio::io::split(io);
+    let mut answers_out = FramedWrite::new(write, append_stream::codec());
+
+    // The entries of each request read, oldest first, until its answer is written, so that the
+    // answer's encoding is recorded under the request's indexes.
+    let received = Arc::new(StdMutex::new(VecDeque::new()));
+    let decoded = received.clone();
+    let frames = FramedRead::new(read, append_stream::codec());
+    let requests = futures::stream::unfold((frames, decoded), |(mut frames, decoded)| async move {
+        let frame = match frames.next().await? {
+            Ok(frame) => frame,
+            Err(e) => {
+                log::warn!("{} read error: {}", append_stream::PATH, e);
+                return None;
+            }
+        };
+        let decoding = write_trace::now();
+        let request: AppendEntriesRequest<C> = match serde_json::from_slice(&frame) {
+            Ok(request) => request,
+            Err(e) => {
+                log::warn!("{} bad request: {}", append_stream::PATH, e);
+                return None;
+            }
+        };
+        let entries = write_trace::indexes(&request.entries);
+        if let Some((first, last)) = entries {
+            write_trace::span("request_decode", first, last, None, decoding);
+        }
+        decoded.lock().unwrap().push_back(entries);
+        Some((request, (frames, decoded)))
+    });
+
+    let answers = raft.stream_append(requests);
+    tokio::pin!(answers);
+    while let Some(answer) = answers.next().await {
+        let entries = received.lock().unwrap().pop_front().flatten();
+        let encoding = entries.and(write_trace::now());
+        let answer: Result<AppendReply<C>, RaftError<C>> = answer.map(AppendReply::from).map_err(RaftError::Fatal);
+        let body = match serde_json::to_vec(&answer) {
+            Ok(body) => body,
+            Err(e) => {
+                log::warn!("{} cannot encode an answer: {}", append_stream::PATH, e);
+                return;
+            }
+        };
+        if let Some((first, last)) = entries {
+            write_trace::span("response_encode", first, last, None, encoding);
+        }
+        if let Err(e) = answers_out.send(Bytes::from(body)).await {
+            log::warn!("{} write error: {}", append_stream::PATH, e);
+            return;
+        }
+    }
+    SinkExt::<Bytes>::close(&mut answers_out).await.ok();
 }
 
 fn bad_request(e: impl Display) -> Response<Full<Bytes>> {
@@ -331,6 +430,76 @@ mod tests {
             let Ok(response) = handle(server.clone(), request).await;
             assert_eq!(StatusCode::NOT_FOUND, response.status());
         }
+        server.raft.shutdown().await.map_err(io::Error::other)?;
+        Ok(())
+    }
+
+    /// A request of the leader at vote (1, 2) whose entries are `first..=last`, after `first - 1`.
+    fn request_of(first: u64, last: u64) -> AppendEntriesRequest<TypeConfig> {
+        AppendEntriesRequest {
+            vote: openraft::impls::Vote::new_committed(1, 2),
+            prev_log_id: first.checked_sub(1).map(|prev| log_id::<TypeConfig>(1, 2, prev)),
+            entries: (first..=last).map(|index| blank_ent::<TypeConfig>(1, 2, index)).collect(),
+            leader_commit: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stream_answers_each_request_in_order_and_records_its_coding() -> io::Result<()> {
+        write_trace::enable(write_trace::DEFAULT_WRITES);
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let node = NodeInfo {
+            raft_addr: listener.local_addr()?.to_string(),
+            data: String::new(),
+        };
+        let raft = follower().await?;
+        let serving = tokio::spawn(Server::new(raft.clone()).run_listener(listener));
+
+        tracing::info!("stream entries 0 to 3 in three requests to node 1, and end the requests");
+        {
+            // No request holds index 0 alone, which the unary test above looks for.
+            let input = futures::stream::iter([request_of(0, 1), request_of(2, 2), request_of(3, 3)]);
+            let mut client = RaftNetworkFactory::<TypeConfig>::new_client(&mut NetworkFactory::new()?, 1, &node).await;
+            let option = RPCOption::new(Duration::from_secs(5));
+            let replies = client.stream_append(input, option).await.map_err(io::Error::other)?;
+            let replies: Vec<_> = replies.map(|reply| reply.map_err(|e| e.to_string())).collect().await;
+
+            let accepted = |index| Ok(Ok(Some(log_id::<TypeConfig>(1, 2, index))));
+            assert_eq!(
+                vec![accepted(1), accepted(2), accepted(3)],
+                replies,
+                "one answer per request, in order, then the end"
+            );
+        }
+
+        tracing::info!("both sides stamped the JSON coding of the request for index 3, in order");
+        {
+            let report = write_trace::report();
+            let steps = report["steps"].as_array().unwrap();
+            let step = |name: &str| {
+                let found = steps.iter().find(|step| step["step"] == name && step["first"] == 3 && step["last"] == 3);
+                found.unwrap_or_else(|| panic!("no {name} step for index 3")).clone()
+            };
+            let order = ["request_encode", "request_decode", "response_encode", "response_decode"].map(step);
+            for (earlier, later) in order.iter().zip(&order[1..]) {
+                assert!(
+                    earlier["end_ns"].as_u64() <= later["start_ns"].as_u64(),
+                    "{earlier} ends after {later}"
+                );
+            }
+        }
+
+        raft.shutdown().await.map_err(io::Error::other)?;
+        serving.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_stream_needs_its_upgrade_header() -> io::Result<()> {
+        let server = Arc::new(Server::new(follower().await?));
+        let request = Request::post(append_stream::PATH).body(Full::new(Bytes::new())).map_err(io::Error::other)?;
+        let Ok(response) = handle(server.clone(), request).await;
+        assert_eq!(StatusCode::BAD_REQUEST, response.status());
         server.raft.shutdown().await.map_err(io::Error::other)?;
         Ok(())
     }

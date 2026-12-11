@@ -766,8 +766,11 @@ For persistent state-machine checkpoints, build the same crate with `--features 
 select `--backend rocks`. The harness reuses example stores and handlers; benchmark probes and
 fault controls live under `benchmarks/durable`. The WAL profile serves and sends Raft RPCs with
 the benchmark's own copy of `network-v2-http`'s server and client, with the same routes and JSON
-wire format; the RocksDB profile uses its example's. Both profiles use pooled client connections,
-unary sequential replication, and ReadIndex authorization. Follower reads add a real HTTP
+wire format; the RocksDB profile uses its example's. The WAL profile's log replication streams
+its AppendEntries requests to each follower's `Raft::stream_append()` over one upgraded HTTP
+connection, several at a time; the RocksDB profile sends one request at a time, as Openraft's
+default `stream_append()` does. Both profiles use pooled client connections for every other RPC,
+and ReadIndex authorization. Follower reads add a real HTTP
 `/get_linearizer` exchange with the leader; per-route body counters expose that traffic.
 These measurements have a different transport and read policy from the in-process controls.
 The WAL profile syncs its log and rebuilds its volatile state machine from retained logs after

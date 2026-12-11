@@ -1,7 +1,9 @@
 //! The Raft RPC client of a WAL node.
 //!
 //! A copy of `network_v2_http`'s client, with the same requests, timeouts, error mapping and JSON
-//! wire format. With the write trace on, an AppendEntries request that carries entries also records
+//! wire format, except that log replication streams its AppendEntries requests over one upgraded
+//! connection, several at a time, see [`crate::append_stream`]; the example sends one request at
+//! a time. With the write trace on, an AppendEntries request that carries entries also records
 //! a `request_encode` step, while its JSON is encoded, and a `response_decode` step, while the
 //! reply's JSON is decoded; the example encodes and decodes inside `reqwest`, where neither can be
 //! timed.
@@ -10,10 +12,14 @@ use std::fmt::Display;
 use std::future::Future;
 use std::io;
 use std::io::Cursor;
+use std::time::Duration;
 
+use futures::Stream;
 use openraft::NodeInfo;
 use openraft::OptionalSend;
 use openraft::RaftTypeConfig;
+use openraft::base::BoxFuture;
+use openraft::base::BoxStream;
 use openraft::errors::NetworkError;
 use openraft::errors::RPCError;
 use openraft::errors::RaftError;
@@ -42,6 +48,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::append_reply::AppendReply;
+use crate::append_session::AppendSession;
 use crate::write_trace;
 
 pub(crate) struct NetworkFactory {
@@ -109,20 +116,7 @@ where C: RaftTypeConfig
         // The deadline covers both sending the request and reading the response body. An error
         // from either phase is checked for an expired deadline first, so that a timed-out request
         // is not reported as a connection failure.
-        let rpc_error = |e: reqwest::Error| {
-            if e.is_timeout() {
-                RPCError::Timeout(Timeout {
-                    action,
-                    id: from.clone(),
-                    target: self.target.clone(),
-                    timeout,
-                })
-            } else if e.is_connect() {
-                RPCError::Unreachable(Unreachable::new(&e))
-            } else {
-                RPCError::Network(NetworkError::new(&e))
-            }
-        };
+        let rpc_error = |e: reqwest::Error| rpc_error(action, from.clone(), &self.target, timeout, e);
         // `reqwest` reports a failed encoding or decoding of the JSON as a network error.
         let json_error = |e: serde_json::Error| RPCError::Network(NetworkError::new(&e));
 
@@ -156,6 +150,28 @@ impl<C> RaftNetworkV2<C> for Client<C>
 where C: RaftTypeConfig<Node = NodeInfo>
 {
     type SnapshotData = Cursor<Vec<u8>>;
+
+    /// Send the requests over one upgraded connection, several at a time, see
+    /// [`crate::append_stream`]; the follower answers each in order.
+    fn stream_append<'s, S>(
+        &'s mut self,
+        input: S,
+        option: RPCOption,
+    ) -> BoxFuture<'s, Result<BoxStream<'s, Result<AppendResult<C>, RPCError<C>>>, RPCError<C>>>
+    where
+        S: Stream<Item = AppendEntriesRequest<C>> + OptionalSend + Unpin + 'static,
+    {
+        let session = AppendSession::new(
+            input,
+            self.client.clone(),
+            &self.addr,
+            self.target.clone(),
+            self.peer.clone(),
+            option.soft_ttl(),
+        );
+        let replies: BoxStream<'s, _> = Box::pin(session.into_stream());
+        Box::pin(std::future::ready(Ok(replies)))
+    }
 
     async fn append_entries(
         &mut self,
@@ -203,5 +219,31 @@ where C: RaftTypeConfig<Node = NodeInfo>
     async fn pre_vote(&mut self, req: VoteRequest<C>, option: RPCOption) -> Result<VoteResponse<C>, RPCError<C>> {
         let from = req.vote.leader_id().node_id().clone();
         self.request(RPCTypes::PreVote, from, "pre-vote", req, None, &option).await
+    }
+}
+
+/// Map a `reqwest` error of an `action` that `from` sends to `target` within `timeout`: an expired
+/// deadline first, so that a timed-out request is not reported as a connection failure.
+pub(crate) fn rpc_error<C>(
+    action: RPCTypes,
+    from: C::NodeId,
+    target: &C::NodeId,
+    timeout: Duration,
+    e: reqwest::Error,
+) -> RPCError<C>
+where
+    C: RaftTypeConfig,
+{
+    if e.is_timeout() {
+        RPCError::Timeout(Timeout {
+            action,
+            id: from,
+            target: target.clone(),
+            timeout,
+        })
+    } else if e.is_connect() {
+        RPCError::Unreachable(Unreachable::new(&e))
+    } else {
+        RPCError::Network(NetworkError::new(&e))
     }
 }

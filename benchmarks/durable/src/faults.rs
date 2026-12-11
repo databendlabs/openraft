@@ -52,8 +52,19 @@ impl Faults {
     #[openraft::macros::since(version = "0.10.1")]
     pub async fn run<F, T>(&self, target: &str, operation: F) -> io::Result<T>
     where F: Future<Output = T> {
+        self.run_since(target, self.generation(), operation).await
+    }
+
+    /// The partition generation now, which [`Self::run_since()`] takes.
+    pub(crate) fn generation(&self) -> u64 {
+        self.blocked.borrow().generation
+    }
+
+    /// Like [`Self::run()`], for a step of a longer operation that started at `generation`, such
+    /// as one response of a stream: it fails if the link was blocked at any time since then.
+    pub(crate) async fn run_since<F, T>(&self, target: &str, generation: u64, operation: F) -> io::Result<T>
+    where F: Future<Output = T> {
         let mut changes = self.blocked.subscribe();
-        let generation = changes.borrow().generation;
         tokio::pin!(operation);
         loop {
             self.check(target, generation)?;

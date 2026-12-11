@@ -40,13 +40,13 @@ with each entry, it splits four hops of each write into parts that sum to the ho
                       replication_read    the read
                       request_build       the read until the RPC starts
   rpc_to_follower     request_encode      the RPC start until the client has the request's JSON
-                      request_transport   reqwest, loopback and hyper, up to the follower's decode
+                      request_transport   the connection, up to the follower's decode
                       request_decode      the follower decodes the request's JSON
                       follower_intake     Raft::append_entries() until RaftCore submits the append
   follower_to_reply   follower_flush      the follower's append until its RaftCore handles the flush
                       follower_answer     RaftCore answers; the RPC handler wakes
                       response_encode     the follower encodes the reply's JSON
-                      response_transport  hyper, loopback and reqwest, up to the leader's decode
+                      response_transport  the connection, up to the leader's decode
                       response_decode     the leader decodes the reply's JSON; the RPC returns
   apply_to_response   state_machine       the state machine applies the entry and sends its response
                       response_wakeup     the /write handler wakes and returns
