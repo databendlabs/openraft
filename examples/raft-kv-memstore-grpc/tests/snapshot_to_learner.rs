@@ -41,6 +41,7 @@ fn learner_catches_up_from_a_snapshot() -> anyhow::Result<()> {
                 rpc_addr: String::new(),
             };
             leader.initialize(btreemap! {1 => node1}).await?;
+            leader.wait(TIMEOUT).current_leader(1, "node 1 becomes the leader").await?;
 
             for i in 0..20 {
                 let set = pb::SetRequest {
