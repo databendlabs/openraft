@@ -776,7 +776,7 @@ async fn linearizer_wait_ends_when_a_newer_leader_replaces_the_read_log_id() -> 
 
     tracing::info!(
         log_index,
-        "--- keep entries on node 0 only; node 1 still gets heartbeats, node 2 gets nothing, so it holds no lease of node 0"
+        "--- keep entries on node 0 only; node 1 still gets heartbeats, node 2 gets nothing, so it holds no term-2 lease of node 0"
     );
     {
         let rule = RpcRule::new(0, 1, RpcKind::AppendEntries).matching(|request| {
@@ -800,7 +800,7 @@ async fn linearizer_wait_ends_when_a_newer_leader_replaces_the_read_log_id() -> 
 
     tracing::info!(
         log_index,
-        "--- restart node 0 and elect it in term 2, with its no-op after the suffix"
+        "--- restart node 0 and elect it in term 2, with its no-op after the suffix; node 2's vote for node 0 ends the term-1 lease that would reject node 1"
     );
     let (n0, noop) = {
         let node = router.stop_node(0).await?;
@@ -811,6 +811,8 @@ async fn linearizer_wait_ends_when_a_newer_leader_replaces_the_read_log_id() -> 
 
         let noop = log_id(2, 0, log_index + suffix_len + 1);
         router.wait(&0).log_index(Some(noop.index()), "node 0 appends its no-op").await?;
+
+        router.wait(&2).vote(Vote::new(2, 0), "node 2 votes for node 0").await?;
         (n0, noop)
     };
 
