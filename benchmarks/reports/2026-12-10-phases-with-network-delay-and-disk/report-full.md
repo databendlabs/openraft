@@ -21,6 +21,11 @@
   With 16 clients, replication start fell to 14 to 15 µs at p50, and a write's p50 by 22 to 53%.
   But each entry then travels and, without a flush wait, syncs alone: the followers synced 0.72
   to 0.99 times per write instead of 0.16 to 0.18, for 42 to 60% more CPU per write.
+- **Capping the requests in flight trades that latency back for CPU**
+  ([below](#with-fewer-requests-in-flight), #2696). With 100 µs of netem and no flush wait, 2 in
+  flight gave a p50 of 721 µs, against 688 with 64 and 885 one at a time, at the CPU per write of
+  one at a time. With 500 µs it gave 1,835 µs, against 1,442 and 1,966. Most of the extra CPU of
+  64 in flight goes with the followers' requests, not their syncs.
 - **The request and the reply take 28 to 150 µs each beyond netem** at p50: HTTP, JSON and, for
   the request, the follower's intake. The request takes 43 to 48 µs with 16 clients, 98 to
   150 µs with one.
@@ -355,6 +360,55 @@ traced median; CPU is the three nodes' and the driver's.
   stopped at 23,339, 9,260, 11,297 and 6,232 writes/s, in the table's order, against 17,842,
   5,543, 7,235 and 3,989: 1.3 to 1.7 times.
 
+## With fewer requests in flight
+
+#2696 lets the WAL nodes cap the streamed AppendEntries requests in flight per follower with
+`--append-max-in-flight`. While that many are unanswered, the leader's new entries wait and go out
+together in the next request. The 16-client rows ran again on another c6id.metal, set up as above:
+three rounds, caps 2, 4 and 64, the transport's default, interleaved, with the flush wait at 0 and
+at 200 µs. Each delay's rows ran at the paced rate of its no-wait row, 12,489 and 5,064 writes/s,
+so the rows of one delay compare at one load. netem added 103 to 106 and 508 µs each way. The
+cap-64 rows matched the `stream` rows above within 0.5%. Every table is in
+[`results/tables-cap.md`](results/tables-cap.md); the `seq` rows are those above.
+
+| netem | flush wait | in flight | write p50 | write p99 | replication start p50 | entries per follower append | follower syncs per write | CPU per write |
+| --: | --: | :-- | --: | --: | --: | --: | --: | --: |
+| 100 µs | 0 | `seq` | 885–918 | 1,245 | 136 | 5.52–5.81 | 0.17–0.18 | 362–363 |
+| 100 µs | 0 | 2 | 721 | 950 | 66 | 2.60–2.65 | 0.38 | 365–368 |
+| 100 µs | 0 | 4 | 688–721 | 819 | 41 | 1.48–1.51 | 0.65–0.67 | 415–419 |
+| 100 µs | 0 | 64 | 688 | 786 | 14 | 1.05–1.07 | 0.71–0.78 | 512–513 |
+| 100 µs | 200 µs | 2 | 1,245–39,846 | 2,097–83,886 | 197 | 6.69–6.94 | 0.12–0.13 | 334–337 |
+| 100 µs | 200 µs | 4 | 1,016–1,114 | 1,442–1,507 | 77 | 3.04–3.34 | 0.15–0.17 | 357 |
+| 100 µs | 200 µs | 64 | 786 | 1,049 | 15 | 1.09 | 0.19–0.22 | 439–441 |
+| 500 µs | 0 | `seq` | 1,966 | 2,753–2,884 | 402 | 6.32–6.41 | 0.16 | 366–368 |
+| 500 µs | 0 | 2 | 1,835 | 2,621 | 323 | 4.25–4.36 | 0.23–0.24 | 367–369 |
+| 500 µs | 0 | 4 | 1,638 | 2,359 | 118 | 2.36–2.52 | 0.40–0.42 | 403–408 |
+| 500 µs | 0 | 64 | 1,442 | 1,507 | 14 | 1.01 | 0.99 | 583–585 |
+| 500 µs | 200 µs | 2 | 2,097–2,228 | 3,146 | 327 | 4.59–6.14 | 0.15–0.21 | 341–342 |
+| 500 µs | 200 µs | 4 | 1,901–1,966 | 2,753 | 148 | 2.80–2.97 | 0.24–0.27 | 371–374 |
+| 500 µs | 200 µs | 64 | 1,573 | 1,769 | 15 | 1.01 | 0.48–0.49 | 490–495 |
+
+µs, ranges over the rounds, measured as in the table above.
+
+- **A lower cap brings part of the wait back.** At p50, replication start took 66 and 41 µs with
+  caps 2 and 4 at 100 µs of netem, and 323 and 118 µs at 500 µs, against 14 with 64.
+- **Cap 2 is the cheapest gain at 100 µs.** Without a flush wait its requests carried 2.6
+  entries, and a write's p50 and p99 were 18% and 24% below one at a time, for 1% more CPU per
+  write. Cap 64 was 22% and 37% below, for 42% more.
+- **At 500 µs a request is out about three times as long:** with cap 2, the p50s of the RPC, the
+  follower flush and the reply add up to 1,193 µs, against 365. An entry waits longer for a free
+  slot. Cap 2 cut the p50 by 7% for no extra CPU, cap 4 by 17% for 11% more, and cap 64 by 27%
+  for 59%.
+- **The 200 µs flush wait pays only with 64 in flight.** There it cut the CPU per write by 14 and
+  16%, at 100 and 500 µs, for a p50 14 and 9% higher. With cap 4, and cap 2 at 500 µs, whose
+  requests already carried several entries, it raised the p50 by 16 to 52% for 7 to 15% less CPU.
+  Cap 2 with the wait fell behind at 100 µs in one round, whose p50 was 39.8 ms.
+- **The extra CPU goes with the requests, not the syncs.** With the 200 µs wait, cap 64 at
+  100 µs synced 0.19 to 0.22 times per write, about as often as one at a time, but its requests
+  carried 1.09 entries, and its followers spent 46 to 48 µs per write, against 19 to 21. Without a
+  wait the followers spent 30 to 32 µs per write at cap 2, 47 to 51 at cap 4 and 71 to 73 at
+  cap 64.
+
 ## What these numbers do not show
 
 - **A real network.** netem delays packets on loopback by a fixed time, 3 and 8 µs above its
@@ -362,6 +416,8 @@ traced median; CPU is the three nodes' and the driver's.
 - **The cluster's own throughput limit.** The driver limited the 256-client rows; #2685 moves
   its load generator into Rust.
 - **Streaming with 1 or 256 clients.** Only the 16-client rows ran with streamed AppendEntries.
+- **A cap that adapts.** Each run kept one cap; a cap that follows the load or the round trip was
+  not tried.
 - **Why one client is slow.** Not the C6 state; the runs do not split it further.
 - **Exact remainders for every part.** netem and the flush worker are subtracted per write; the
   other phases are percentiles of their own, so their p50s do not add up to the write's.
@@ -389,6 +445,13 @@ The streamed rows need the node binary before #2694 at `~/bin/seq` and after it 
 sed 's/for clients in 16 256; do/for clients in 16; do/' calibrate-2648.sh > calibrate-16.sh
 bash calibrate-16.sh /mnt/nvme3/cal-stream ~/rates-stream.txt
 python3 analyze_stream.py /mnt/nvme3/rs --calibration /mnt/nvme3/cal-stream/calibration.tsv > tables-stream.md
+```
+
+The capped rows need the node binary at or after #2696 at `~/bin/cap`:
+
+```sh
+./run-cap.sh /mnt/nvme3/rc 3                     # caps 2, 4 and 64, three rounds
+python3 analyze_cap.py /mnt/nvme3/rc > tables-cap.md
 ```
 
 On the host, `post-2648.sh` waited for the grid to finish, and the C6 control was analyzed by hand
