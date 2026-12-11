@@ -209,6 +209,15 @@ where C: RaftTypeConfig
     /// second. The [`compio-idle-spin`] benchmark measured this, and its network shows such an
     /// implementation over in-process channels.
     ///
+    /// Over HTTP with a disk the gain holds under load. In a 3-node `benchmarks/durable` cluster
+    /// with 16 clients and a one-way delay of 100 or 500 µs, streaming up to 64 requests per
+    /// follower cut a write's p50 by 22 to 53%, because a new entry no longer waits for the
+    /// request in flight. But each entry then goes out in a request of its own, against 5.5 to
+    /// 6.8 entries per request with the default, and without a flush wait in the log store the
+    /// CPU per write rose by 42 to 60%, mostly for the extra requests. With at most 2 requests in
+    /// flight, the p50 fell by 18% at 100 µs for 1% more CPU, but by only 7% at 500 µs. The
+    /// [durable benchmark report] has the numbers.
+    ///
     /// Custom transports may merge, split, or pipeline requests under the ordering and response
     /// bounds documented by [`NetStreamAppend::stream_append`]. Responses need not map one-to-one
     /// to input requests.
@@ -235,6 +244,7 @@ where C: RaftTypeConfig
     /// [`NetStreamAppend::stream_append`]: crate::network::NetStreamAppend::stream_append
     /// [`append_entries()`]: Self::append_entries
     /// [`compio-idle-spin`]: https://github.com/databendlabs/openraft/blob/main/benchmarks/compio-idle-spin/src/network.rs
+    /// [durable benchmark report]: https://github.com/databendlabs/openraft/blob/main/benchmarks/reports/2026-12-10-phases-with-network-delay-and-disk/report-full.md#with-streamed-appendentries
     #[since(
         version = "0.10.0",
         change = "response stream yields AppendError with an optional conflict hint"
