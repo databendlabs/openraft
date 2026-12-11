@@ -1,5 +1,6 @@
 import argparse
 import contextlib
+import gc
 import http.server
 import io
 import json
@@ -40,8 +41,23 @@ class ProcessProfileTest(unittest.TestCase):
         recorder.acknowledge("key", 3, "old", 2)
         _, required = recorder.begin("key", "read")
         self.assertEqual((5, "new", 1), required)
-        self.assertEqual([2, 3], [event["operation"] for event in recorder.events])
+        self.assertEqual([2, 3], [json.loads(line)["operation"] for line in recorder.events])
         self.assertEqual(2, recorder.dropped)
+
+    def test_a_kept_event_is_its_final_line_out_of_the_collector_s_reach(self):
+        args = argparse.Namespace(warmup=0, seconds=1, drain=1, history_capacity=4, history_every=1, seed=1,
+                                  request_timeout=0.05)
+        recorder = profile.Recorder(args)
+        cluster = types.SimpleNamespace(recorder=recorder, args=args, key=lambda number: f"key-{number}",
+                                        leading=mock.Mock(side_effect=profile.AvailabilityError("no leader")))
+        operation = profile.Operation(cluster, "write", 1, time.monotonic())
+        operation.retry(profile.AvailabilityError("refused"), {"kind": "write", "operation": 1, "log_id": {"index": 3}})
+
+        line = recorder.events[0]
+        self.assertFalse(gc.is_tracked(line), "the collector skips a kept event")
+        event = json.loads(line)
+        self.assertEqual(("uncertain", "refused"), (event["outcome"], event["error"]))
+        self.assertEqual("no leader", event["leader_discovery_error"], "recorded after the leader lookup")
 
     def test_floor_and_payload_violations_fail_the_oracle(self):
         args = argparse.Namespace(keys=1, hot_key_percent=0, seed=1, payload_bytes=3)
@@ -475,7 +491,8 @@ class RustLoadGeneratorTest(unittest.TestCase):
             self.assertEqual({"started_ns": 0, "binary": str(binary)}, report["load_generator"])
             self.assertEqual(100, report["write"]["latency"]["mean_ns"])
             self.assertEqual({"bench/r/2": (1, "r:0:x", 0)}, runner.recorder.acknowledged)
-            self.assertEqual([{"kind": "write", "operation": 0, "outcome": "completed"}], list(runner.recorder.events))
+            self.assertEqual([{"kind": "write", "operation": 0, "outcome": "completed"}],
+                             [json.loads(line) for line in runner.recorder.events])
             self.assertEqual(1, runner.recorder.dropped)
             argv = json.loads((args.output / "load.json").read_text())["argv"]
             self.assertEqual(["--leader", "127.0.0.1:9", "--leader-id", "2"], argv[:4])

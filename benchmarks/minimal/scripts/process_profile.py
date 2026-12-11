@@ -236,6 +236,9 @@ class Recorder:
         self.start = self.epoch + args.warmup
         self.end = self.start + args.seconds
         self.deadline = self.end + args.drain
+        # Each kept event as its `history.jsonl` line. A string holds no references, so the garbage
+        # collector skips it; with tens of thousands of kept dicts, one collection paused every
+        # thread for up to 33 ms.
         self.events = collections.deque(maxlen=args.history_capacity)
         self.dropped = 0
         self.counts = {kind: collections.Counter() for kind in ("write", "read")}
@@ -254,10 +257,11 @@ class Recorder:
         sampled = self.args.history_every and mixed(operation ^ stream ^ self.args.seed) % self.args.history_every == 0
         if not always and not sampled:
             return
+        line = json.dumps(event)
         with self.lock:
             if len(self.events) == self.events.maxlen:
                 self.dropped += 1
-            self.events.append(event)
+            self.events.append(line)
 
     def outcome(self, kind, scheduled, invoked, outcome):
         finished = time.monotonic()
@@ -299,7 +303,7 @@ class Recorder:
             self.peak_queue["write"] = output["peak_queue"]
             events = output["events"]
             self.dropped = output["events_dropped"] + max(0, len(events) - self.events.maxlen)
-            self.events.extend(events)
+            self.events.extend(json.dumps(event) for event in events)
             self.acknowledged = {key: tuple(value) for key, value in output["acknowledged"].items()}
             self.oracle_errors.extend(stats["oracle_errors"])
             self.oracle_error_count = stats["oracle_error_count"]
@@ -807,7 +811,6 @@ class Operation:
         uncertain = self.kind == "write"
         attempt.update(outcome="uncertain" if uncertain else "availability_error", error=str(error),
                        completed_ns=time.monotonic_ns() - self.recorder.origin)
-        self.recorder.event(attempt)
         with self.recorder.lock:
             self.recorder.attempts[self.kind]["availability_errors"] += 1
             self.recorder.attempts[self.kind]["uncertain_attempts"] += int(uncertain)
@@ -817,6 +820,7 @@ class Operation:
             self.cluster.leading(deadline=self.deadline)
         except (OSError, http.client.HTTPException, AvailabilityError, TimeoutError) as discovery:
             attempt["leader_discovery_error"] = str(discovery)
+        self.recorder.event(attempt)
         time.sleep(min(0.01, max(0, self.deadline - time.monotonic())))
 
     def oracle_error(self, error, attempt):
@@ -1552,8 +1556,8 @@ def write_history(cluster, report):
         "measurement_end_ns": int((cluster.args.warmup + cluster.args.seconds) * 1e9),
         "attempt_scope": "whole_workload_including_warmup_and_drain"}
     with (cluster.output / "history.jsonl").open("w") as output:
-        for event in recorder.events:
-            print(json.dumps(event), file=output)
+        for line in recorder.events:
+            print(line, file=output)
 
 
 def write_report(cluster, report):
