@@ -55,7 +55,7 @@ const LARGE_FILE_SIZE: usize = 16 * 1024 * 1024;
 /// A leader stops with the storage error when it cannot read the checkpoint it replicates.
 #[test]
 fn test_unreadable_checkpoint_stops_the_leader() -> anyhow::Result<()> {
-    const PORT_BASE: u16 = 51000;
+    const PORT_BASE: u16 = 25000;
     TypeConfig::run(async {
         let leader = Node::new(1, PORT_BASE).await?;
         let learner = Node::new(2, PORT_BASE).await?;

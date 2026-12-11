@@ -193,7 +193,7 @@ fn test_restarted_leader_rebuilds_snapshot_for_learner() -> anyhow::Result<()> {
 
 #[test]
 fn test_acknowledged_prefix_survives_state_machine_reopen() -> anyhow::Result<()> {
-    const PORT_BASE: u16 = 39000;
+    const PORT_BASE: u16 = 5000;
     TypeConfig::run(async {
         let mut node = Node::new(1, PORT_BASE).await?;
         node.initialize().await?;

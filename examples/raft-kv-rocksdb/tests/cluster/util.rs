@@ -60,6 +60,10 @@ fn log_panic(panic: &PanicHookInfo) {
 ///
 /// Every test file passes a distinct `base` so their clusters never share a
 /// listening port when `cargo test` runs them in parallel.
+///
+/// Keep every port below 32768, where Linux's default ephemeral range starts:
+/// an outgoing connection of another test may hold a port inside that range,
+/// and binding it then fails with `EADDRINUSE`.
 pub fn api_addr(base: u16, node_id: u64) -> String {
     format!("127.0.0.1:{}", base + node_id as u16)
 }

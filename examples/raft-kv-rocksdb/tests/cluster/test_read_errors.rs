@@ -9,7 +9,7 @@ use crate::node::TIMEOUT;
 /// cannot serve, because Raft stopped, gets a server error instead of a dropped connection.
 #[test]
 fn test_read_after_raft_stopped() -> anyhow::Result<()> {
-    const PORT_BASE: u16 = 45000;
+    const PORT_BASE: u16 = 23000;
     TypeConfig::run(async {
         let node = Node::new(1, PORT_BASE).await?;
         node.initialize().await?;
