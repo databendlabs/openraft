@@ -394,6 +394,28 @@ class WriteTraceCapacityTest(unittest.TestCase):
             self.assertIn("capacities and keys must be positive", self.error)
 
 
+class AppendMaxInFlightTest(unittest.TestCase):
+    parse = NodeDataDirTest.parse
+    node_command = WriteTraceCapacityTest.node_command
+
+    def test_the_cap_reaches_each_owned_wal_node(self):
+        with tempfile.TemporaryDirectory() as directory:
+            command = self.node_command(Path(directory), "--append-max-in-flight", "2")
+            self.assertEqual("2", command[command.index("--append-max-in-flight") + 1])
+
+        with tempfile.TemporaryDirectory() as directory:
+            command = self.node_command(Path(directory))
+            self.assertNotIn("--append-max-in-flight", command, "unset, the node keeps its default")
+
+    def test_a_cap_out_of_range_or_off_wal_is_rejected(self):
+        message = "append-max-in-flight requires owned WAL nodes and a value from 1 to 64"
+        for options in (["0"], ["65"], ["2", "--backend", "rocks"]):
+            with self.subTest(options), tempfile.TemporaryDirectory() as directory:
+                with self.assertRaises(SystemExit):
+                    self.parse(Path(directory), "--append-max-in-flight", *options)
+                self.assertIn(message, self.error)
+
+
 class RustLoadGeneratorTest(unittest.TestCase):
     parse = NodeDataDirTest.parse
 

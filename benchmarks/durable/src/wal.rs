@@ -13,6 +13,7 @@ use wal::typ::LinearizableReadError;
 use wal::typ::RaftError;
 
 use crate::Options;
+use crate::append_stream;
 use crate::faults::Faults;
 use crate::http_server::Server;
 use crate::network::Factory;
@@ -56,7 +57,9 @@ async fn app(options: &Options, faults: Arc<Faults>) -> std::io::Result<(Arc<App
     let log = TracedLog::new(store.clone());
     let data = wal::StateMachineStore::default();
     let machine = SlowApply::new(data.clone(), Duration::from_micros(options.apply_delay_us));
-    let network = Factory::new(rpc_client::NetworkFactory::new()?, faults);
+    let max_in_flight = options.append_max_in_flight.unwrap_or(append_stream::MAX_IN_FLIGHT);
+    let rpc_client = rpc_client::NetworkFactory::new()?.with_max_in_flight(max_in_flight);
+    let network = Factory::new(rpc_client, faults);
     let raft = openraft::Raft::new(options.id, Arc::new(config), network, log, machine)
         .await
         .map_err(std::io::Error::other)?;
@@ -74,7 +77,8 @@ fn http(app: Arc<App>, store: wal::LogStore, options: &Options) -> Server<App> {
     let storage = serde_json::json!({"backend":"wal", "durability":"sync_WAL_append_flush",
         "state_machine":"volatile_replayed_from_retained_WAL", "snapshots":"disabled",
         "apply_delay_us":options.apply_delay_us,
-        "wal_flush_batch_wait_us":options.wal_flush_batch_wait_us.unwrap_or(DEFAULT_FLUSH_BATCH_WAIT_US)});
+        "wal_flush_batch_wait_us":options.wal_flush_batch_wait_us.unwrap_or(DEFAULT_FLUSH_BATCH_WAIT_US),
+        "append_max_in_flight":options.append_max_in_flight.unwrap_or(append_stream::MAX_IN_FLIGHT)});
     Server::new(app)
         .add_openraft_routes()
         .benchmark_routes(storage)

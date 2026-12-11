@@ -59,6 +59,10 @@ struct Options {
     /// batch; `raft-log`'s default, 1,000 µs, when unset. Requires the WAL backend.
     #[arg(long)]
     wal_flush_batch_wait_us: Option<u64>,
+    /// How many streamed AppendEntries requests the leader sends to a follower before their
+    /// answers, from 1 to 64; 64 when unset. Requires the WAL backend.
+    #[arg(long, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..=append_stream::MAX_IN_FLIGHT as u64))]
+    append_max_in_flight: Option<usize>,
     /// Record when each write passes each step on this node, and serve the steps at
     /// `/benchmark/write_trace`. Requires the WAL backend.
     #[arg(long)]
@@ -106,6 +110,12 @@ fn validate(options: &Options) -> std::io::Result<()> {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "wal-flush-batch-wait-us requires the WAL backend",
+        ));
+    }
+    if matches!(options.backend, Backend::Rocks) && options.append_max_in_flight.is_some() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "append-max-in-flight requires the WAL backend",
         ));
     }
     if matches!(options.backend, Backend::Rocks) && options.write_trace {

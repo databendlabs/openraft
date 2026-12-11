@@ -49,16 +49,29 @@ use serde::de::DeserializeOwned;
 
 use crate::append_reply::AppendReply;
 use crate::append_session::AppendSession;
+use crate::append_stream;
 use crate::write_trace;
 
 pub(crate) struct NetworkFactory {
     client: HttpClient,
+    /// How many streamed AppendEntries requests a session sends before their answers.
+    max_in_flight: usize,
 }
 
 impl NetworkFactory {
     pub(crate) fn new() -> io::Result<Self> {
         let client = HttpClient::builder().no_proxy().build().map_err(io::Error::other)?;
-        Ok(Self { client })
+        Ok(Self {
+            client,
+            max_in_flight: append_stream::MAX_IN_FLIGHT,
+        })
+    }
+
+    /// Cap each session at `max_in_flight` requests sent and not answered, clamped to 1 through
+    /// [`append_stream::MAX_IN_FLIGHT`].
+    pub(crate) fn with_max_in_flight(mut self, max_in_flight: usize) -> Self {
+        self.max_in_flight = max_in_flight.clamp(1, append_stream::MAX_IN_FLIGHT);
+        self
     }
 }
 
@@ -73,6 +86,7 @@ where C: RaftTypeConfig<Node = NodeInfo>
             target,
             addr: node.raft_addr.clone(),
             client: self.client.clone(),
+            max_in_flight: self.max_in_flight,
         }
     }
 }
@@ -86,6 +100,8 @@ where C: RaftTypeConfig
     peer: String,
     addr: String,
     client: HttpClient,
+    /// How many streamed AppendEntries requests a session sends before their answers.
+    max_in_flight: usize,
 }
 
 impl<C> Client<C>
@@ -151,7 +167,7 @@ where C: RaftTypeConfig<Node = NodeInfo>
 {
     type SnapshotData = Cursor<Vec<u8>>;
 
-    /// Send the requests over one upgraded connection, several at a time, see
+    /// Send the requests over one upgraded connection, up to `max_in_flight` at a time, see
     /// [`crate::append_stream`]; the follower answers each in order.
     fn stream_append<'s, S>(
         &'s mut self,
@@ -168,6 +184,7 @@ where C: RaftTypeConfig<Node = NodeInfo>
             self.target.clone(),
             self.peer.clone(),
             option.soft_ttl(),
+            self.max_in_flight,
         );
         let replies: BoxStream<'s, _> = Box::pin(session.into_stream());
         Box::pin(std::future::ready(Ok(replies)))

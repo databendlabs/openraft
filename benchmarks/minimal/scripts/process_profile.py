@@ -384,6 +384,9 @@ class Cluster:
         flush_wait = getattr(self.args, "wal_flush_batch_wait_us", None)
         if flush_wait is not None:
             command += ["--wal-flush-batch-wait-us", str(flush_wait)]
+        max_in_flight = getattr(self.args, "append_max_in_flight", None)
+        if max_in_flight is not None:
+            command += ["--append-max-in-flight", str(max_in_flight)]
         self.spawn(node, command, directory / "process.log")
         self.wait(lambda: self.api(node, "/metrics"), f"node {node} API readiness")
         self.wait(lambda: self.http.request(options["control_addr"], "/status", None, time.monotonic() + 1),
@@ -1214,6 +1217,9 @@ def process_arguments(parser):
     parser.add_argument("--wal-flush-batch-wait-us", type=int,
                         help="how long each owned WAL node's flush worker waits for more writes before a sync "
                              "[default: raft-log's 1000]")
+    parser.add_argument("--append-max-in-flight", type=int,
+                        help="how many streamed AppendEntries requests each owned WAL leader sends to a follower "
+                             "before their answers, 1 to 64 [default: 64]")
     parser.add_argument("--write-trace", action="store_true",
                         help="record the steps of each write on every owned WAL node into write-trace.json")
     parser.add_argument("--write-trace-capacity", type=int, default=16384, metavar="WRITES",
@@ -1292,6 +1298,9 @@ def validate_process(args, parser):
     if args.wal_flush_batch_wait_us is not None and (args.attach or args.backend != "wal"
                                                      or args.wal_flush_batch_wait_us < 0):
         parser.error("wal-flush-batch-wait-us requires owned WAL nodes and a nonnegative value")
+    if args.append_max_in_flight is not None and (args.attach or args.backend != "wal"
+                                                  or not 1 <= args.append_max_in_flight <= 64):
+        parser.error("append-max-in-flight requires owned WAL nodes and a value from 1 to 64")
     args.node_data_dir = node_data_dirs(args, parser)
 
 

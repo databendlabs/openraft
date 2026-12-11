@@ -64,6 +64,9 @@ where C: RaftTypeConfig
     peer: String,
     /// How long the connection may take to open, and a sent request to be answered.
     timeout: Duration,
+    /// How many requests the session sends before their answers; it reads `input` no further while
+    /// that many are unanswered, so the entries appended meanwhile go in the next request.
+    max_in_flight: usize,
     connection: Option<Connection>,
     sent: VecDeque<Sent<C>>,
     /// Set once the response stream has yielded an error, after which it ends.
@@ -89,6 +92,7 @@ where
         target: C::NodeId,
         peer: String,
         timeout: Duration,
+        max_in_flight: usize,
     ) -> Self {
         Self {
             input,
@@ -98,6 +102,7 @@ where
             target,
             peer,
             timeout,
+            max_in_flight,
             connection: None,
             sent: VecDeque::new(),
             failed: false,
@@ -133,7 +138,7 @@ where
             if self.input_ended && self.sent.is_empty() {
                 return None;
             }
-            let room = !self.input_ended && self.sent.len() < append_stream::MAX_IN_FLIGHT;
+            let room = !self.input_ended && self.sent.len() < self.max_in_flight;
             let deadline = self.sent.front().map(|sent| sent.at + self.timeout);
 
             let event = {
@@ -345,6 +350,70 @@ mod tests {
             assert!(unreachable, "expect an Unreachable error, got {first:?}");
             let after = replies.next().await;
             assert!(after.is_none(), "the stream ends after its error");
+        }
+
+        follower.await.map_err(io::Error::other)??;
+        Ok(())
+    }
+
+    /// A session capped at one request in flight sends the next only after the follower has
+    /// answered the one before.
+    #[tokio::test]
+    async fn a_capped_session_sends_no_request_past_its_cap() -> io::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let node = NodeInfo {
+            raft_addr: listener.local_addr()?.to_string(),
+            data: String::new(),
+        };
+
+        tracing::info!("a follower upgrades the connection, then answers one request at a time");
+        let follower = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await?;
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                let mut byte = [0u8; 1];
+                socket.read_exact(&mut byte).await?;
+                head.push(byte[0]);
+            }
+            let switched = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: {}\r\n\r\n",
+                append_stream::PROTOCOL
+            );
+            socket.write_all(switched.as_bytes()).await?;
+            let mut frames = tokio_util::codec::Framed::new(socket, append_stream::codec());
+            let accepted: Result<AppendReply<TypeConfig>, RaftError<TypeConfig>> = Ok(AppendReply::Accepted(None));
+            let accepted = Bytes::from(serde_json::to_vec(&accepted)?);
+
+            let first = frames.next().await.transpose()?;
+            assert!(first.is_some(), "the first request arrives");
+            let early = tokio::time::timeout(Duration::from_millis(200), frames.next()).await;
+            assert!(early.is_err(), "no second request before the first is answered");
+
+            frames.send(accepted.clone()).await?;
+            let second = tokio::time::timeout(Duration::from_secs(5), frames.next()).await?.transpose()?;
+            assert!(second.is_some(), "the second request follows the first answer");
+            frames.send(accepted).await?;
+            io::Result::Ok(())
+        });
+
+        tracing::info!("the leader, capped at 1, has entries 0 and 1 to send");
+        {
+            let requests = [0, 1].map(|index| AppendEntriesRequest {
+                vote: openraft::impls::Vote::new_committed(1, 2),
+                prev_log_id: None,
+                entries: vec![blank_ent::<TypeConfig>(1, 2, index)],
+                leader_commit: None,
+            });
+            let input = futures::stream::iter(requests).chain(futures::stream::pending());
+            let mut factory = NetworkFactory::new()?.with_max_in_flight(1);
+            let mut client = RaftNetworkFactory::<TypeConfig>::new_client(&mut factory, 1, &node).await;
+            let option = RPCOption::new(Duration::from_secs(5));
+            let mut replies = client.stream_append(input, option).await.map_err(io::Error::other)?;
+
+            for nth in 1..=2 {
+                let reply = tokio::time::timeout(Duration::from_secs(5), replies.next()).await?;
+                assert!(matches!(reply, Some(Ok(Ok(None)))), "reply {nth}: {reply:?}");
+            }
         }
 
         follower.await.map_err(io::Error::other)??;

@@ -19,7 +19,7 @@ pub(crate) const PATH: &str = "/append-stream";
 pub(crate) const PROTOCOL: &str = "openraft-append";
 
 /// The most requests the leader sends before their answers, as `Raft::stream_append()` buffers
-/// on the follower.
+/// on the follower, and the node's default for `--append-max-in-flight`.
 pub(crate) const MAX_IN_FLIGHT: usize = 64;
 
 /// The largest frame, 16 MiB, the body limit of the unary `/append` route.

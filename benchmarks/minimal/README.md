@@ -859,6 +859,9 @@ match by the step they lack.
 The trace compares stamps from different processes, so all nodes and the client must run on one
 host. `--wal-flush-batch-wait-us N` sets how long each WAL node's flush worker waits for more
 writes before it syncs a batch; `raft-log` waits 1,000 µs when it is unset.
+`--append-max-in-flight N`, 1 to 64, caps the streamed AppendEntries requests a WAL leader sends to
+a follower before their answers; 64 when unset. While N are unanswered, the entries the leader
+appends wait and go out together in the next request.
 
 `--node-data-dir ID=PATH`, repeatable, keeps owned node ID's log and state in PATH instead of
 `OUTPUT/node-ID/data`: for example one node's log on a disk and the others' on `/dev/shm`. PATH
