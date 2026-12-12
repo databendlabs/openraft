@@ -100,13 +100,13 @@ async fn watch_close_stops_callbacks_before_and_between_votes() -> Result<()> {
 
     tracing::info!("--- build node-0 without running it so no vote has been published");
     let (log_store, sm) = router.new_store();
-    let n0 = Raft::build(0, Arc::new(config), router, log_store, sm).await?;
+    let unstarted = Raft::build(0, Arc::new(config), router, log_store, sm).await?;
 
     let before_run = Events::default();
     tracing::info!("--- close the first watcher before node-0 publishes its initial vote");
     let _closed_before_run = {
         let events = before_run.clone();
-        let mut handle = n0.on_cluster_leader_change(move |_old, (leader_id, _committed)| {
+        let mut handle = unstarted.raft().on_cluster_leader_change(move |_old, (leader_id, _committed)| {
             events.push(leader_id.term());
             async {}
         });
@@ -116,8 +116,8 @@ async fn watch_close_stops_callbacks_before_and_between_votes() -> Result<()> {
 
     let before_init = Events::default();
     tracing::info!("--- run node-0, watch the default vote, then close with no new vote pending");
-    let _closed_before_init = {
-        n0.run();
+    let (n0, _closed_before_init) = {
+        let n0 = unstarted.run();
         let events = before_init.clone();
         let mut handle = n0.on_cluster_leader_change(move |_old, (leader_id, _committed)| {
             events.push(leader_id.term());
@@ -125,7 +125,7 @@ async fn watch_close_stops_callbacks_before_and_between_votes() -> Result<()> {
         });
         assert_eq!(vec![0], before_init.wait(1).await?);
         TypeConfig::timeout(WAIT_TIMEOUT, handle.close()).await?;
-        handle
+        (n0, handle)
     };
 
     tracing::info!("--- initialize node-0 and verify neither closed watch reports the vote for term 1");

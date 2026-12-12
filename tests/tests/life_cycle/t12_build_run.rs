@@ -45,20 +45,22 @@ async fn build_then_run() -> Result<()> {
     {
         let (log_store, sm) = router.new_store();
         let unstarted = Raft::build(1, Arc::new(config.clone()), router.clone(), log_store, sm).await?;
-        for _ in 0..2 {
-            let result = unstarted.try_shutdown().await;
-            assert_eq!(Ok(()), result);
-            unstarted.run();
-        }
-        unstarted.shutdown().await?;
+        let result = unstarted.raft().try_shutdown().await;
+        assert_eq!(Ok(()), result);
+
+        let node = unstarted.run();
+        let result = node.try_shutdown().await;
+        assert_eq!(Ok(()), result);
+        node.shutdown().await?;
     }
 
     tracing::info!("--- build the node and queue a state machine request before run");
-    let node = Raft::build(0, Arc::new(config), router, log_store, sm).await?;
+    let unstarted = Raft::build(0, Arc::new(config), router, log_store, sm).await?;
     let invoked = Arc::new(AtomicBool::new(false));
     let invoked_for_worker = invoked.clone();
     {
-        node.external_state_machine_request(move |_sm| {
+        let raft = unstarted.raft();
+        raft.external_state_machine_request(move |_sm| {
             Box::pin(async move {
                 invoked_for_worker.store(true, Ordering::SeqCst);
             })
@@ -68,14 +70,14 @@ async fn build_then_run() -> Result<()> {
         TypeConfig::sleep(Duration::from_millis(400)).await;
         let invoked_before_run = invoked.load(Ordering::SeqCst);
         assert!(!invoked_before_run);
-        let server_state = node.metrics().borrow_watched().state;
+        let server_state = raft.metrics().borrow_watched().state;
         assert_ne!(ServerState::Leader, server_state);
     }
 
     tracing::info!("--- run with elections disabled; the queued state machine request executes");
-    {
-        node.runtime_config().elect(false);
-        node.run();
+    let node = {
+        unstarted.raft().runtime_config().elect(false);
+        let node = unstarted.run();
         let worker_request = node.with_state_machine(|_sm| Box::pin(async {}));
         let worker_result = TypeConfig::timeout(Duration::from_secs(2), worker_request).await?;
         worker_result?;
@@ -84,7 +86,8 @@ async fn build_then_run() -> Result<()> {
         TypeConfig::sleep(Duration::from_millis(400)).await;
         let server_state = node.metrics().borrow_watched().state;
         assert_ne!(ServerState::Leader, server_state);
-    }
+        node
+    };
 
     tracing::info!("--- enable elections; the recovered single voter can now become leader");
     {

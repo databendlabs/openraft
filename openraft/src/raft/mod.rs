@@ -27,6 +27,7 @@ pub(crate) use api::protocol::ProtocolApi;
 
 pub(in crate::raft) mod core_state;
 mod leader;
+mod unstarted_raft;
 
 use std::fmt::Debug;
 use std::future::Future;
@@ -74,6 +75,7 @@ use tracing::Level;
 use tracing::trace_span;
 
 pub use self::leader::Leader;
+pub use self::unstarted_raft::UnstartedRaft;
 pub use self::watch_handle::WatchChangeHandle;
 use crate::Extensions;
 use crate::LogIdOptionExt;
@@ -351,7 +353,7 @@ pub enum ReadPolicy {
 /// # Lifecycle
 ///
 /// 1. **Creation**: Use [`Raft::new`] to create and spawn a new Raft node, or use [`Raft::build`]
-///    followed by [`Raft::run`] when application setup must finish before Raft starts
+///    followed by [`UnstartedRaft::run`] when application setup must finish before Raft starts
 /// 2. **Initialization**: Call [`initialize`](Raft::initialize) on pristine nodes to form a cluster
 /// 3. **Operation**: Use various methods to interact with the node:
 ///    - Protocol RPCs: [`append_entries`](Raft::append_entries), [`vote`](Raft::vote)
@@ -503,27 +505,27 @@ where
         N::Network: NetSnapshot<C, SnapshotData = SM::SnapshotData>,
         LS: RaftLogStorage<C>,
     {
-        let raft = Self::build(id, config, network, log_store, state_machine).await?;
-        raft.run();
-        Ok(raft)
+        let unstarted = Self::build(id, config, network, log_store, state_machine).await?;
+        Ok(unstarted.run())
     }
 
     /// Build a Raft node without spawning its tasks.
     ///
     /// This two-phase alternative to [`new`](Self::new) lets an application construct data-serving
     /// components that depend on the [`Raft`] handle before the node can campaign for leadership.
-    /// Call [`run`](Self::run) after those components are ready.
+    /// Take the handle from [`UnstartedRaft::raft()`], and call [`UnstartedRaft::run()`] after
+    /// those components are ready.
     ///
-    /// Storage is inspected and the initial Raft state is recovered during this call, but
-    /// No Raft background task starts until [`run`](Self::run) is called. It returns the same
-    /// errors as `new`.
+    /// Storage is inspected and the initial Raft state is recovered during this call, but no Raft
+    /// background task starts until `run()` is called. It returns the same errors as `new`.
     ///
     /// ```ignore
-    /// let raft = Raft::build(id, config, network, log_store, sm).await?;
-    /// let server = DataServer::new(raft.clone());
-    /// raft.run();
+    /// let unstarted = Raft::build(id, config, network, log_store, sm).await?;
+    /// let server = DataServer::new(unstarted.raft().clone());
+    /// let raft = unstarted.run();
     /// server.serve().await?;
     /// ```
+    #[since(version = "0.10.3", change = "return `UnstartedRaft`, which only `run()` starts")]
     #[since(
         version = "0.10.2",
         change = "return `RaftError<C, ConfigError>`, with a `ConfigError` for a channel size the runtime does not accept"
@@ -536,7 +538,7 @@ where
         network: N,
         mut log_store: LS,
         mut state_machine: SM,
-    ) -> Result<Self, RaftError<C, ConfigError>>
+    ) -> Result<UnstartedRaft<C, SM>, RaftError<C, ConfigError>>
     where
         N: RaftNetworkFactory<C>,
         N::Network: NetSnapshot<C, SnapshotData = SM::SnapshotData>,
@@ -716,18 +718,18 @@ where
             extensions: Extensions::default(),
         };
 
-        Ok(Self {
+        Ok(UnstartedRaft::new(Self {
             inner: Arc::new(inner),
             sm_cmd_tx: weak_sm_cmd_tx,
             install_snapshot_tx: tx_install_snapshot,
-        })
+        }))
     }
 
     /// Start the Raft core task built by [`build`](Self::build).
     ///
-    /// This method is idempotent: calling it on an already running or stopped node has no effect.
-    #[since(version = "0.10.0")]
-    pub fn run(&self) {
+    /// Calling it on a running or stopped node has no effect. Only [`UnstartedRaft::run()`] calls
+    /// it, so that the value that `build()` returns is the only one that starts the node.
+    pub(in crate::raft) fn run(&self) {
         let mut state = self.inner.core_state.lock().unwrap();
         let CoreState::Unstarted(start) = &mut *state else {
             return;
