@@ -796,7 +796,7 @@ sampling, scheduled from the driver's clock origin, on `--clients` Tokio tasks a
 `--load-threads` workers, all CPUs by default. Its outcomes, histograms, history and
 acknowledgements come back through `load.json` into the usual report, with its CPU time counted
 as the driver's. It sends writes only, in the normal scenario, so it needs `--read-rate 0`, and it
-retries on the leader it started with instead of looking for a new one. Its arrivals count from
+looks for the leader after a failed attempt, as the driver does. Its arrivals count from
 the driver's origin, so a run fails if the binary begins after the warmup; the first exec of a new
 build on macOS can take 230 ms. `workload.load_generator` records when it began and which binary
 ran.

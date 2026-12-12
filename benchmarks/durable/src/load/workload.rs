@@ -4,8 +4,8 @@
 //! Arrival `k` is due `k / rate` seconds after the driver's origin. The generator thread sleeps
 //! until each arrival is due and offers it to a queue of `queue_capacity` waiting writes, or counts
 //! it `rejected` when the queue is full and `missed` when the window has ended. A worker takes the
-//! next write, sends it to the leader's `/write`, and retries a failed attempt every 10 ms until
-//! the write's deadline, as the Python driver does; it does not look for a new leader.
+//! next write and sends it to the leader's `/write`. After a failed attempt it looks for the
+//! leader, then retries within 10 ms, until the write's deadline, as the Python driver does.
 
 use std::io;
 use std::sync::Arc;
@@ -17,6 +17,7 @@ use serde_json::Value;
 use serde_json::json;
 
 use crate::clock;
+use crate::leader::Leader;
 use crate::plan::Plan;
 use crate::stats::Stats;
 use crate::stats::Window;
@@ -34,10 +35,8 @@ pub(crate) struct Workload {
     pub(crate) clients: usize,
     pub(crate) queue_capacity: usize,
     pub(crate) request_timeout_ns: u64,
-    /// The leader's `/write` URL.
-    pub(crate) url: String,
-    /// The leader's node ID, which each history event names as its target.
-    pub(crate) target: u64,
+    /// The node the writes go to; each history event names it as its target.
+    pub(crate) leader: Leader,
 }
 
 /// What a run produced.
@@ -150,10 +149,11 @@ impl Workload {
             let first = *invoked.get_or_insert(now);
             stats.attempt("submitted");
             stats.count_attempt("retry_attempts", retries > 0);
+            let (target, address) = self.leader.current();
             let mut event = json!({"kind": "write", "operation": operation, "key": key, "invoked_ns": first,
-                "attempt": retries, "scheduled_ns": due, "attempt_invoked_ns": now, "target": self.target});
+                "attempt": retries, "scheduled_ns": due, "attempt_invoked_ns": now, "target": target});
 
-            match self.send(client, body.clone(), deadline).await {
+            match self.send(client, address, body.clone(), deadline).await {
                 Ok(response) => {
                     match written(&response, &value) {
                         Ok(version) => {
@@ -181,6 +181,11 @@ impl Workload {
                     event["outcome"] = json!("uncertain");
                     event["error"] = json!(error);
                     event["completed_ns"] = json!(self.now());
+                    let remaining = Duration::from_nanos(deadline.saturating_sub(self.now()));
+                    if let Err(discovery) = self.leader.discover(client, tokio::time::Instant::now() + remaining).await
+                    {
+                        event["leader_discovery_error"] = json!(discovery);
+                    }
                     if sampled {
                         stats.events.push(event);
                     }
@@ -201,10 +206,12 @@ impl Workload {
         stats.outcome(&self.window, due, invoked, finished, outcome);
     }
 
-    /// Post `body` to the leader and return the `Ok` of its reply, or why there is none.
-    async fn send(&self, client: &reqwest::Client, body: Bytes, deadline: u64) -> Result<Value, String> {
+    /// Post `body` to `/write` of the node at `address` and return the `Ok` of its reply, or why
+    /// there is none.
+    async fn send(&self, client: &reqwest::Client, address: &str, body: Bytes, deadline: u64) -> Result<Value, String> {
         let timeout = Duration::from_nanos(deadline.saturating_sub(self.now()));
-        let request = client.post(&self.url).header(CONTENT_TYPE, "application/json").body(body);
+        let url = format!("http://{address}/write");
+        let request = client.post(url).header(CONTENT_TYPE, "application/json").body(body);
         let response = request.timeout(timeout).send().await.map_err(|e| e.to_string())?;
         let status = response.status();
         let data = response.bytes().await.map_err(|e| e.to_string())?;

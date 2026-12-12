@@ -436,7 +436,7 @@ class RustLoadGeneratorTest(unittest.TestCase):
     parse = NodeDataDirTest.parse
 
     # What `bench-durable-load` writes for one completed write and one rejected arrival.
-    OUTPUT = {"clock": "CLOCK_MONOTONIC", "peak_queue": 3, "started_ns": 0, "generator_late": False,
+    OUTPUT = {"clock": "CLOCK_MONOTONIC", "peak_queue": 3, "started_ns": 0, "generator_late": False, "leader": 3,
               "events_dropped": 1,
               "events": [{"kind": "write", "operation": 0, "outcome": "completed"}],
               "acknowledged": {"bench/r/2": [1, "r:0:x", 0]},
@@ -481,7 +481,7 @@ class RustLoadGeneratorTest(unittest.TestCase):
             args.output.mkdir()
             cluster = profile.Cluster(args, args.output)
             cluster.leader_id = 2
-            cluster.nodes = {2: {"api_addr": "127.0.0.1:9"}}
+            cluster.nodes = {2: {"api_addr": "127.0.0.1:9"}, 3: {"api_addr": "127.0.0.1:10"}}
             runner = profile.Runner(cluster)
             with mock.patch.dict(os.environ, {"LOAD_OUTPUT": json.dumps(self.OUTPUT)}):
                 report = runner.run()
@@ -495,7 +495,8 @@ class RustLoadGeneratorTest(unittest.TestCase):
                              [json.loads(line) for line in runner.recorder.events])
             self.assertEqual(1, runner.recorder.dropped)
             argv = json.loads((args.output / "load.json").read_text())["argv"]
-            self.assertEqual(["--leader", "127.0.0.1:9", "--leader-id", "2"], argv[:4])
+            self.assertEqual(["--node", "2=127.0.0.1:9", "--node", "3=127.0.0.1:10", "--leader-id", "2"], argv[:6])
+            self.assertEqual(3, cluster.leader_id, "the leader the binary found last")
             self.assertEqual(str(runner.recorder.origin), argv[argv.index("--origin-ns") + 1])
 
     def test_an_oracle_error_of_the_load_binary_fails_the_run(self):

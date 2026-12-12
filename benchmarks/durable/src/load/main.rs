@@ -10,6 +10,7 @@
 #[path = "../clock.rs"]
 mod clock;
 mod histogram;
+mod leader;
 mod plan;
 mod stats;
 mod workload;
@@ -21,6 +22,7 @@ use std::sync::Arc;
 use clap::Parser;
 use serde_json::json;
 
+use crate::leader::Leader;
 use crate::plan::Plan;
 use crate::stats::Window;
 use crate::workload::Outcome;
@@ -28,10 +30,11 @@ use crate::workload::Workload;
 
 #[derive(Parser, Debug)]
 struct Options {
-    /// The leader's API address, `host:port`.
-    #[arg(long)]
-    leader: String,
-    /// The leader's node ID, which each history event names as its target.
+    /// A node as `ID=host:port`, its API address; once per node. A failed write asks the nodes in
+    /// this order for the leader.
+    #[arg(long = "node", value_parser = node, required = true)]
+    nodes: Vec<(u64, String)>,
+    /// The node the writes go to first.
     #[arg(long)]
     leader_id: u64,
     /// The driver's origin on the host's monotonic clock, in nanoseconds; arrivals and every
@@ -75,6 +78,12 @@ struct Options {
     output: PathBuf,
 }
 
+fn node(item: &str) -> Result<(u64, String), String> {
+    let (id, address) = item.split_once('=').ok_or_else(|| format!("expect ID=host:port, got {item:?}"))?;
+    let id = id.parse().map_err(|e| format!("node ID {id:?}: {e}"))?;
+    Ok((id, address.to_string()))
+}
+
 fn nanoseconds(seconds: f64) -> u64 {
     (seconds * 1e9) as u64
 }
@@ -91,6 +100,8 @@ fn workload(options: &Options) -> io::Result<Workload> {
             "the rate, the clients, the queue capacity and the keys must be positive",
         ));
     }
+    let leader = Leader::new(options.nodes.clone(), options.leader_id)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     let start = nanoseconds(options.warmup);
     let end = start + nanoseconds(options.seconds);
     Ok(Workload {
@@ -112,13 +123,13 @@ fn workload(options: &Options) -> io::Result<Workload> {
         clients: options.clients,
         queue_capacity: options.queue_capacity,
         request_timeout_ns: nanoseconds(options.request_timeout),
-        url: format!("http://{}/write", options.leader),
-        target: options.leader_id,
+        leader,
     })
 }
 
-/// The JSON object that `process_profile.py` reads back: `capacity` events at most, the newest.
-fn report(outcome: Outcome, capacity: usize) -> serde_json::Value {
+/// The JSON object that `process_profile.py` reads back: `capacity` events at most, the newest,
+/// and `leader`, the node the writes went to last.
+fn report(outcome: Outcome, capacity: usize, leader: u64) -> serde_json::Value {
     let Outcome {
         mut stats,
         peak_queue,
@@ -134,7 +145,8 @@ fn report(outcome: Outcome, capacity: usize) -> serde_json::Value {
         .map(|(key, (version, value, operation))| (key, json!([version, value, operation])))
         .collect();
     json!({"clock": clock::CLOCK_NAME, "stats": stats, "peak_queue": peak_queue, "started_ns": started_ns,
-        "generator_late": generator_late, "events": events, "events_dropped": dropped, "acknowledged": acknowledged})
+        "generator_late": generator_late, "events": events, "events_dropped": dropped, "acknowledged": acknowledged,
+        "leader": leader})
 }
 
 fn main() -> io::Result<()> {
@@ -144,8 +156,8 @@ fn main() -> io::Result<()> {
     if let Some(threads) = options.threads {
         runtime.worker_threads(threads);
     }
-    let outcome = runtime.enable_all().build()?.block_on(workload.run())?;
-    let report = report(outcome, options.history_capacity);
+    let outcome = runtime.enable_all().build()?.block_on(workload.clone().run())?;
+    let report = report(outcome, options.history_capacity, workload.leader.current().0);
     std::fs::write(&options.output, serde_json::to_vec(&report).map_err(io::Error::other)?)
 }
 
@@ -168,8 +180,9 @@ mod tests {
 
     use super::*;
 
-    /// Answer every `/write` as the leader would, with the value it sets and the next index.
-    async fn leader(listener: TcpListener) {
+    /// Serve `/metrics` naming `leader` as the leader, and `/write` as the leader would, with the
+    /// value it sets and the next index, if this node is `leader`; a follower refuses writes.
+    async fn node(listener: TcpListener, id: u64, leader: u64) {
         let index = Arc::new(AtomicU64::new(0));
         loop {
             let Ok((stream, _)) = listener.accept().await else {
@@ -180,12 +193,20 @@ mod tests {
                 let service = service_fn(move |request: Request<Incoming>| {
                     let index = index.clone();
                     async move {
+                        let metrics = request.uri().path() == "/metrics";
                         let body = request.into_body().collect().await.unwrap().to_bytes();
-                        let write: serde_json::Value = serde_json::from_slice(&body).unwrap();
-                        let next = index.fetch_add(1, Ordering::SeqCst) + 1;
-                        let value = &write["Set"]["value"];
-                        let reply = json!({"Ok": {"log_id": {"leader_id": {"term": 1, "node_id": 1}, "index": next},
-                            "data": {"value": {"version": next, "value": value}}, "membership": null}});
+                        let reply = if metrics {
+                            let state = if id == leader { "Leader" } else { "Follower" };
+                            json!({"Ok": {"id": id, "current_leader": leader, "state": state}})
+                        } else if id != leader {
+                            json!({"Err": {"APIError": {"ForwardToLeader": {"leader_id": leader}}}})
+                        } else {
+                            let write: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                            let next = index.fetch_add(1, Ordering::SeqCst) + 1;
+                            let value = &write["Set"]["value"];
+                            json!({"Ok": {"log_id": {"leader_id": {"term": 1, "node_id": id}, "index": next},
+                                "data": {"value": {"version": next, "value": value}}, "membership": null}})
+                        };
                         Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(reply.to_string()))))
                     }
                 });
@@ -194,21 +215,20 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_short_run_accounts_every_write_in_its_window() -> io::Result<()> {
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let address = listener.local_addr()?.to_string();
-        tokio::spawn(leader(listener));
-
-        tracing::info!("run 400 writes/s for 0.1 s warmup and 0.5 s measured, keeping every write's history");
-        let options = Options::parse_from([
-            "bench-durable-load",
-            "--leader",
-            &address,
+    /// The options of a run of 400 writes/s for 0.1 s warmup and 0.5 s measured that keeps every
+    /// write's history, sent first to `leader_id`.
+    fn short_run(nodes: &[String], leader_id: u64) -> Options {
+        let mut args = vec!["bench-durable-load".to_string()];
+        for node in nodes {
+            args.extend(["--node".to_string(), node.clone()]);
+        }
+        let leader_id = leader_id.to_string();
+        let origin = clock::monotonic_ns().to_string();
+        let rest = [
             "--leader-id",
-            "1",
+            &leader_id,
             "--origin-ns",
-            &clock::monotonic_ns().to_string(),
+            &origin,
             "--write-rate",
             "400",
             "--clients",
@@ -239,9 +259,21 @@ mod tests {
             "1000",
             "--output",
             "/dev/null",
-        ]);
+        ];
+        args.extend(rest.map(str::to_string));
+        Options::parse_from(args)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_short_run_accounts_every_write_in_its_window() -> io::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?.to_string();
+        tokio::spawn(node(listener, 1, 1));
+
+        tracing::info!("run 400 writes/s for 0.1 s warmup and 0.5 s measured, keeping every write's history");
+        let options = short_run(&[format!("1={address}")], 1);
         let outcome = Arc::new(workload(&options)?).run().await?;
-        let report = report(outcome, options.history_capacity);
+        let report = report(outcome, options.history_capacity, 1);
 
         tracing::info!("the 200 writes due in the window completed, and every write of the run was acknowledged");
         {
@@ -268,6 +300,39 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_write_finds_the_leader_and_the_rest_follow() -> io::Result<()> {
+        let mut nodes = Vec::new();
+        for id in [1, 2] {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            nodes.push(format!("{id}={}", listener.local_addr()?));
+            tokio::spawn(node(listener, id, 2));
+        }
+
+        tracing::info!("start the run at node 1, a follower that names node 2 as the leader");
+        let options = short_run(&nodes, 1);
+        let workload = Arc::new(workload(&options)?);
+        let outcome = workload.clone().run().await?;
+        let report = report(outcome, options.history_capacity, workload.leader.current().0);
+
+        tracing::info!("every write completed on node 2 after the first failures found it");
+        {
+            assert_eq!(200, report["stats"]["outcomes"]["completed"]);
+            assert_eq!(2, report["leader"]);
+            let events = report["events"].as_array().unwrap();
+            let refused: Vec<_> = events.iter().filter(|event| event["outcome"] == "uncertain").collect();
+            assert!(
+                !refused.is_empty() && refused.len() <= 4,
+                "at most one refusal per worker: {}",
+                refused.len()
+            );
+            assert!(refused.iter().all(|event| event["target"] == 1 && event.get("leader_discovery_error").is_none()));
+            let completed = events.iter().filter(|event| event["outcome"] == "completed");
+            assert!(completed.clone().count() == 240 && completed.into_iter().all(|event| event["target"] == 2));
+        }
+        Ok(())
+    }
+
     #[test]
     fn only_the_newest_events_are_kept() {
         let mut stats = stats::Stats::default();
@@ -280,7 +345,7 @@ mod tests {
             started_ns: 0,
             generator_late: false,
         };
-        let report = report(outcome, 2);
+        let report = report(outcome, 2, 1);
         assert_eq!(
             json!([{"attempt_invoked_ns": 20}, {"attempt_invoked_ns": 30}]),
             report["events"]

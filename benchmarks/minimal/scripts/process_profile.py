@@ -1000,8 +1000,8 @@ class Runner:
         args, recorder = self.args, self.recorder
         leader = self.cluster.leader_id
         output = self.cluster.output / "load.json"
-        command = [str(load_binary(args)), "--leader", self.cluster.nodes[leader]["api_addr"],
-                   "--leader-id", str(leader), "--origin-ns", str(recorder.origin),
+        nodes = [option for node, value in self.cluster.nodes.items() for option in ("--node", f"{node}={value['api_addr']}")]
+        command = [str(load_binary(args)), *nodes, "--leader-id", str(leader), "--origin-ns", str(recorder.origin),
                    "--write-rate", str(args.write_rate), "--clients", str(args.clients), "--warmup", str(args.warmup),
                    "--seconds", str(args.seconds), "--drain", str(args.drain),
                    "--request-timeout", str(args.request_timeout), "--queue-capacity", str(args.queue_capacity),
@@ -1025,6 +1025,8 @@ class Runner:
             raise RuntimeError(f"bench-durable-load exited with {code}: {tail}")
         result = json.loads(output.read_text())
         recorder.load(result)
+        # The leader the binary found last, for the checks that follow the workload.
+        self.cluster.leader_id = result["leader"]
         self.load_report = {"started_ns": result["started_ns"], "binary": str(load_binary(args))}
         if result["started_ns"] >= args.warmup * 1e9:
             self.failures.put(TimeoutError(f"bench-durable-load began {result['started_ns'] / 1e6:.1f} ms after the "
