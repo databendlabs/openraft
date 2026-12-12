@@ -49,8 +49,10 @@ def main():
     groups = sorted({group for group, _, _ in runs})
 
     print("Medians of the rounds; each ratio compares a run with the h128 run of its round.\n")
-    for group in groups:
+    for index, group in enumerate(groups):
         keys = list(next(v for (g, _, _), v in runs.items() if g == group))
+        if index:
+            print()
         print(f"## {group}\n")
         print("| variant | rounds | " + " | ".join(keys) + " |")
         print("| :-- | --: |" + " --: |" * len(keys))
@@ -67,7 +69,6 @@ def main():
                 ratios = [(run[k] / h[k] - 1) * 100 for run, h in pairs]
                 cells.append(f"{statistics.median(ratios):+.0f}% ({min(ratios):+.0f} to {max(ratios):+.0f})")
             print(f"| {variant} | {len(pairs)} | " + " | ".join(cells) + " |")
-        print()
 
 
 main()

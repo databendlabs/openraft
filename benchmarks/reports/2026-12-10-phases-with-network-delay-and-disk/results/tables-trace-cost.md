@@ -21,4 +21,3 @@ Medians of the rounds; each ratio compares a run with the h128 run of its round.
 | :-- | --: | --: | --: | --: | --: | --: |
 | h128 | 9 | 38,000 | 2,914 | 1,573 | 19,923 | 110 |
 | t128 | 9 | +0% (-0 to +0) | -1% (-13 to +43) | +4% (-8 to +52) | -5% (-24 to +47) | -0% (-13 to +8) |
-
