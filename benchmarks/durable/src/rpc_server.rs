@@ -251,9 +251,9 @@ where T: Serialize {
     }
 }
 
-/// Serve one streamed AppendEntries session on `io`, see [`append_stream`]: pass each request to
-/// `Raft::stream_append()` and write its answers in order, until the leader stops sending and
-/// every request it sent is answered, or the connection or Raft fails.
+/// Serve the streamed AppendEntries sessions of one connection on `io`, see [`append_stream`]: pass
+/// each request to `Raft::stream_append()` and write its answers in order, until the leader closes
+/// the connection, or `Raft::stream_append()` ends at a rejected request or an error.
 async fn serve_append_stream<C, SM, IO>(raft: Arc<openraft::Raft<C, SM>>, io: IO)
 where
     C: RaftTypeConfig,

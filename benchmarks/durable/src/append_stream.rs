@@ -7,8 +7,12 @@
 //! `Result<AppendReply, RaftError>`, the body of the unary `/append` route's response. The
 //! follower passes the requests to `Raft::stream_append()`, so several are in flight at once.
 //!
-//! The leader shuts down its write half when its requests end; the follower then answers the
-//! requests it has read and closes the connection.
+//! A session that ends with every request answered and accepted leaves its connection open, and
+//! the client's next session sends on it, so the follower's `Raft::stream_append()` takes the
+//! sessions of one connection as one stream. Openraft sends each heartbeat as a session of its own,
+//! so without this each heartbeat opened a connection. The follower closes the connection when its
+//! `Raft::stream_append()` ends, at a rejected request or an error; the leader drops it when a
+//! session fails or is dropped before it ends.
 
 use tokio_util::codec::LengthDelimitedCodec;
 

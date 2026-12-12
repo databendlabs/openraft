@@ -12,6 +12,8 @@ use std::fmt::Display;
 use std::future::Future;
 use std::io;
 use std::io::Cursor;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::time::Duration;
 
 use futures::Stream;
@@ -49,6 +51,7 @@ use serde::de::DeserializeOwned;
 
 use crate::append_reply::AppendReply;
 use crate::append_session::AppendSession;
+use crate::append_session::Connection;
 use crate::append_stream;
 use crate::write_trace;
 
@@ -87,6 +90,7 @@ where C: RaftTypeConfig<Node = NodeInfo>
             addr: node.raft_addr.clone(),
             client: self.client.clone(),
             max_in_flight: self.max_in_flight,
+            idle: Mutex::new(None),
         }
     }
 }
@@ -102,6 +106,12 @@ where C: RaftTypeConfig
     client: HttpClient,
     /// How many streamed AppendEntries requests a session sends before their answers.
     max_in_flight: usize,
+    /// The connection the last streamed session left open, which the next one reuses. Openraft
+    /// sends each heartbeat as a session of its own, so without it each opened a connection.
+    ///
+    /// Only `&mut self` reaches it, through [`Mutex::get_mut()`]; the mutex makes the client
+    /// `Sync`, as Openraft requires, though the connection is not.
+    idle: Mutex<Option<Connection>>,
 }
 
 impl<C> Client<C>
@@ -179,6 +189,7 @@ where C: RaftTypeConfig<Node = NodeInfo>
     {
         let session = AppendSession::new(
             input,
+            self.idle.get_mut().unwrap_or_else(PoisonError::into_inner),
             self.client.clone(),
             &self.addr,
             self.target.clone(),
