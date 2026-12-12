@@ -34,14 +34,15 @@ where C: RaftTypeConfig
     /// Raft core task stopped without a storage error or a panic.
     ///
     /// The core task stops this way when its control channel closes, by [`Raft::shutdown`] or by
-    /// dropping every `Raft` handle. A node shut down before [`Raft::run`] reports `Stopped` too,
-    /// and so does a core task whose runtime join fails without a panic, such as by cancellation.
+    /// dropping every `Raft` handle. A node shut down before [`UnstartedRaft::run`] reports
+    /// `Stopped` too, and so does a core task whose runtime join fails without a panic, such as by
+    /// cancellation.
     ///
     /// So `Stopped` alone does not tell an explicit shutdown from a dropped handle, and it does
     /// not mean that the core task joined successfully: [`Raft::try_shutdown`] returns an error
     /// when that join failed.
     ///
-    /// [`Raft::run`]: crate::Raft::run
+    /// [`UnstartedRaft::run`]: crate::UnstartedRaft::run
     /// [`Raft::shutdown`]: crate::Raft::shutdown
     /// [`Raft::try_shutdown`]: crate::Raft::try_shutdown
     #[error("raft stopped")]

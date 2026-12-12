@@ -30,6 +30,9 @@ A commit message starting with these keywords needs attention:
   local I/O completions and storage errors from a watch channel, not as notifications, so the
   `runtime-stats` notification counts no longer include them. Remove any match arm that names
   either variant.
+- `Raft::build()` returns an `UnstartedRaft`, and `Raft::run()` is no longer public: only
+  `UnstartedRaft::run()` starts the node, and it returns the `Raft` handle. Before the start,
+  reach the node through `UnstartedRaft::raft()`. `Raft::new()` is unchanged.
 
 ## Upgrade from v0.10.1 to v0.10.2
 

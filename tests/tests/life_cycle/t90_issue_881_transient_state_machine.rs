@@ -141,7 +141,7 @@ async fn issue_881_transient_state_machine() -> anyhow::Result<()> {
         log_index,
         "--- build node-0 again: it recovers the state but does not run yet"
     );
-    let node = Raft::build(0, Arc::new(config), router.clone(), ls, sm.clone()).await?;
+    let unstarted = Raft::build(0, Arc::new(config), router.clone(), ls, sm.clone()).await?;
 
     tracing::info!(
         log_index,
@@ -155,11 +155,12 @@ async fn issue_881_transient_state_machine() -> anyhow::Result<()> {
     }
 
     tracing::info!(log_index, "--- run node-0: it applies the new term's blank log");
-    {
-        node.run();
+    let node = {
+        let node = unstarted.run();
         log_index += 1;
         node.wait(timeout()).applied_index(Some(log_index), "node-0 applies after recovery").await?;
-    }
+        node
+    };
 
     node.shutdown().await?;
     Ok(())

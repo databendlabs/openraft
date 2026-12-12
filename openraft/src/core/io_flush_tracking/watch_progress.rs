@@ -13,14 +13,14 @@ use crate::type_config::alias::WatchReceiverOf;
 
 /// Handle for tracking log I/O flush progress.
 ///
-/// The value is `None` until the node starts running, in [`Raft::new`], or in [`Raft::run`] after
-/// [`Raft::build`]. It then publishes the flush point it recovered from storage, which holds no log
-/// id: the stored vote, or the default vote when storage holds none. So `Some` alone does not mean
-/// that the node wrote anything to storage. Later values follow the votes and logs that storage
-/// reports as flushed.
+/// The value is `None` until the node starts running, in [`Raft::new`], or in
+/// [`UnstartedRaft::run`] after [`Raft::build`]. It then publishes the flush point it recovered
+/// from storage, which holds no log id: the stored vote, or the default vote when storage holds
+/// none. So `Some` alone does not mean that the node wrote anything to storage. Later values
+/// follow the votes and logs that storage reports as flushed.
 ///
 /// [`Raft::new`]: crate::Raft::new
-/// [`Raft::run`]: crate::Raft::run
+/// [`UnstartedRaft::run`]: crate::UnstartedRaft::run
 /// [`Raft::build`]: crate::Raft::build
 #[since(version = "0.10.2", change = "exported from `openraft::raft`")]
 #[since(version = "0.10.0")]

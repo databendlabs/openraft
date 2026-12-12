@@ -405,8 +405,8 @@ async fn client_write_many_kept_stream_lets_node_stop() -> Result<()> {
     Ok(())
 }
 
-/// A batch submitted before `Raft::run()` stays pending, and a shutdown before `run()` makes the
-/// stream of `Raft::client_write_many()` yield `Fatal::Stopped` and end.
+/// A batch submitted before `UnstartedRaft::run()` stays pending, and a shutdown before `run()`
+/// makes the stream of `Raft::client_write_many()` yield `Fatal::Stopped` and end.
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
 async fn client_write_many_before_run() -> Result<()> {
@@ -419,20 +419,20 @@ async fn client_write_many_before_run() -> Result<()> {
     let mut router = RaftRouter::new(config.clone())?;
 
     tracing::info!("--- build a node without running it, and submit a batch");
-    let (node, stream) = {
+    let (unstarted, stream) = {
         let (log_store, sm) = router.new_store();
-        let node = Raft::build(0, Arc::new(config), router.clone(), log_store, sm).await?;
+        let unstarted = Raft::build(0, Arc::new(config), router.clone(), log_store, sm).await?;
 
         let requests = (1..=2).map(|i| ClientRequest::make_request("foo", i));
-        let mut stream = node.client_write_many(requests, WriteOption::default()).await?;
+        let mut stream = unstarted.raft().client_write_many(requests, WriteOption::default()).await?;
         let pending = stream.next().now_or_never();
         assert!(pending.is_none(), "RaftCore has not started");
-        (node, stream)
+        (unstarted, stream)
     };
 
     tracing::info!("--- shut the node down before run(); the stream yields Fatal::Stopped, then ends");
     {
-        let result = node.try_shutdown().await;
+        let result = unstarted.raft().try_shutdown().await;
         assert_eq!(Ok(()), result);
 
         let items = read_to_end(stream).await?;
