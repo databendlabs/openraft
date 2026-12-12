@@ -26,6 +26,7 @@ use crate::errors::ErrorSource;
 use crate::membership::RaftMembership;
 use crate::membership::RaftMembershipEdit;
 use crate::raft::responder::Responder;
+use crate::timestamp::RaftTimestamp;
 use crate::vote::RaftLeaderId;
 use crate::vote::RaftTerm;
 use crate::vote::raft_vote::RaftVote;
@@ -66,6 +67,7 @@ use crate::vote::raft_vote::RaftVote;
 ///         Vote             = openraft::impls::Vote<Self::LeaderId>,
 ///         Membership       = openraft::impls::Membership<Self::NodeId, Self::Node>,
 ///         MembershipEdit   = openraft::impls::ChangeMembers<Self::NodeId, Self::Node>,
+///         Timestamp        = openraft::impls::NoTimestamp,
 ///         Payload          = openraft::impls::EntryPayload<Self::D, Self::Membership>,
 ///         Entry            = openraft::impls::Entry<
 ///             <Self::LeaderId as openraft::vote::RaftLeaderId>::Committed,
@@ -92,6 +94,7 @@ use crate::vote::raft_vote::RaftVote;
 ///
 /// [`Raft`]: crate::Raft
 /// [`declare_raft_types!`]: crate::declare_raft_types
+#[since(version = "0.10.3", change = "added `Timestamp` associated type")]
 #[since(version = "0.10.0", change = "added `MembershipEdit` associated type")]
 #[since(version = "0.10.0", change = "added `Membership` associated type")]
 #[since(version = "0.10.0", change = "added `Payload` associated type")]
@@ -154,9 +157,34 @@ pub trait RaftTypeConfig:
     #[since(version = "0.10.0")]
     type MembershipEdit: RaftMembershipEdit<Self::Membership>;
 
+    /// The timestamp type that log entries can carry.
+    ///
+    /// The configured [`Payload`](Self::Payload) stores it, through
+    /// [`RaftPayload::with_timestamp()`] and [`RaftPayload::timestamp()`], and
+    /// [`RaftEntry::timestamp()`] reads it from an entry.
+    /// [`declare_raft_types!`](crate::declare_raft_types) defaults it to
+    /// [`NoTimestamp`](crate::impls::NoTimestamp), which holds no time.
+    ///
+    /// The default [`EntryPayload`](crate::impls::EntryPayload) stores no timestamp, so its
+    /// timestamp type is `NoTimestamp`. To store timestamps, select a timestamp type, such as
+    /// `u64`, together with a payload that stores it. A config that sets only the timestamp type
+    /// does not compile:
+    ///
+    /// ```compile_fail,E0271
+    /// openraft::declare_raft_types!(
+    ///     pub TypeConfig:
+    ///         D = String,
+    ///         R = String,
+    ///         Timestamp = u64,
+    /// );
+    /// ```
+    #[since(version = "0.10.3")]
+    type Timestamp: RaftTimestamp;
+
     /// Raft log entry payload.
+    #[since(version = "0.10.3", change = "the payload's `Timestamp` must be `Self::Timestamp`")]
     #[since(version = "0.10.0", change = "added configurable log payload type")]
-    type Payload: RaftPayload<D = Self::D, Membership = Self::Membership>;
+    type Payload: RaftPayload<D = Self::D, Membership = Self::Membership, Timestamp = Self::Timestamp>;
 
     /// Raft log entry with the configured payload.
     #[since(version = "0.10.0", change = "link entry payload to configured `Payload`")]
@@ -263,6 +291,8 @@ pub mod alias {
     pub type QuorumSetOf<C> = <MembershipOf<C> as RaftMembership>::QuorumSet;
     #[since(version = "0.10.0")]
     pub type PayloadOf<C> = <C as RaftTypeConfig>::Payload;
+    #[since(version = "0.10.3")]
+    pub type TimestampOf<C> = <C as RaftTypeConfig>::Timestamp;
     pub type EntryOf<C> = <C as RaftTypeConfig>::Entry;
     pub type SnapshotDataOf<C, SM> = <SM as RaftStateMachine<C>>::SnapshotData;
     pub type AsyncRuntimeOf<C> = <C as RaftTypeConfig>::AsyncRuntime;

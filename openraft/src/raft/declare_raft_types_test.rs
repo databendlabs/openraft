@@ -12,6 +12,7 @@ use crate::RaftTypeConfig;
 use crate::declare_raft_types;
 use crate::entry::RaftPayload;
 use crate::impls::EntryPayload;
+use crate::impls::NoTimestamp;
 use crate::raft::ChangeMembershipRequest;
 
 #[derive(Debug)]
@@ -27,6 +28,7 @@ impl fmt::Display for CustomPayload {
 impl RaftPayload for CustomPayload {
     type D = u64;
     type Membership = Membership<u64, ()>;
+    type Timestamp = NoTimestamp;
 
     fn blank() -> Self {
         Self(EntryPayload::blank())

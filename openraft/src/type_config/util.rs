@@ -360,6 +360,7 @@ mod tests {
         type Vote = crate::impls::Vote<Self::LeaderId>;
         type Membership = crate::impls::Membership<u64, ()>;
         type MembershipEdit = crate::impls::ChangeMembers<Self::NodeId, Self::Node>;
+        type Timestamp = crate::impls::NoTimestamp;
         type Payload = crate::impls::EntryPayload<Self::D, Self::Membership>;
         type Entry = crate::impls::Entry<<Self::LeaderId as crate::vote::RaftLeaderId>::Committed, Self::Payload>;
         type AsyncRuntime = TokioRuntime;

@@ -67,6 +67,7 @@ pub mod raft;
 pub mod stats;
 pub mod storage;
 pub mod testing;
+pub mod timestamp;
 pub mod type_config;
 pub mod vote;
 

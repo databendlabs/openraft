@@ -5,6 +5,7 @@ use openraft::EntryPayload;
 use openraft::alias::LogIdOf;
 use openraft::entry::RaftEntry;
 use openraft::errors::NodeNotFound;
+use openraft::impls::NoTimestamp;
 
 use crate::NodeId;
 use crate::TypeConfig;
@@ -71,6 +72,12 @@ impl RaftEntry for pb::Entry {
         // Locally built entries start with a typed membership. AppendEntries checks wire entries
         // before passing them to Raft.
         self.try_membership().expect("Raft entries must carry a validated membership")
+    }
+
+    fn timestamp(&self) -> Option<NoTimestamp> {
+        // The payload type, `EntryPayload`, stores no timestamp, so the protobuf entry has no field
+        // for one.
+        None
     }
 }
 

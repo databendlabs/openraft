@@ -166,6 +166,7 @@ use openraft::impls::ChangeMembers;
 use openraft::impls::EmptyNode as ImplsEmptyNode;
 use openraft::impls::Entry as ImplsEntry;
 use openraft::impls::LogId as ImplsLogId;
+use openraft::impls::NoTimestamp;
 use openraft::impls::OneshotResponder;
 use openraft::impls::ProgressResponder;
 use openraft::impls::TokioRuntime;
@@ -283,6 +284,11 @@ use openraft::storage::StorageHelper as StorageHelperModule;
 use openraft::testing;
 use openraft::testing::log::StoreBuilder as LogStoreBuilder;
 use openraft::testing::log::Suite as LogSuite;
+// =============================================================================
+// timestamp module exports
+// =============================================================================
+use openraft::timestamp::NoTimestamp as TimestampNoTimestamp;
+use openraft::timestamp::RaftTimestamp;
 // =============================================================================
 // type_config module exports
 // =============================================================================

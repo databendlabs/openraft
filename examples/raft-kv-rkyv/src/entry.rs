@@ -2,6 +2,7 @@ use std::fmt;
 
 use openraft::entry::RaftEntry;
 use openraft::entry::RaftPayload;
+use openraft::impls::NoTimestamp;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -37,5 +38,9 @@ impl RaftEntry for Entry {
 
     fn get_membership(&self) -> Option<Membership> {
         self.payload.get_membership()
+    }
+
+    fn timestamp(&self) -> Option<NoTimestamp> {
+        self.payload.timestamp()
     }
 }

@@ -1,6 +1,7 @@
 use std::fmt;
 
 use openraft::entry::RaftPayload;
+use openraft::impls::NoTimestamp;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -28,6 +29,7 @@ impl fmt::Display for Payload {
 impl RaftPayload for Payload {
     type D = ArchiveBuffer;
     type Membership = Membership;
+    type Timestamp = NoTimestamp;
 
     fn blank() -> Self {
         Self::Blank

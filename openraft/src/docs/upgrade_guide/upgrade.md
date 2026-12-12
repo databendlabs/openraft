@@ -33,6 +33,12 @@ A commit message starting with these keywords needs attention:
 - `Raft::build()` returns an `UnstartedRaft`, and `Raft::run()` is no longer public: only
   `UnstartedRaft::run()` starts the node, and it returns the `Raft` handle. Before the start,
   reach the node through `UnstartedRaft::raft()`. `Raft::new()` is unchanged.
+- `RaftTypeConfig` has a new associated type `Timestamp`, the timestamp type that log entries can
+  carry. `declare_raft_types!` defaults it to `NoTimestamp`, which holds no time, so a config
+  written with the macro needs no change. A `RaftTypeConfig` written by hand adds
+  `type Timestamp = openraft::impls::NoTimestamp;`, and so does a custom `RaftPayload`. A custom
+  `RaftEntry` adds `timestamp()`: return the payload's `timestamp()`, or `None` for an entry that
+  stores no timestamp.
 
 ## Upgrade from v0.10.1 to v0.10.2
 

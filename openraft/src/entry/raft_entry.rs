@@ -13,9 +13,9 @@ use crate::vote::RaftCommittedLeaderId;
 ///
 /// # Methods to inherit
 ///
-/// An implementation defines [`new`](Self::new), [`log_id_parts`](Self::log_id_parts)
-/// and [`get_membership`](Self::get_membership). It should inherit the defaults of
-/// [`new_blank`](Self::new_blank), [`new_normal`](Self::new_normal),
+/// An implementation defines [`new`](Self::new), [`log_id_parts`](Self::log_id_parts),
+/// [`get_membership`](Self::get_membership) and [`timestamp`](Self::timestamp). It should inherit
+/// the defaults of [`new_blank`](Self::new_blank), [`new_normal`](Self::new_normal),
 /// [`new_membership`](Self::new_membership), [`log_id`](Self::log_id) and [`index`](Self::index).
 ///
 /// The five defaults are bounded by `where Self: Final`, a marker private to Openraft, but the
@@ -23,6 +23,7 @@ use crate::vote::RaftCommittedLeaderId;
 /// the trait method. An override must return what the default returns, as each of these methods
 /// states. Openraft reads the log id of an entry through `log_id_parts()`, `log_id()` and
 /// `index()`, so an entry whose accessors disagree gives Openraft inconsistent log ids.
+#[since(version = "0.10.3", change = "added the required `timestamp()`")]
 #[since(version = "0.10.2", change = "removed `set_log_id`")]
 #[since(
     version = "0.10.0",
@@ -69,6 +70,19 @@ where Self: OptionalFeatures + Debug + Display
     #[since(version = "0.10.0", change = "derive membership type from `Payload`")]
     #[since(version = "0.10.0")]
     fn get_membership(&self) -> Option<<Self::Payload as RaftPayload>::Membership>;
+
+    /// Return the timestamp that this entry's payload stores, or `None` if it stores none.
+    ///
+    /// This trait does not expose the payload, so code that holds an entry only as `RaftEntry`,
+    /// such as an `apply()` that is generic over the entry type, reads the timestamp here. An entry
+    /// that keeps its payload, as the default [`Entry`](crate::impls::Entry) does, returns
+    /// [`RaftPayload::timestamp()`](crate::entry::RaftPayload::timestamp) of it, and an entry that
+    /// stores no timestamp returns `None`.
+    ///
+    /// There is no default, so that a custom entry cannot drop its payload's timestamp by
+    /// inheriting one that returns `None`.
+    #[since(version = "0.10.3")]
+    fn timestamp(&self) -> Option<<Self::Payload as RaftPayload>::Timestamp>;
 
     /// Create a new blank log entry.
     ///

@@ -6,9 +6,14 @@ use std::fmt::Formatter;
 use openraft_macros::since;
 
 use crate::AppData;
+use crate::impls::NoTimestamp;
 use crate::membership::RaftMembership;
 
 /// Log entry payload variants.
+///
+/// It stores no timestamp: its [`Timestamp`](crate::entry::RaftPayload::Timestamp) is
+/// [`NoTimestamp`], and its serialized form has no timestamp field. A type config with another
+/// timestamp type needs a custom payload that stores it.
 #[since(
     version = "0.10.0",
     change = "from `EntryPayload<C: RaftTypeConfig>` to `EntryPayload<D, Mem>`"
@@ -102,6 +107,7 @@ where
 {
     type D = AppData;
     type Membership = Mem;
+    type Timestamp = NoTimestamp;
 
     fn blank() -> Self {
         EntryPayload::Blank

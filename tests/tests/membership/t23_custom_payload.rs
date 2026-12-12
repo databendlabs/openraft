@@ -43,6 +43,7 @@ use openraft::errors::ReplicationClosed;
 use openraft::errors::StreamingError;
 use openraft::errors::Unreachable;
 use openraft::impls::ChangeMembers;
+use openraft::impls::NoTimestamp;
 use openraft::membership::RaftMembershipEdit;
 use openraft::membership::RaftMembershipEditOps;
 use openraft::network::RPCOption;
@@ -82,6 +83,7 @@ impl fmt::Display for CustomPayload {
 impl RaftPayload for CustomPayload {
     type D = String;
     type Membership = Membership<u64, ()>;
+    type Timestamp = NoTimestamp;
 
     fn blank() -> Self {
         BLANK_CALLS.fetch_add(1, Ordering::SeqCst);
@@ -700,6 +702,7 @@ impl fmt::Display for TaggedPayload {
 impl RaftPayload for TaggedPayload {
     type D = String;
     type Membership = Membership<u64, ()>;
+    type Timestamp = NoTimestamp;
 
     fn blank() -> Self {
         Self::default()

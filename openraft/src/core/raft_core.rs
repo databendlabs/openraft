@@ -3324,6 +3324,7 @@ mod tests {
     impl RaftPayload for TestPayload {
         type D = u64;
         type Membership = Membership<u64, ()>;
+        type Timestamp = crate::impls::NoTimestamp;
 
         fn blank() -> Self {
             Self {

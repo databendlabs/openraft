@@ -144,6 +144,7 @@ impl openraft::RaftTypeConfig for TypeConfig {
     type Vote = openraft::impls::Vote<Self::LeaderId>;
     type Membership = openraft::impls::Membership<Self::NodeId, Self::Node>;
     type MembershipEdit = openraft::impls::ChangeMembers<Self::NodeId, Self::Node>;
+    type Timestamp = openraft::impls::NoTimestamp;
     type Payload = openraft::impls::EntryPayload<Self::D, Self::Membership>;
     type Entry = openraft::impls::Entry<
         <Self::LeaderId as openraft::vote::RaftLeaderId>::Committed,
@@ -165,6 +166,8 @@ The new associated types select:
   or only one, as with `leader_id_std::LeaderId`.
 - `Membership` and `MembershipEdit`: the membership and the change that
   `change_membership()` takes; see [Membership](#membership).
+- `Timestamp`, since 0.10.3: the timestamp type that log entries can carry.
+  `NoTimestamp` holds no time.
 - `Payload`: the payload of a log entry, which `Entry` stores.
 - `Responder<T>`: what receives the result of a client write; see
   [Raft API](#raft-api).
@@ -373,10 +376,12 @@ still needed, `?` converts an `io::Error` into one.
   `type Payload`, and `new()`, `log_id_parts()` and `get_membership()`.
   The `FromAppData` trait is removed. Version 0.10.2 removes `set_log_id()`
   from `RaftEntry`. Supply the log ID when constructing the entry with `new()`.
+  Version 0.10.3 adds the required `timestamp()`.
 - A custom payload type implements `RaftPayload` with `type D` and
   `type Membership`, and `blank()`, `with_normal()`, `with_membership()` and
   `get_membership()`, which returns an owned membership. `is_blank()` is
-  removed.
+  removed. Version 0.10.3 adds `type Timestamp`, which a payload that stores no
+  timestamp sets to `NoTimestamp`.
 
 ### Snapshots
 
