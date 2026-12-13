@@ -13,6 +13,7 @@ use crate::engine::Command;
 use crate::engine::Condition;
 use crate::engine::ElectionDeadline;
 use crate::engine::EngineOutput;
+use crate::engine::EntryStamper;
 use crate::engine::Respond;
 use crate::engine::engine_config::EngineConfig;
 use crate::engine::handler::establish_handler::EstablishHandler;
@@ -111,6 +112,10 @@ where
 
     /// Output entry for the runtime.
     pub(crate) output: EngineOutput<C, SM>,
+
+    /// Stamps the entries this node appends as leader, and tracks the greatest timestamp in its
+    /// log. `None` without a timestamp source.
+    pub(crate) stamper: Option<Box<dyn EntryStamper<C>>>,
 }
 
 impl<C, SM> Engine<C, SM>
@@ -127,6 +132,7 @@ where
             candidate: None,
             pre_candidate: None,
             output: EngineOutput::default(),
+            stamper: None,
         }
     }
 
@@ -253,7 +259,10 @@ where
         // The very first log id
         let log_id = LogIdOf::<C>::new(leader_id.to_committed(), 0);
         let payload = C::Payload::membership(membership);
-        let entry = C::Entry::new(log_id, payload);
+        let mut entry = C::Entry::new(log_id, payload);
+        if let Some(stamper) = self.stamper.as_mut() {
+            stamper.stamp_first(&mut entry);
+        }
         // Accept the append's I/O first: `RaftCore` responds once that I/O is flushed.
         self.following_handler().append_entries(None, vec![entry]);
 
@@ -1238,6 +1247,7 @@ where
             leader: &mut self.leader,
             candidate: &mut self.candidate,
             pre_candidate: &mut self.pre_candidate,
+            stamper: &mut self.stamper,
         }
     }
 
@@ -1270,6 +1280,7 @@ where
             leader,
             &mut self.state,
             &mut self.output,
+            &mut self.stamper,
         ))
     }
 
@@ -1308,6 +1319,7 @@ where
             config: &mut self.config,
             state: &mut self.state,
             output: &mut self.output,
+            stamper: &mut self.stamper,
         }
     }
 
