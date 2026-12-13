@@ -43,7 +43,11 @@
 - **The driver limits the 256-client rows.** They saturated at 28,800 to 31,000 writes/s in all
   four profiles, with the driver at 8.1 to 9.0 of its 10 cores. At the paced rates, 70% of that,
   the driver used about 5.5 cores and the p50 was at most 24% above that of 2,000 writes/s, so
-  the paced rows measure the cluster; #2685 would find the cluster's own limit.
+  the paced rows measure the cluster.
+- **The cluster itself saturates at 55,695 to 103,530 writes/s**, measured with
+  `bench-durable-load` ([below](#the-clusters-own-throughput-limit), #2709). Without a flush
+  wait streaming stops at about 89,500 in every profile, below one at a time at 100 µs; with the
+  1 ms wait and 256 clients it goes 1.4 and 1.7 times as far.
 
 ## What was measured
 
@@ -478,17 +482,59 @@ cap-64 rows matched the `stream` rows above within 0.5%. Every table is in
   wait the followers spent 30 to 32 µs per write at cap 2, 47 to 51 at cap 4 and 71 to 73 at
   cap 64.
 
+## The cluster's own throughput limit
+
+For #2709, [`results/calibrate-limit.sh`](results/calibrate-limit.sh) ran the search of
+[Saturation](#saturation-and-the-paced-rates) on a third c6id.metal, set up as above, with
+`bench-durable-load` sending the writes on 8 Tokio workers: 256 and 1,024 clients, the `seq` and
+`stream` binaries of the streamed rows, offers of 8,000 to 112,000 writes/s for 8 s each, one
+round. The saturated rate is the most a step completed per second; in every profile that was the
+first step that fell short. Every step is in [`results/tables-limit.md`](results/tables-limit.md).
+
+| netem | flush wait | clients | saturated writes/s, seq / stream | leader cores there | `bench-durable-load` cores there |
+| --: | :-- | --: | --: | --: | --: |
+| 100 µs | 0 | 256 | 103,262 / 89,289 | 3.46 / 4.14 | 6.04 / 6.41 |
+| 100 µs | 0 | 1,024 | 103,530 / 89,331 | 3.45 / 4.10 | 6.54 / 6.44 |
+| 100 µs | default | 256 | 72,536 / 103,125 | 2.35 / 3.97 | 3.15 / 5.99 |
+| 100 µs | default | 1,024 | 102,898 / 102,888 | 3.33 / 3.93 | 6.25 / 6.51 |
+| 500 µs | 0 | 256 | 86,284 / 89,285 | 2.71 / 4.10 | 3.78 / 6.24 |
+| 500 µs | 0 | 1,024 | 103,438 / 89,597 | 3.41 / 4.12 | 6.36 / 6.45 |
+| 500 µs | default | 256 | 55,695 / 92,421 | 1.78 / 3.22 | 2.48 / 4.09 |
+| 500 µs | default | 1,024 | 90,750 / 103,444 | 2.98 / 3.96 | 4.28 / 6.52 |
+
+The driver's cores there are `bench-durable-load`'s plus at most 0.01 of its own.
+
+- **The cluster saturates at 55,695 to 103,530 writes/s**, 1.8 to 3.6 times the 28,800 to 31,000
+  at which the Python driver stopped the grid's 256-client rows.
+- **Without a flush wait streaming saturates at 89,285 to 89,597 in every profile**, against
+  86,284 to 103,530 one at a time. There the three streamed nodes spent 73 to 74 µs of CPU per
+  write, against 38 to 43, as in the paced rows, where each streamed entry travelled alone.
+- **With the 1 ms wait streaming saturates higher with 256 clients**, 1.4 and 1.7 times, where
+  one at a time stops on its p50 of 17.8 and 22.0 ms. With 1,024 clients the two match at
+  100 µs, and streaming is 14% higher at 500 µs.
+- **More clients help one at a time.** With 1,024 clients its 500 µs saturation rose from
+  86,284 to 103,438 without a wait and from 55,695 to 90,750 with it. Streaming gained at most
+  12%.
+- **Seven profiles of both transports stop between 102,888 and 103,530 writes/s**, with the
+  leader at 3.3 to 4.0 cores. These runs do not show what limits them there.
+- **`bench-durable-load` is not the limit.** Rerun with 16 workers, each 256-client profile's
+  saturated step completed −5 to +8% as many writes. Its cores do not follow the load: 0.4 to
+  1.2 below 20,000 writes/s, then 4.4 to 6.1 at 20,000.
+- **1,024 clients need more open files.** Each client holds a connection to the leader, so with
+  the default limit of 1,024 the leader exited with "Too many open files" in every profile, at
+  12,000 or 16,000 writes/s; `calibrate-limit.sh` raises the limit to 65,536.
+
 ## What these numbers do not show
 
 - **A real network.** netem delays packets on loopback by a fixed time, 3 and 8 µs above its
   setting; there is no NIC, jitter or loss, and the three nodes share one host's CPUs.
-- **The cluster's own throughput limit.** The driver limited the grid's 256-client rows, and
-  the streamed ones ran at the same paced rates; #2709 measures the limit with
-  `bench-durable-load`.
+- **What limits the cluster near 103,000 writes/s**, and how much the saturated rates vary: the
+  search ran one round, with steps 16,000 writes/s apart at the top.
 - **Why closing a WAL chunk stalls writes.** The stall matched each node's chunk close within
   1 ms in one rerun; its steps were not traced.
 - **What `bench-durable-load`'s CPU goes to.** It used 417 to 508 µs per write at about 21,000
-  writes/s; the runs do not split it.
+  writes/s with its default worker count in the 1- and 256-client rows, and its cores jump at
+  20,000 writes/s with 8 workers; the runs do not split it.
 - **A cap that adapts.** Each run kept one cap; a cap that follows the load or the round trip was
   not tried.
 - **Why one client is slow.** Not the C6 state; the runs do not split it further.
@@ -535,6 +581,15 @@ The capped rows need the node binary at or after #2696 at `~/bin/cap`:
 ```sh
 ./run-cap.sh /mnt/nvme3/rc 3                     # caps 2, 4 and 64, three rounds
 python3 analyze_cap.py /mnt/nvme3/rc > tables-cap.md
+```
+
+The cluster's own limit needs `~/bin/seq` and `~/bin/stream` as above, and `~/openraft` at the
+commit that added `calibrate-limit.sh` or later, whose `bench-durable-load` reports its own CPU
+time:
+
+```sh
+./calibrate-limit.sh /mnt/nvme3/limit            # 256 and 1,024 clients, both transports
+python3 analyze_limit.py /mnt/nvme3/limit/calibration.tsv > tables-limit.md
 ```
 
 On the host, `post-2648.sh` waited for the grid to finish, and the C6 control was analyzed by hand
