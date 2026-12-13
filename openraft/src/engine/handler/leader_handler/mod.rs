@@ -3,6 +3,7 @@ use crate::RaftTypeConfig;
 use crate::engine::Command;
 use crate::engine::EngineConfig;
 use crate::engine::EngineOutput;
+use crate::engine::EntryStamper;
 use crate::engine::handler::replication_handler::ReplicationHandler;
 use crate::engine::leader_log_ids::LeaderLogIds;
 use crate::engine::quorum_loss_probe::QuorumLossProbe;
@@ -44,6 +45,7 @@ where
     pub(crate) leader: &'x mut Leader<C, WriteQuorumSet<C>>,
     pub(crate) state: &'x mut RaftState<C>,
     pub(crate) output: &'x mut EngineOutput<C, SM>,
+    pub(crate) stamper: &'x mut Option<Box<dyn EntryStamper<C>>>,
 }
 
 impl<'x, C, SM> LeaderHandler<'x, C, SM>
@@ -56,12 +58,14 @@ where
         leader: &'x mut Leader<C, WriteQuorumSet<C>>,
         state: &'x mut RaftState<C>,
         output: &'x mut EngineOutput<C, SM>,
+        stamper: &'x mut Option<Box<dyn EntryStamper<C>>>,
     ) -> Self {
         Self {
             config,
             leader,
             state,
             output,
+            stamper,
         }
     }
 
@@ -106,7 +110,10 @@ where
             .zip(log_ids.clone())
             .map(|(payload, log_id)| {
                 tracing::debug!("assign log id: {}", log_id);
-                let entry = C::Entry::new(log_id, payload);
+                let mut entry = C::Entry::new(log_id, payload);
+                if let Some(stamper) = self.stamper.as_mut() {
+                    stamper.stamp(&mut entry);
+                }
                 if let Some(m) = entry.get_membership() {
                     debug_assert!(
                         membership_entry.is_none(),

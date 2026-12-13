@@ -11,6 +11,7 @@ use crate::engine::Command;
 use crate::engine::Condition;
 use crate::engine::EngineConfig;
 use crate::engine::EngineOutput;
+use crate::engine::EntryStamper;
 use crate::engine::Respond;
 use crate::engine::ValueSender;
 use crate::engine::handler::leader_handler::LeaderHandler;
@@ -51,6 +52,8 @@ where
     pub(crate) leader: &'st mut LeaderState<C>,
     pub(crate) candidate: &'st mut CandidateState<C>,
     pub(crate) pre_candidate: &'st mut CandidateState<C>,
+    /// Passed on to the [`LeaderHandler`] that appends a new leader's blank entry.
+    pub(crate) stamper: &'st mut Option<Box<dyn EntryStamper<C>>>,
 }
 
 impl<C, SM> VoteHandler<'_, C, SM>
@@ -262,6 +265,6 @@ where
     pub(crate) fn leader_handler(&mut self) -> LeaderHandler<'_, C, SM> {
         let leader = self.leader.as_mut().unwrap();
 
-        LeaderHandler::new(self.config, leader, self.state, self.output)
+        LeaderHandler::new(self.config, leader, self.state, self.output, self.stamper)
     }
 }
