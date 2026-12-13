@@ -284,6 +284,11 @@ use openraft::testing;
 use openraft::testing::log::StoreBuilder as LogStoreBuilder;
 use openraft::testing::log::Suite as LogSuite;
 // =============================================================================
+// timestamp module exports
+// =============================================================================
+use openraft::timestamp::RaftTimestamp;
+use openraft::timestamp::Timestamped;
+// =============================================================================
 // type_config module exports
 // =============================================================================
 use openraft::type_config::AsyncRuntime as TypeConfigAsyncRuntime;
