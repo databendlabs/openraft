@@ -291,24 +291,28 @@ class Recorder:
             return time.monotonic(), self.acknowledged.get(key) if kind == "read" else None
 
     def load(self, output):
-        """Take the writes of `bench-durable-load`'s `output` as if this recorder had seen them."""
-        stats = output["stats"]
+        """Take the writes and reads of `bench-durable-load`'s `output` as if this recorder had
+        seen them."""
         with self.lock:
-            self.counts["write"] = collections.Counter(stats["outcomes"])
-            self.attempts["write"] = collections.Counter(stats["attempts"])
-            for name in ("latency", "client_delay", "service"):
-                histogram = self.histograms["write"][name]
-                histogram.buckets, histogram.count, histogram.total = (
-                    stats[name]["buckets"], stats[name]["count"], stats[name]["total"])
-            self.peak_queue["write"] = output["peak_queue"]
+            for kind in self.counts:
+                stats = output["stats"][kind]
+                self.counts[kind] = collections.Counter(stats["outcomes"])
+                self.attempts[kind] = collections.Counter(stats["attempts"])
+                for name in ("latency", "client_delay", "service"):
+                    histogram = self.histograms[kind][name]
+                    histogram.buckets, histogram.count, histogram.total = (
+                        stats[name]["buckets"], stats[name]["count"], stats[name]["total"])
+                self.peak_queue[kind] = output["peak_queue"][kind]
+                self.oracle_errors.extend(stats["oracle_errors"])
+                self.oracle_error_count += stats["oracle_error_count"]
             events = output["events"]
             self.dropped = output["events_dropped"] + max(0, len(events) - self.events.maxlen)
             self.events.extend(json.dumps(event) for event in events)
             self.acknowledged = {key: tuple(value) for key, value in output["acknowledged"].items()}
-            self.oracle_errors.extend(stats["oracle_errors"])
-            self.oracle_error_count = stats["oracle_error_count"]
-            if stats["last_success_ns"] is not None:
-                self.last_success = (self.origin + stats["last_success_ns"]) / 1e9
+            successes = [output["stats"][kind]["last_success_ns"] for kind in self.counts]
+            successes = [at for at in successes if at is not None]
+            if successes:
+                self.last_success = (self.origin + max(successes)) / 1e9
 
     def report(self):
         with self.lock:
@@ -996,30 +1000,42 @@ class Runner:
             raise TimeoutError("client workers did not stop after bounded drain")
 
     def run_load_binary(self):
-        """Run the workload in `bench-durable-load` and take its writes into the recorder."""
+        """Run the workload in `bench-durable-load` and take its writes and reads into the recorder.
+
+        A fault scenario's control thread runs meanwhile; if it fails, the binary is killed."""
         args, recorder = self.args, self.recorder
         leader = self.cluster.leader_id
         output = self.cluster.output / "load.json"
         nodes = [option for node, value in self.cluster.nodes.items() for option in ("--node", f"{node}={value['api_addr']}")]
         command = [str(load_binary(args)), *nodes, "--leader-id", str(leader), "--origin-ns", str(recorder.origin),
-                   "--write-rate", str(args.write_rate), "--clients", str(args.clients), "--warmup", str(args.warmup),
+                   "--write-rate", str(args.write_rate), "--clients", str(args.clients),
+                   "--read-rate", str(args.read_rate), "--read-clients", str(args.read_clients), "--warmup", str(args.warmup),
                    "--seconds", str(args.seconds), "--drain", str(args.drain),
                    "--request-timeout", str(args.request_timeout), "--queue-capacity", str(args.queue_capacity),
                    "--keys", str(args.keys), "--payload-bytes", str(args.payload_bytes),
                    "--hot-key-percent", str(args.hot_key_percent), "--seed", str(args.seed),
                    "--run-id", self.cluster.run_id, "--history-every", str(args.history_every),
                    "--history-capacity", str(args.history_capacity), "--output", str(output)]
+        if args.read_on_follower is not None:
+            command += ["--read-on-follower", str(args.read_on_follower)]
         if args.load_threads is not None:
             command += ["--threads", str(args.load_threads)]
         with (self.cluster.output / "load.log").open("w") as log:
             self.load_process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
-            budget = recorder.deadline - time.monotonic() + args.request_timeout + 10
-            try:
-                code = self.load_process.wait(max(1, budget))
-            except subprocess.TimeoutExpired:
-                self.load_process.kill()
-                self.load_process.wait()
-                raise TimeoutError("bench-durable-load did not finish after its drain") from None
+            limit = max(time.monotonic() + 1, recorder.deadline + args.request_timeout + 10)
+            while True:
+                try:
+                    code = self.load_process.wait(0.1)
+                    break
+                except subprocess.TimeoutExpired:
+                    if not self.stopped.is_set() and time.monotonic() < limit:
+                        continue
+                    self.load_process.kill()
+                    self.load_process.wait()
+                    if self.stopped.is_set():
+                        self.raise_failures()
+                        raise RuntimeError("the run stopped before bench-durable-load finished") from None
+                    raise TimeoutError("bench-durable-load did not finish after its drain") from None
         if code != 0:
             tail = (self.cluster.output / "load.log").read_text()[-2000:]
             raise RuntimeError(f"bench-durable-load exited with {code}: {tail}")
@@ -1039,20 +1055,17 @@ class Runner:
     def run(self):
         cpu = CpuSampler(self.cluster, self.recorder, self.stopped)
         cpu.thread.start()
-        if getattr(self.args, "load_generator", "python") == "rust":
-            self.run_load_binary()
-            self.raise_failures()
-            report = self.recorder.report()
-            cpu.thread.join(1)
-            report["cpu"] = cpu.report(self.recorder.counts["write"]["completed_in_window"])
-            report["load_generator"] = self.load_report
-            return report
-        self.start_class("write", self.args.write_rate, self.args.clients)
-        self.start_class("read", self.args.read_rate, self.args.read_clients)
+        rust = getattr(self.args, "load_generator", "python") == "rust"
+        if not rust:
+            self.start_class("write", self.args.write_rate, self.args.clients)
+            self.start_class("read", self.args.read_rate, self.args.read_clients)
         if self.args.scenario != "normal":
             self.control = threading.Thread(target=self.fault)
             self.control.start()
-        self.join_clients()
+        if rust:
+            self.run_load_binary()
+        else:
+            self.join_clients()
         self.raise_failures()
         if self.control:
             self.control.join(max(0, self.recorder.deadline + 35 - time.monotonic()))
@@ -1062,6 +1075,8 @@ class Runner:
         report = self.recorder.report()
         cpu.thread.join(1)
         report["cpu"] = cpu.report(self.recorder.counts["write"]["completed_in_window"])
+        if rust:
+            report["load_generator"] = self.load_report
         return report
 
 
@@ -1200,9 +1215,9 @@ def workload_arguments(parser):
     parser.add_argument("--hot-key-percent", type=int, default=0)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--load-generator", choices=["python", "rust"], default="python",
-                        help="who sends the writes: this driver's threads, or bench-durable-load, which keeps up "
-                             "with more writes per second; rust sends writes only, so it needs --read-rate 0, "
-                             "and supports the normal scenario only")
+                        help="who sends the writes and reads: this driver's threads, or bench-durable-load, which "
+                             "keeps up with more operations per second; the driver injects a scenario's fault "
+                             "either way")
     parser.add_argument("--load-binary", type=Path,
                         help="the bench-durable-load to run [default: benchmarks/durable's release build]")
     parser.add_argument("--load-threads", type=int, help="Tokio workers of bench-durable-load [default: its CPUs]")
@@ -1269,8 +1284,6 @@ def validate_load(args, parser):
         parser.error("payload-bytes exceeds 16 MiB")
     if args.write_rate + args.read_rate == 0 or args.keys > 65536 or not 0 <= args.hot_key_percent <= 100:
         parser.error("choose a positive load, at most 65536 keys, and hot-key-percent in 0..100")
-    if args.load_generator == "rust" and (args.read_rate > 0 or args.scenario != "normal"):
-        parser.error("load-generator rust sends writes only, in the normal scenario")
     if args.load_generator != "rust" and (args.load_binary is not None or args.load_threads is not None):
         parser.error("load-binary and load-threads require load-generator rust")
     if args.load_threads is not None and args.load_threads <= 0:

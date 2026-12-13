@@ -435,84 +435,124 @@ class AppendMaxInFlightTest(unittest.TestCase):
 class RustLoadGeneratorTest(unittest.TestCase):
     parse = NodeDataDirTest.parse
 
-    # What `bench-durable-load` writes for one completed write and one rejected arrival.
-    OUTPUT = {"clock": "CLOCK_MONOTONIC", "peak_queue": 3, "started_ns": 0, "generator_late": False, "leader": 3,
-              "events_dropped": 1,
-              "events": [{"kind": "write", "operation": 0, "outcome": "completed"}],
-              "acknowledged": {"bench/r/2": [1, "r:0:x", 0]},
-              "stats": {"outcomes": {"completed": 1, "rejected": 1, "offered": 2, "admitted": 1,
-                                     "completed_in_window": 1},
-                        "attempts": {"submitted": 1},
-                        "latency": {"buckets": [0] * 100 + [1] + [0] * 924, "count": 1, "total": 100},
-                        "client_delay": {"buckets": [1] + [0] * 1024, "count": 1, "total": 0},
-                        "service": {"buckets": [0] * 100 + [1] + [0] * 924, "count": 1, "total": 100},
-                        "oracle_errors": [], "oracle_error_count": 0, "last_success_ns": 2_000_000_000}}
+    @staticmethod
+    def stats(completed, rejected, latency_ns, last_success_ns):
+        """`bench-durable-load`'s stats of one kind: `completed` operations of `latency_ns` each and
+        `rejected` arrivals."""
+        bucket = [0] * 100 + [completed] + [0] * 924
+        return {"outcomes": {"completed": completed, "rejected": rejected, "offered": completed + rejected,
+                             "admitted": completed, "completed_in_window": completed},
+                "attempts": {"submitted": completed},
+                "latency": {"buckets": bucket, "count": completed, "total": latency_ns * completed},
+                "client_delay": {"buckets": [completed] + [0] * 1024, "count": completed, "total": 0},
+                "service": {"buckets": bucket, "count": completed, "total": latency_ns * completed},
+                "oracle_errors": [], "oracle_error_count": 0, "last_success_ns": last_success_ns}
 
-    def test_it_sends_writes_only_in_the_normal_scenario(self):
+    # What `bench-durable-load` writes for one completed write, two completed reads and a rejected
+    # arrival of each kind.
+    OUTPUT = {"clock": "CLOCK_MONOTONIC", "peak_queue": {"write": 3, "read": 4}, "started_ns": 0,
+              "generator_late": False, "leader": 3, "events_dropped": 1,
+              "events": [{"kind": "write", "operation": 0, "outcome": "completed"},
+                         {"kind": "read", "operation": 0, "outcome": "completed", "required_version": 1}],
+              "acknowledged": {"bench/r/2": [1, "r:0:x", 0]},
+              "stats": {"write": stats(1, 1, 100, 2_000_000_000), "read": stats(2, 1, 50, 3_000_000_000)}}
+
+    def run_binary(self, root, *options, env=None, fault=None):
+        """Run a `Runner` whose `bench-durable-load` writes `OUTPUT` after `LOAD_SLEEP` seconds,
+        with `fault` as the cluster's fault; return the report, the runner and the binary's
+        arguments."""
+        binary = root / "bench-durable-load"
+        binary.write_text("#!/usr/bin/env python3\nimport json, os, sys, time\n"
+                          "time.sleep(float(os.environ.get('LOAD_SLEEP', 0)))\n"
+                          "output = json.loads(os.environ['LOAD_OUTPUT'])\n"
+                          "output['argv'] = sys.argv[1:]\n"
+                          "json.dump(output, open(sys.argv[sys.argv.index('--output') + 1], 'w'))\n")
+        binary.chmod(0o755)
+        args = self.parse(root, "--load-generator", "rust", "--load-binary", str(binary),
+                          "--warmup", "0.001", "--seconds", "0.01", "--drain", "0.01", *options)
+        args.output.mkdir()
+        cluster = profile.Cluster(args, args.output)
+        cluster.leader_id = 2
+        cluster.nodes = {2: {"api_addr": "127.0.0.1:9"}, 3: {"api_addr": "127.0.0.1:10"}}
+        if fault is not None:
+            cluster.fault = fault
+        runner = profile.Runner(cluster)
+        with mock.patch.dict(os.environ, {"LOAD_OUTPUT": json.dumps(self.OUTPUT), **(env or {})}):
+            report = runner.run()
+        argv = json.loads((args.output / "load.json").read_text())["argv"]
+        return report, runner, argv
+
+    def test_it_takes_reads_and_fault_scenarios(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             binary = root / "bench-durable-load"
             binary.touch()
-            args = self.parse(root, "--load-generator", "rust", "--read-rate", "0", "--load-binary", str(binary),
-                              "--load-threads", "2")
+            args = self.parse(root, "--load-generator", "rust", "--read-rate", "10", "--scenario", "crash",
+                              "--load-binary", str(binary), "--load-threads", "2")
             self.assertEqual(binary, profile.load_binary(args))
-            for options in (["--read-rate", "10"], ["--read-rate", "0", "--scenario", "crash"]):
-                with self.assertRaises(SystemExit):
-                    self.parse(root, "--load-generator", "rust", "--load-binary", str(binary), *options)
-                self.assertIn("writes only", self.error)
             with self.assertRaises(SystemExit):
-                self.parse(root, "--load-generator", "rust", "--read-rate", "0", "--load-binary", str(root / "none"))
+                self.parse(root, "--load-generator", "rust", "--load-binary", str(root / "none"))
             self.assertIn("does not exist; build it with cargo build", self.error)
             with self.assertRaises(SystemExit):
                 self.parse(root, "--load-threads", "2")
             self.assertIn("require load-generator rust", self.error)
 
-    def test_a_run_takes_the_writes_of_the_load_binary(self):
+    def test_a_run_takes_the_writes_and_reads_of_the_load_binary(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            binary = root / "bench-durable-load"
-            binary.write_text("#!/usr/bin/env python3\nimport json, os, sys\n"
-                              "output = json.loads(os.environ['LOAD_OUTPUT'])\n"
-                              "output['argv'] = sys.argv[1:]\n"
-                              "json.dump(output, open(sys.argv[sys.argv.index('--output') + 1], 'w'))\n")
-            binary.chmod(0o755)
-            args = self.parse(root, "--load-generator", "rust", "--read-rate", "0", "--load-binary", str(binary),
-                              "--warmup", "0.001", "--seconds", "0.01", "--drain", "0.01")
-            args.output.mkdir()
-            cluster = profile.Cluster(args, args.output)
-            cluster.leader_id = 2
-            cluster.nodes = {2: {"api_addr": "127.0.0.1:9"}, 3: {"api_addr": "127.0.0.1:10"}}
-            runner = profile.Runner(cluster)
-            with mock.patch.dict(os.environ, {"LOAD_OUTPUT": json.dumps(self.OUTPUT)}):
-                report = runner.run()
+            report, runner, argv = self.run_binary(root, "--read-rate", "20", "--read-clients", "3",
+                                                   "--read-on-follower", "3")
 
             self.assertEqual(1, report["write"]["outcomes"]["completed"])
             self.assertEqual(3, report["write"]["observed_peak_waiting_requests"])
-            self.assertEqual({"started_ns": 0, "binary": str(binary)}, report["load_generator"])
             self.assertEqual(100, report["write"]["latency"]["mean_ns"])
+            self.assertEqual(2, report["read"]["outcomes"]["completed"])
+            self.assertEqual(4, report["read"]["observed_peak_waiting_requests"])
+            self.assertEqual(50, report["read"]["latency"]["mean_ns"])
+            self.assertEqual({"started_ns": 0, "binary": str(root / "bench-durable-load")}, report["load_generator"])
             self.assertEqual({"bench/r/2": (1, "r:0:x", 0)}, runner.recorder.acknowledged)
-            self.assertEqual([{"kind": "write", "operation": 0, "outcome": "completed"}],
-                             [json.loads(line) for line in runner.recorder.events])
+            self.assertEqual(self.OUTPUT["events"], [json.loads(line) for line in runner.recorder.events])
             self.assertEqual(1, runner.recorder.dropped)
-            argv = json.loads((args.output / "load.json").read_text())["argv"]
+            self.assertEqual((runner.recorder.origin + 3_000_000_000) / 1e9, runner.recorder.last_success)
             self.assertEqual(["--node", "2=127.0.0.1:9", "--node", "3=127.0.0.1:10", "--leader-id", "2"], argv[:6])
-            self.assertEqual(3, cluster.leader_id, "the leader the binary found last")
+            self.assertEqual(3, runner.cluster.leader_id, "the leader the binary found last")
             self.assertEqual(str(runner.recorder.origin), argv[argv.index("--origin-ns") + 1])
+            for option, value in (("--read-rate", "20"), ("--read-clients", "3"), ("--read-on-follower", "3")):
+                self.assertEqual(value, argv[argv.index(option) + 1])
+
+    def test_the_driver_injects_the_fault_while_the_load_binary_runs(self):
+        faults = ["--scenario", "transfer", "--fault-after", "0", "--fault-seconds", "0"]
+        with tempfile.TemporaryDirectory() as directory:
+            started = []
+            report, _, _ = self.run_binary(Path(directory), *faults, fault=lambda: started.append(time.monotonic()))
+            self.assertEqual(1, len(started))
+            self.assertEqual(1, report["write"]["outcomes"]["completed"])
+
+        with tempfile.TemporaryDirectory() as directory:
+            def fail():
+                raise profile.AvailabilityError("transfer refused")
+
+            began = time.monotonic()
+            with self.assertRaises(profile.AvailabilityError):
+                self.run_binary(Path(directory), *faults, env={"LOAD_SLEEP": "30"}, fault=fail)
+            self.assertLess(time.monotonic() - began, 10, "the failed fault stopped the load binary")
 
     def test_an_oracle_error_of_the_load_binary_fails_the_run(self):
         runner = object.__new__(profile.Runner)
         runner.failures = queue.Queue()
         output = json.loads(json.dumps(self.OUTPUT))
-        output["stats"].update(oracle_errors=["write response does not match its logical operation"],
-                               oracle_error_count=1)
+        output["stats"]["write"].update(oracle_errors=["write response does not match its logical operation"],
+                                        oracle_error_count=1)
+        output["stats"]["read"].update(oracle_errors=["bench/r/2: read 0 behind acknowledged 1"], oracle_error_count=2)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "load").touch()
-            args = self.parse(root, "--load-generator", "rust", "--read-rate", "0", "--load-binary", str(root / "load"))
+            args = self.parse(root, "--load-generator", "rust", "--load-binary", str(root / "load"))
             runner.recorder = profile.Recorder(args)
             runner.recorder.load(output)
-        self.assertEqual(["write response does not match its logical operation"], list(runner.recorder.oracle_errors))
-        self.assertEqual(1, runner.recorder.oracle_error_count)
+        self.assertEqual(["write response does not match its logical operation",
+                          "bench/r/2: read 0 behind acknowledged 1"], list(runner.recorder.oracle_errors))
+        self.assertEqual(3, runner.recorder.oracle_error_count)
 
 
 class CpuTimeTest(unittest.TestCase):
