@@ -21,6 +21,11 @@
   With 16 clients, replication start fell to 14 to 15 µs at p50, and a write's p50 by 22 to 53%.
   But each entry then travels and, without a flush wait, syncs alone: the followers synced 0.72
   to 0.99 times per write instead of 0.16 to 0.18, for 42 to 60% more CPU per write.
+- **With 256 clients streaming cuts a write's p50 by 27 to 47%, for 110 to 203% more node CPU
+  per write; a lone write gains little** ([below](#with-1-and-256-clients), #2708). With one
+  client nothing waits for a request in flight, and the traced p50 changed by −5 to 0%. Without a
+  flush wait the streamed 256-client runs stalled for up to 194 ms twice, each time when a node's
+  raft-log closed its first WAL chunk.
 - **Capping the requests in flight trades that latency back for CPU**
   ([below](#with-fewer-requests-in-flight), #2696). With 100 µs of netem and no flush wait, 2 in
   flight gave a p50 of 721 µs, against 688 with 64 and 885 one at a time, at the CPU per write of
@@ -371,6 +376,59 @@ traced median; CPU is the three nodes' and the driver's.
   stopped at 23,339, 9,260, 11,297 and 6,232 writes/s, in the table's order, against 17,842,
   5,543, 7,235 and 3,989: 1.3 to 1.7 times.
 
+### With 1 and 256 clients
+
+The 1- and 256-client rows ran on another c6id.metal for #2708, set up as above, with the same
+`seq` and `stream` binaries, three rounds, interleaved, at the grid's paced rates. The driver
+sent one client's writes; `bench-durable-load` (#2688) sent the 256 clients', so that the
+Python driver no longer limits them. netem added 103 and 508 µs each way. One traced run, round 3
+of the streamed 256-client row with 500 µs and no wait, timed out reading the leader's write
+trace; it ran again after the grid. The `seq` rows matched
+the grid's 1-client p50 within one bucket, except −6% at 500 µs without a wait; its 256-client
+rows were 11 to 14% faster than the grid's, which the Python driver sent. Every table is in
+[`results/tables-stream-clients.md`](results/tables-stream-clients.md).
+
+| netem | flush wait | clients | write p50, seq / stream | write p99 | replication start p50 | follower syncs per write | nodes' CPU per write |
+| --: | :-- | --: | --: | --: | --: | --: | --: |
+| 100 µs | 0 | 1 | 1,180–1,245 / 721–1,049 | 1,376–1,638 / 1,245–1,573 | 49 / 52 | 1.00 / 1.00 | 1,102–1,217 / 745–815 |
+| 100 µs | default | 1 | 2,228–2,359 / 2,228 | 2,753 / 2,621 | 49 / 48 | 1.00 / 1.00 | 1,217–1,502 / 995–1,162 |
+| 500 µs | 0 | 1 | 2,032–2,490 / 2,097–2,359 | 2,490–2,621 / 2,359–2,490 | 47 / 18 | 1.00 / 1.00 | 1,593–1,978 / 1,295–1,368 |
+| 500 µs | default | 1 | 3,146–3,277 / 3,146 | 3,539–3,670 / 3,408–3,539 | 50 / 48 | 1.00 / 1.00 | 1,622–1,710 / 1,215–1,335 |
+| 100 µs | 0 | 256 | 852–885 / 623 | 1,245 / 819 | 153 / 16 | 0.09–0.10 / 0.40–0.43 | 89–90 / 200–203 |
+| 100 µs | default | 256 | 2,490 / 1,245–1,311 | 3,408–3,539 / 1,835–1,966 | 506 / 17 | 0.03 / 0.04 | 60–61 / 126–127 |
+| 500 µs | 0 | 256 | 2,032–2,228 / 1,442 | 2,884–3,146 / 1,638 | 427 / 16 | 0.03 / 0.41–0.45 | 65–67 / 202–204 |
+| 500 µs | default | 256 | 3,670 / 1,901–2,097 | 5,243 / 2,621–2,753 | 770 / 17 | 0.02 / 0.04 | 56–57 / 125–126 |
+
+µs, ranges over the rounds, measured as in the table above, except the CPU: the three nodes' only,
+because `bench-durable-load` used 417 to 508 µs per write, more than the nodes and than the
+Python driver's 266 in the grid.
+
+- **With 256 clients streaming removes the wait as with 16.** Replication start fell from 153 to
+  770 µs to 16 to 17 at p50, and Openraft's phases from 348 to 1,137 µs to 102 to 241. A write's
+  p50 fell by 27 to 31% without a flush wait and by 46 to 47% with the 1 ms wait, its p99 by 34 to
+  48%, medians of the rounds.
+- **The 256-client CPU doubles or triples.** The followers appended 1.41 to 1.48 entries at a
+  time, against 10 to 51. The nodes' CPU per write rose by 124 and 203% without a flush wait,
+  where the followers synced 0.40 to 0.45 times per write instead of 0.03 to 0.10, and by 110 and
+  121% with it, where the wait grouped 17 to 18 appends per sync.
+- **A lone write gains little.** With one write every 5 ms nothing is in flight to wait for:
+  replication start took 47 to 52 µs at p50 with both transports, 18 in one row, most of it the
+  replication task waking up. Streaming changed the traced p50 by −5 to 0% and the untraced
+  median by −18 to +6%. The −18% is the row with 100 µs and no wait, whose traced p50 did not
+  change and whose p50 in the grid varied from 786 to 1,245 µs. The request took 69 to 81 µs
+  beyond netem at p50, against 106 to 143, and the nodes used 21 to 36% less CPU per write, the
+  leader 30 to 38% less.
+- **The streamed 256-client rows without a flush wait stalled twice per untraced run**, about 29
+  and 31 s after the start: writes took up to 180 to 194 ms, and the full queue refused 3,025 to
+  5,233 of the 639,930 to 651,840 offered, 0.5 to 0.8%. In a rerun of the 100 µs row, each stall
+  began within 1 ms of a node's raft-log closing its first WAL chunk, the leader's first and the
+  followers' 1.5 s later. A chunk closes at 1,048,576 records, chunked-wal's default; the
+  leader's held 319 MB, under the 1 GiB size limit. raft-log writes a record per entry and per
+  commit update, and here the commit, which needs a follower's sync, advances in steps of 2.3 to
+  2.5 entries. No other row of this run stalled: its traced runs last 20 s, and its other
+  untraced rows sync once per 10 to 50 entries or, with one client, write 6,000 entries. These
+  runs do not show which step of closing the chunk takes the time.
+
 ## With fewer requests in flight
 
 #2696 lets the WAL nodes cap the streamed AppendEntries requests in flight per follower with
@@ -424,15 +482,20 @@ cap-64 rows matched the `stream` rows above within 0.5%. Every table is in
 
 - **A real network.** netem delays packets on loopback by a fixed time, 3 and 8 µs above its
   setting; there is no NIC, jitter or loss, and the three nodes share one host's CPUs.
-- **The cluster's own throughput limit.** The driver limited the 256-client rows; #2685 moves
-  its load generator into Rust.
-- **Streaming with 1 or 256 clients.** Only the 16-client rows ran with streamed AppendEntries.
+- **The cluster's own throughput limit.** The driver limited the grid's 256-client rows, and
+  the streamed ones ran at the same paced rates; #2709 measures the limit with
+  `bench-durable-load`.
+- **Why closing a WAL chunk stalls writes.** The stall matched each node's chunk close within
+  1 ms in one rerun; its steps were not traced.
+- **What `bench-durable-load`'s CPU goes to.** It used 417 to 508 µs per write at about 21,000
+  writes/s; the runs do not split it.
 - **A cap that adapts.** Each run kept one cap; a cap that follows the load or the round trip was
   not tried.
 - **Why one client is slow.** Not the C6 state; the runs do not split it further.
 - **Exact remainders for every part.** netem and the flush worker are subtracted per write; the
   other phases are percentiles of their own, so their p50s do not add up to the write's.
-- **The raw output.** The traces and histories, 1.3 GB compressed, are not committed.
+- **The raw output.** The traces and histories are not committed; the grid's are 1.3 GB
+  compressed.
 
 ## Reproduce
 
@@ -448,7 +511,7 @@ cp $R/* ~ && cd ~
 ```
 
 The streamed rows need the node binary before #2694 at `~/bin/seq` and after it at
-`~/bin/stream`, with `~/openraft` at or after #2694:
+`~/bin/stream`, `1e91546c` and `19f3ff7a` here, with `~/openraft` at or after #2694:
 
 ```sh
 ./run-stream.sh /mnt/nvme3/rs 3                  # both transports, three rounds
@@ -456,6 +519,15 @@ The streamed rows need the node binary before #2694 at `~/bin/seq` and after it 
 sed 's/for clients in 16 256; do/for clients in 16; do/' calibrate-2648.sh > calibrate-16.sh
 bash calibrate-16.sh /mnt/nvme3/cal-stream ~/rates-stream.txt
 python3 analyze_stream.py /mnt/nvme3/rs --calibration /mnt/nvme3/cal-stream/calibration.tsv > tables-stream.md
+```
+
+The 1- and 256-client rows need `~/openraft` at or after #2688, whose `host-setup.sh` build
+includes `bench-durable-load`:
+
+```sh
+mkdir -p /mnt/nvme3/rs-clients && ~/echo_probe 42999 5000 1000 > /mnt/nvme3/rs-clients/echo-d0.txt
+CLIENTS="1 256" ./run-stream.sh /mnt/nvme3/rs-clients 3
+python3 analyze_stream.py /mnt/nvme3/rs-clients --clients 1 256 > tables-stream-clients.md
 ```
 
 The capped rows need the node binary at or after #2696 at `~/bin/cap`:
