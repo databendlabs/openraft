@@ -243,6 +243,7 @@ pub mod alias {
     use crate::membership::RaftMembership;
     use crate::raft::message::ClientWriteResult;
     use crate::storage::RaftStateMachine;
+    use crate::timestamp::Timestamped;
     use crate::type_config::AsyncRuntime;
     use crate::vote::RaftLeaderId;
 
@@ -264,6 +265,9 @@ pub mod alias {
     #[since(version = "0.10.0")]
     pub type PayloadOf<C> = <C as RaftTypeConfig>::Payload;
     pub type EntryOf<C> = <C as RaftTypeConfig>::Entry;
+    /// The timestamp type that the entries of `C` store, if they implement [`Timestamped`].
+    #[since(version = "0.10.3")]
+    pub type TimestampOf<C> = <EntryOf<C> as Timestamped>::Timestamp;
     pub type SnapshotDataOf<C, SM> = <SM as RaftStateMachine<C>>::SnapshotData;
     pub type AsyncRuntimeOf<C> = <C as RaftTypeConfig>::AsyncRuntime;
     pub type ResponderOf<C, T> = <C as RaftTypeConfig>::Responder<T>;
