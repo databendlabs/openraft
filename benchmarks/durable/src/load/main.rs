@@ -5,13 +5,14 @@
 //! origin on the host's monotonic clock, and writes to `--output` one JSON object with what the
 //! driver's `Recorder` would hold: per kind of operation the outcome and attempt counts, the
 //! latency histograms bucket for bucket, the queue's peak and the oracle errors; and the kept
-//! history events and the newest acknowledged value of each key. The driver reads it back into its
-//! `Recorder` and reports the run as usual. The driver injects a fault scenario's fault itself
-//! while this runs.
+//! history events and the newest acknowledged value of each key; and its own CPU time over the
+//! measured window and its Tokio worker count. The driver reads it back into its `Recorder` and
+//! reports the run as usual. The driver injects a fault scenario's fault itself while this runs.
 
 mod acknowledged;
 #[path = "../clock.rs"]
 mod clock;
+mod cpu;
 mod histogram;
 mod kind;
 mod leader;
@@ -201,12 +202,17 @@ fn report(outcome: Outcome, workload: &Workload, capacity: usize) -> serde_json:
 fn main() -> io::Result<()> {
     let options = Options::parse();
     let workload = Arc::new(workload(&options)?);
-    let mut runtime = tokio::runtime::Builder::new_multi_thread();
+    let cpu = cpu::measure_window(options.origin_ns, workload.window);
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
     if let Some(threads) = options.threads {
-        runtime.worker_threads(threads);
+        builder.worker_threads(threads);
     }
-    let outcome = runtime.enable_all().build()?.block_on(workload.clone().run())?;
-    let report = report(outcome, &workload, options.history_capacity);
+    let runtime = builder.enable_all().build()?;
+    let outcome = runtime.block_on(workload.clone().run())?;
+    let mut report = report(outcome, &workload, options.history_capacity);
+    report["threads"] = json!(runtime.metrics().num_workers());
+    // The window ends before the drain, so the reading is done by now.
+    report["cpu"] = json!(cpu.join().map_err(|_| io::Error::other("the CPU reading panicked"))??);
     std::fs::write(&options.output, serde_json::to_vec(&report).map_err(io::Error::other)?)
 }
 

@@ -451,7 +451,8 @@ class RustLoadGeneratorTest(unittest.TestCase):
     # What `bench-durable-load` writes for one completed write, two completed reads and a rejected
     # arrival of each kind.
     OUTPUT = {"clock": "CLOCK_MONOTONIC", "peak_queue": {"write": 3, "read": 4}, "started_ns": 0,
-              "generator_late": False, "leader": 3, "events_dropped": 1,
+              "generator_late": False, "leader": 3, "events_dropped": 1, "threads": 4,
+              "cpu": {"user_s": 0.5, "system_s": 0.25},
               "events": [{"kind": "write", "operation": 0, "outcome": "completed"},
                          {"kind": "read", "operation": 0, "outcome": "completed", "required_version": 1}],
               "acknowledged": {"bench/r/2": [1, "r:0:x", 0]},
@@ -509,7 +510,8 @@ class RustLoadGeneratorTest(unittest.TestCase):
             self.assertEqual(2, report["read"]["outcomes"]["completed"])
             self.assertEqual(4, report["read"]["observed_peak_waiting_requests"])
             self.assertEqual(50, report["read"]["latency"]["mean_ns"])
-            self.assertEqual({"started_ns": 0, "binary": str(root / "bench-durable-load")}, report["load_generator"])
+            self.assertEqual({"started_ns": 0, "binary": str(root / "bench-durable-load"), "threads": 4,
+                              "cpu": {"user_s": 0.5, "system_s": 0.25}}, report["load_generator"])
             self.assertEqual({"bench/r/2": (1, "r:0:x", 0)}, runner.recorder.acknowledged)
             self.assertEqual(self.OUTPUT["events"], [json.loads(line) for line in runner.recorder.events])
             self.assertEqual(1, runner.recorder.dropped)
@@ -593,6 +595,10 @@ class CpuTimeTest(unittest.TestCase):
         report = sampler.report(1000)
         self.assertIsNone(report["nodes"][2], "node 2 restarted inside the window")
         self.assertIsNone(report["total_ns_per_write"])
+
+        report = sampler.report(1000, {"user_s": 3.0, "system_s": 1.0})
+        self.assertEqual({"user_s": 4.0, "system_s": 1.0, "total_s": 5.0, "ns_per_write": 5_000_000},
+                         report["client"], "the load generator's own reading counts as the driver's")
 
         sampler.samples.pop("end")
         self.assertIn("error", sampler.report(1000))

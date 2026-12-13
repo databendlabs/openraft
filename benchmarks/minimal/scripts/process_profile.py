@@ -1043,7 +1043,8 @@ class Runner:
         recorder.load(result)
         # The leader the binary found last, for the checks that follow the workload.
         self.cluster.leader_id = result["leader"]
-        self.load_report = {"started_ns": result["started_ns"], "binary": str(load_binary(args))}
+        self.load_report = {"started_ns": result["started_ns"], "binary": str(load_binary(args)),
+                            "threads": result["threads"], "cpu": result["cpu"]}
         if result["started_ns"] >= args.warmup * 1e9:
             self.failures.put(TimeoutError(f"bench-durable-load began {result['started_ns'] / 1e6:.1f} ms after the "
                                            "driver's origin, past the warmup; raise --warmup"))
@@ -1074,7 +1075,11 @@ class Runner:
         self.raise_failures()
         report = self.recorder.report()
         cpu.thread.join(1)
-        report["cpu"] = cpu.report(self.recorder.counts["write"]["completed_in_window"])
+        load = self.load_report["cpu"] if rust else None
+        if rust and load is None:
+            report["cpu"] = {"error": "bench-durable-load began after the measured window started"}
+        else:
+            report["cpu"] = cpu.report(self.recorder.counts["write"]["completed_in_window"], load)
         if rust:
             report["load_generator"] = self.load_report
         return report
@@ -1126,12 +1131,6 @@ class CpuSampler:
     def sample(self):
         usage = resource.getrusage(resource.RUSAGE_SELF)
         client = (usage.ru_utime, usage.ru_stime)
-        # The load generator process sends the writes of `--load-generator rust`; its CPU is the
-        # driver's.
-        load = getattr(self.cluster.runner, "load_process", None)
-        if load is not None and load.poll() is None:
-            user, system = process_cpu_seconds(load.pid)
-            client = (client[0] + user, client[1] + system)
         with self.cluster.lifecycle:
             processes = {node: process.pid for node, process in self.cluster.processes.items() if process.poll() is None}
         nodes = {node: (pid, *process_cpu_seconds(pid)) for node, pid in processes.items()}
@@ -1146,12 +1145,18 @@ class CpuSampler:
         except Exception as error:  # noqa: BLE001 - a CPU reading that fails is reported, not fatal
             self.error = f"{type(error).__name__}: {error}"
 
-    def report(self, writes):
+    def report(self, writes, load=None):
         """CPU seconds over the measured window per owned node and for the driver, and CPU ns per
-        write completed in the window; an `error` when the window was not sampled."""
+        write completed in the window; an `error` when the window was not sampled.
+
+        `load` is the `{"user_s", "system_s"}` that `bench-durable-load` measured of itself over
+        the window, which counts as the driver's. `ps` cannot measure it on macOS, where it
+        reported less CPU time for the binary at the window's end than at its start."""
         if self.error or set(self.samples) != {"start", "end"}:
             return {"error": self.error or "the measured window was not sampled"}
         start, end = self.samples["start"], self.samples["end"]
+        if load is not None:
+            end = {**end, "client": (end["client"][0] + load["user_s"], end["client"][1] + load["system_s"])}
 
         def usage(before, after):
             user, system = after[0] - before[0], after[1] - before[1]
@@ -1167,8 +1172,9 @@ class CpuSampler:
         return {"window_s": round(end["monotonic"] - start["monotonic"], 3), "writes": writes, "nodes": nodes,
                 "client": client,
                 "total_ns_per_write": round(total * 1e9 / writes) if writes and len(known) == len(nodes) else None,
-                "scope": "user plus system CPU of each owned node process and of the driver process over the "
-                         "measured window; null for a node restarted inside it"}
+                "scope": "user plus system CPU of each owned node process and of the driver process, with "
+                         "bench-durable-load's for load_generator rust, over the measured window; null for a "
+                         "node restarted inside it"}
 
 
 def endpoint_key(address):

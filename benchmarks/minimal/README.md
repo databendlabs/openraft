@@ -793,14 +793,17 @@ with the GIL on a 32-vCPU host. `--load-generator rust` sends the writes and rea
 benchmarks/durable/Cargo.toml` builds beside the node; `--load-binary` names another build. It
 runs only the workload phase: the same arrivals, keys, values, queues, retries, read checks and
 history sampling, scheduled from the driver's clock origin, on `--clients` and `--read-clients`
-Tokio tasks and `--load-threads` workers, all CPUs by default. A read must return the newest
-write of its key acknowledged before the read was sent, or a newer one, as with the driver. Its
-outcomes, histograms, history and acknowledgements come back through `load.json` into the usual
-report, with its CPU time counted as the driver's. It looks for the leader after a failed attempt,
-as the driver does, and in a `--scenario` other than normal the driver injects the fault while the
-binary sends the load. Its arrivals count from the driver's origin, so a run fails if the binary
-begins after the warmup; the first exec of a new build on macOS can take 230 ms.
-`workload.load_generator` records when it began and which binary ran.
+Tokio tasks and `--load-threads` workers, all CPUs by default. More workers cost more CPU at one
+rate: at 48,000 writes/s on a c6id.metal it used 3.4 cores with 4 workers, 6.1 with 8 and 10.5
+with 16, at the same p50. A read must return the newest write of its key acknowledged before the
+read was sent, or a newer one, as with the driver. Its outcomes, histograms, history and
+acknowledgements come back through `load.json` into the usual report, with its CPU time counted
+as the driver's. It looks for the leader after a failed attempt, as the driver does, and in a
+`--scenario` other than normal the driver injects the fault while the binary sends the load. Its
+arrivals count from the driver's origin, so a run fails if the binary begins after the warmup;
+the first exec of a new build on macOS can take 230 ms. `workload.load_generator` records when it
+began, which binary ran, its Tokio workers and the CPU time it measured of itself over the
+window, which `ps` misreports on macOS.
 
 `--scenario transfer|crash|partition|restart|snapshot` injects one event during measurement.
 Crash kills and restarts the leader; restart targets a follower. Partition blocks all outgoing
