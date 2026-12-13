@@ -12,7 +12,9 @@ use openraft::Raft;
 use openraft::RaftTypeConfig;
 use openraft::SnapshotPolicy;
 use openraft::StorageError;
+use openraft::UnstartedRaft;
 use openraft::alias::EntryOf;
+use openraft::alias::TimestampOf;
 use openraft::entry::RaftEntry;
 use openraft::errors::Fatal;
 use openraft::errors::RPCError;
@@ -23,6 +25,8 @@ use openraft::raft::VoteRequest;
 use openraft::raft::VoteResponse;
 use openraft::storage::RaftLogStorageExt;
 use openraft::testing::log_id;
+use openraft::timestamp::TimestampSource;
+use openraft::timestamp::Timestamped;
 
 use crate::fixtures::custom_membership::log_store::LogStore;
 use crate::fixtures::custom_membership::network::ClientRecord;
@@ -58,7 +62,9 @@ pub fn cluster_config(snapshot_policy: SnapshotPolicy) -> Config {
 pub struct TestCluster<C>
 where C: TestConfig
 {
+    config: Arc<Config>,
     router: Arc<Mutex<Router<C>>>,
+    log_stores: BTreeMap<u64, LogStore<C>>,
     state_machines: BTreeMap<u64, StateMachine<C>>,
 }
 
@@ -83,6 +89,43 @@ where
         StorageError<C>: Send + Sync,
         Fatal<C>: Send + Sync,
     {
+        Self::start_with(config, node_ids, membership, |_node_id, unstarted| unstarted).await
+    }
+
+    /// Starts one node per entry of `sources`, as [`start()`](Self::start) does, and installs the
+    /// entry's timestamp source on the node before it runs.
+    pub async fn start_with_timestamp_sources<S>(
+        config: Config,
+        membership: C::Membership,
+        mut sources: BTreeMap<u64, S>,
+    ) -> Result<Self>
+    where
+        StorageError<C>: Send + Sync,
+        Fatal<C>: Send + Sync,
+        EntryOf<C>: Timestamped,
+        S: TimestampSource<TimestampOf<C>>,
+    {
+        let node_ids = sources.keys().copied().collect::<Vec<_>>();
+        Self::start_with(config, node_ids, membership, |node_id, unstarted| {
+            let source = sources.remove(&node_id).unwrap();
+            unstarted.with_timestamp_source(source)
+        })
+        .await
+    }
+
+    /// Starts the nodes as [`start()`](Self::start) describes, and lets `prepare` set up each node
+    /// before it runs.
+    async fn start_with<F>(
+        config: Config,
+        node_ids: impl IntoIterator<Item = u64>,
+        membership: C::Membership,
+        mut prepare: F,
+    ) -> Result<Self>
+    where
+        StorageError<C>: Send + Sync,
+        Fatal<C>: Send + Sync,
+        F: FnMut(u64, UnstartedRaft<C, StateMachine<C>>) -> UnstartedRaft<C, StateMachine<C>>,
+    {
         let config = config.validate()?;
         anyhow::ensure!(
             config.snapshot_policy == SnapshotPolicy::Never,
@@ -100,6 +143,7 @@ where
             closed_endpoints: Vec::new(),
             pre_vote_responses: Events::default(),
         }));
+        let mut log_stores = BTreeMap::new();
         let mut state_machines = BTreeMap::new();
 
         for node_id in node_ids {
@@ -113,16 +157,56 @@ where
                 source: node_id,
                 router: router.clone(),
             };
-            let raft = Raft::new(node_id, config.clone(), network, log_store, state_machine.clone()).await?;
+            let unstarted = Raft::build(
+                node_id,
+                config.clone(),
+                network,
+                log_store.clone(),
+                state_machine.clone(),
+            )
+            .await?;
+            let raft = prepare(node_id, unstarted).run();
 
             let mut locked_router = router.lock().unwrap();
             locked_router.nodes.insert(node_id, raft);
             drop(locked_router);
 
+            log_stores.insert(node_id, log_store);
             state_machines.insert(node_id, state_machine);
         }
 
-        Ok(Self { router, state_machines })
+        Ok(Self {
+            config,
+            router,
+            log_stores,
+            state_machines,
+        })
+    }
+
+    /// Shuts node `node_id` down, and starts it again on its log store and state machine, with
+    /// `source` as its timestamp source.
+    pub async fn restart_with_timestamp_source<S>(&self, node_id: u64, source: S) -> Result<()>
+    where
+        StorageError<C>: Send + Sync,
+        Fatal<C>: Send + Sync,
+        EntryOf<C>: Timestamped,
+        S: TimestampSource<TimestampOf<C>>,
+    {
+        let raft = self.raft(node_id);
+        raft.shutdown().await.map_err(|error| anyhow::anyhow!("shut down node {node_id}: {error}"))?;
+
+        let network = Network {
+            source: node_id,
+            router: self.router.clone(),
+        };
+        let log_store = self.log_stores[&node_id].clone();
+        let state_machine = self.state_machines[&node_id].clone();
+        let unstarted = Raft::build(node_id, self.config.clone(), network, log_store, state_machine).await?;
+        let raft = unstarted.with_timestamp_source(source).run();
+
+        let mut router = self.router.lock().unwrap();
+        router.nodes.insert(node_id, raft);
+        Ok(())
     }
 
     pub fn raft(&self, node_id: u64) -> TestRaft<C> {
