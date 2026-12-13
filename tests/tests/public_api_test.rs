@@ -287,6 +287,7 @@ use openraft::testing::log::Suite as LogSuite;
 // timestamp module exports
 // =============================================================================
 use openraft::timestamp::RaftTimestamp;
+use openraft::timestamp::TimestampSource;
 use openraft::timestamp::Timestamped;
 // =============================================================================
 // type_config module exports

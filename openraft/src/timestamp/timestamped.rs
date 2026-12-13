@@ -7,7 +7,8 @@ use crate::timestamp::RaftTimestamp;
 /// The trait is optional. Implement it for the payload of a config whose entries carry a
 /// timestamp: the default [`Entry`] implements it by forwarding to its payload. A custom
 /// [`RaftEntry`] implements it directly. The default [`EntryPayload`] stores no timestamp and does
-/// not implement it. Openraft does not call these methods yet.
+/// not implement it. With a [`TimestampSource`] installed, the leader calls `set_timestamp()` on
+/// each entry it appends, and each node calls `get_timestamp()` on the entries it receives.
 ///
 /// The timestamp is part of the entry, so store it wherever the entry is persisted or sent, as the
 /// log store and the network do.
@@ -48,6 +49,7 @@ use crate::timestamp::RaftTimestamp;
 /// [`Entry`]: crate::impls::Entry
 /// [`RaftEntry`]: crate::entry::RaftEntry
 /// [`EntryPayload`]: crate::impls::EntryPayload
+/// [`TimestampSource`]: crate::timestamp::TimestampSource
 #[since(version = "0.10.3")]
 pub trait Timestamped {
     /// The type of the stored timestamp.

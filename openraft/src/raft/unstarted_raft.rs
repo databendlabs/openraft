@@ -1,10 +1,21 @@
 use std::fmt;
+use std::sync::Arc;
+use std::sync::Mutex;
 
 use openraft_macros::since;
 
 use crate::Raft;
 use crate::RaftTypeConfig;
+use crate::engine::EntryStamper;
+use crate::engine::Stamper;
 use crate::storage::RaftStateMachine;
+use crate::timestamp::TimestampSource;
+use crate::timestamp::Timestamped;
+use crate::type_config::alias::TimestampOf;
+
+/// Holds the stamper that [`UnstartedRaft::with_timestamp_source()`] creates, until the start
+/// closure that [`Raft::build()`] creates moves it into the Engine.
+pub(in crate::raft) type StamperSlot<C> = Arc<Mutex<Option<Box<dyn EntryStamper<C>>>>>;
 
 /// A Raft node that [`Raft::build()`] has built but not started.
 ///
@@ -59,6 +70,7 @@ where
     SM: RaftStateMachine<C>,
 {
     raft: Raft<C, SM>,
+    stamper_slot: StamperSlot<C>,
 }
 
 impl<C, SM> UnstartedRaft<C, SM>
@@ -66,8 +78,61 @@ where
     C: RaftTypeConfig,
     SM: RaftStateMachine<C>,
 {
-    pub(in crate::raft) fn new(raft: Raft<C, SM>) -> Self {
-        Self { raft }
+    pub(in crate::raft) fn new(raft: Raft<C, SM>, stamper_slot: StamperSlot<C>) -> Self {
+        Self { raft, stamper_slot }
+    }
+
+    /// Stamp the entries that this node appends as leader with timestamps from `source`.
+    ///
+    /// The leader calls [`TimestampSource::now()`] once for each batch of entries it appends:
+    /// client writes, membership changes and the blank entry of a new leader. It stores the result
+    /// in every entry of the batch with [`Timestamped::set_timestamp()`]. `now()` receives the
+    /// greatest timestamp this node has seen in its log, so a new leader whose clock is behind can
+    /// continue from the time of the previous leader.
+    ///
+    /// A second call replaces the source. A node that [`Raft::new()`] starts has no source, and
+    /// its entries carry no timestamp.
+    ///
+    /// ```ignore
+    /// // `WallClockMs` is the example source of `TimestampSource`.
+    /// let raft = Raft::build(id, config, network, log_store, state_machine)
+    ///     .await?
+    ///     .with_timestamp_source(WallClockMs)
+    ///     .run();
+    /// ```
+    ///
+    /// The entries of the config must store a timestamp. With the default
+    /// [`EntryPayload`](crate::impls::EntryPayload), which stores none, the call does not compile:
+    ///
+    /// ```compile_fail,E0277
+    /// use openraft::UnstartedRaft;
+    /// use openraft::storage::RaftStateMachine;
+    /// use openraft::timestamp::TimestampSource;
+    ///
+    /// openraft::declare_raft_types!(TypeConfig);
+    ///
+    /// struct Clock;
+    ///
+    /// impl TimestampSource<u64> for Clock {
+    ///     fn now(&mut self, _last: Option<&u64>) -> u64 {
+    ///         0
+    ///     }
+    /// }
+    ///
+    /// fn install<SM>(unstarted: UnstartedRaft<TypeConfig, SM>) -> UnstartedRaft<TypeConfig, SM>
+    /// where SM: RaftStateMachine<TypeConfig> {
+    ///     unstarted.with_timestamp_source(Clock)
+    /// }
+    /// ```
+    #[since(version = "0.10.3")]
+    pub fn with_timestamp_source<S>(self, source: S) -> Self
+    where
+        C::Entry: Timestamped,
+        S: TimestampSource<TimestampOf<C>>,
+    {
+        let stamper: Box<dyn EntryStamper<C>> = Box::new(Stamper::<C, S>::new(source));
+        *self.stamper_slot.lock().unwrap() = Some(stamper);
+        self
     }
 
     /// Return the handle of the node, for the components that need it before the node starts.

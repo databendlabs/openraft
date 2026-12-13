@@ -57,7 +57,9 @@ mod election_deadline;
 mod engine_config;
 mod engine_impl;
 mod engine_output;
+mod entry_stamper;
 mod respond_command;
+mod stamper;
 
 pub(crate) mod command;
 pub(crate) mod handler;
@@ -86,6 +88,7 @@ mod tests {
     mod pre_elect_test;
     mod refresh_server_state_test;
     mod startup_test;
+    mod timestamp_test;
     mod trigger_purge_log_test;
 }
 #[cfg(test)]
@@ -104,5 +107,7 @@ pub(crate) use election_deadline::ElectionDeadline;
 pub(crate) use engine_config::EngineConfig;
 pub(crate) use engine_impl::Engine;
 pub(crate) use engine_output::EngineOutput;
+pub(crate) use entry_stamper::EntryStamper;
 pub use log_id_list::LogIdList;
 pub(crate) use replication_progress::TargetProgress;
+pub(crate) use stamper::Stamper;

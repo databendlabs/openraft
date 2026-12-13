@@ -11,6 +11,7 @@ use crate::engine::Command;
 use crate::engine::Condition;
 use crate::engine::EngineConfig;
 use crate::engine::EngineOutput;
+use crate::engine::EntryStamper;
 use crate::engine::handler::log_handler::LogHandler;
 use crate::engine::handler::server_state_handler::ServerStateHandler;
 use crate::engine::handler::snapshot_handler::SnapshotHandler;
@@ -58,6 +59,7 @@ where
     pub(crate) config: &'x mut EngineConfig<C>,
     pub(crate) state: &'x mut RaftState<C>,
     pub(crate) output: &'x mut EngineOutput<C, SM>,
+    pub(crate) stamper: &'x mut Option<Box<dyn EntryStamper<C>>>,
 }
 
 impl<C, SM> FollowingHandler<'_, C, SM>
@@ -80,6 +82,14 @@ where
 
         if let Some(first_ent) = entries.first() {
             debug_assert!(first_ent.index() == prev_log_id.next_index());
+        }
+
+        // Observing an entry again changes nothing, so the entries this node already holds need no
+        // filtering.
+        if let Some(stamper) = self.stamper.as_mut() {
+            for entry in &entries {
+                stamper.observe(entry);
+            }
         }
 
         let last_log_id = entries.last().map(|ent| ent.log_id());
