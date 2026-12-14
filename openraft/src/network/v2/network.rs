@@ -199,15 +199,17 @@ where C: RaftTypeConfig
     /// [`append_entries()`], so a conflict in this stream carries a hint only when that method
     /// returns one.
     ///
-    /// Over a network, the default makes a write that comes alone wait about two round trips.
-    /// When a write commits, log replication sends each follower an AppendEntries request with no
-    /// entries, which carries the new commit index, and the next write's request waits for that
-    /// request's response before it is sent. In a 3-node cluster with a one-way delay of 500 µs
-    /// per message, a lone write took 2,115 µs at p50 with the default, and 1,071 µs with an
-    /// implementation that passes the requests to the follower's [`Raft::stream_append()`] as
-    /// they come and returns its responses in order; 16 clients wrote 7,605 and 14,848 times per
-    /// second. The [`compio-idle-spin`] benchmark measured this, and its network shows such an
-    /// implementation over in-process channels.
+    /// Over a network, a request in flight of the default holds back the next one. Once a write
+    /// commits and no newer entry waits, log replication sends each follower an AppendEntries
+    /// request with no entries, which carries the new commit index, and the next write's request
+    /// would wait for that request's response: a write that comes alone would wait about two round
+    /// trips. The default holds such a request for up to 1 ms instead, and sends the next write's
+    /// entries in its place, with the commit index. In a 3-node cluster with a one-way delay of
+    /// 500 µs per message, a lone write took 1,133 µs at p50 with the default, 2,190 µs without the
+    /// hold, and 1,084 µs with an implementation that passes the requests to the follower's
+    /// [`Raft::stream_append()`] as they come and returns its responses in order; 16 clients wrote
+    /// 13,974, 7,300 and 14,685 times per second. The [`compio-idle-spin`] benchmark measured this
+    /// on an Apple M1 Max, and its network shows such an implementation over in-process channels.
     ///
     /// Over HTTP with a disk the gain holds under load. In a 3-node `benchmarks/durable` cluster
     /// with 16 clients and a one-way delay of 100 or 500 µs, streaming up to 64 requests per
@@ -245,6 +247,10 @@ where C: RaftTypeConfig
     /// [`append_entries()`]: Self::append_entries
     /// [`compio-idle-spin`]: https://github.com/databendlabs/openraft/blob/main/benchmarks/compio-idle-spin/src/network.rs
     /// [durable benchmark report]: https://github.com/databendlabs/openraft/blob/main/benchmarks/reports/2026-12-10-phases-with-network-delay-and-disk/report-full.md#with-streamed-appendentries
+    #[since(
+        version = "0.10.3",
+        change = "the default holds a commit-only request for up to 1 ms for the next append"
+    )]
     #[since(
         version = "0.10.0",
         change = "response stream yields AppendError with an optional conflict hint"

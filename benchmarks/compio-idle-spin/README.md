@@ -27,10 +27,11 @@ receiver's channel, so a blocked receiver is woken when the message arrives, as 
 thread keeps one vCPU busy, and its CPU time is not in the nodes' numbers.
 
 Before `stream_append()` streamed, the cluster used Openraft's default, `stream_append_sequential()`,
-which sends one AppendEntries and waits for its reply before it sends the next. A lone write then
-waited about two round trips: the entry-less request that carries the previous write's commit goes
-out first, and the write's own request waits for its reply. The reports of 2026-12-07 were
-measured that way.
+which sends one AppendEntries and waits for its reply before it sends the next; `--sequential`
+uses it again. A lone write then waited about two round trips: the entry-less request that carries
+the previous write's commit went out first, and the write's own request waited for its reply. The
+reports of 2026-12-07 were measured that way. Since #2706, `stream_append_sequential()` holds that
+request for up to 1 ms, so that the next write carries the commit.
 
 CPU time and blocks come from each thread's POSIX CPU-time clock and its voluntary context
 switches in `/proc`, so they are zero off Linux. Compio uses io_uring on Linux. With
@@ -57,6 +58,7 @@ cargo run --release --manifest-path benchmarks/compio-idle-spin/Cargo.toml -- cl
 | `--warmup-s`       | cluster   | 2       | Seconds of writes before the measured window.                        |
 | `--secs`           | cluster   | 10      | Seconds of the measured window.                                      |
 | `--net-delay-us`   | cluster   | 0       | The one-way delay of every RPC and reply; 0 adds none.               |
+| `--sequential`     | cluster   | off     | Replicate with `stream_append_sequential()` instead of streaming.    |
 
 ## The grid
 

@@ -4,9 +4,8 @@
 //!
 //! Log replication streams: `stream_append()` passes the leader's AppendEntries requests to the
 //! follower's `Raft::stream_append()` as they come, as a streaming transport would, so several are
-//! in flight. Openraft's default, `stream_append_sequential()`, sends one request and waits for
-//! its reply before it sends the next, and a lone write then waits about two round trips: one for
-//! the entry-less request that carries the previous write's commit, and one for its own.
+//! in flight. With `--sequential` it uses Openraft's default, `stream_append_sequential()`, which
+//! sends one request and waits for its reply before it sends the next.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -29,6 +28,7 @@ use openraft::errors::StreamingError;
 use openraft::errors::Unreachable;
 use openraft::network::RPCOption;
 use openraft::network::RaftNetworkFactory;
+use openraft::network::stream_append_sequential;
 use openraft::network::v2::RaftNetworkV2;
 use openraft::raft::AppendEntriesRequest;
 use openraft::raft::AppendResult;
@@ -63,17 +63,20 @@ pub enum Rpc {
     Shutdown,
 }
 
-/// The inboxes of every node, by node id, and the wire that RPCs travel through.
+/// The inboxes of every node, by node id, the wire that RPCs travel through, and whether log
+/// replication sends one AppendEntries at a time.
 #[derive(Clone)]
 pub struct Router {
     pub inboxes: Arc<BTreeMap<u64, flume::Sender<Rpc>>>,
     pub wire: Wire,
+    pub sequential: bool,
 }
 
 /// A connection to one node's inbox.
 pub struct Connection {
     inbox: flume::Sender<Rpc>,
     wire: Wire,
+    sequential: bool,
 }
 
 impl Connection {
@@ -98,6 +101,7 @@ impl RaftNetworkFactory<TypeConfig> for Router {
         Connection {
             inbox: self.inboxes[&target].clone(),
             wire: self.wire.clone(),
+            sequential: self.sequential,
         }
     }
 }
@@ -106,7 +110,8 @@ impl RaftNetworkV2<TypeConfig> for Connection {
     type SnapshotData = SnapshotData;
 
     /// Open a stream to the follower: a task sends each request of `input` through the wire as it
-    /// comes, and the follower answers each one through the wire as it handles it, in order.
+    /// comes, and the follower answers each one through the wire as it handles it, in order. With
+    /// `sequential`, send them one at a time through `append_entries()` instead.
     ///
     /// The task ends when `input` ends, which Openraft also makes it do when it drops the
     /// returned stream. The follower's stream then ends, and so does the returned one.
@@ -119,7 +124,7 @@ impl RaftNetworkV2<TypeConfig> for Connection {
     fn stream_append<'s, S>(
         &'s mut self,
         input: S,
-        _option: RPCOption,
+        option: RPCOption,
     ) -> BoxFuture<
         's,
         Result<BoxStream<'s, Result<AppendResult<TypeConfig>, RPCError<TypeConfig>>>, RPCError<TypeConfig>>,
@@ -129,6 +134,9 @@ impl RaftNetworkV2<TypeConfig> for Connection {
     {
         if self.inbox.is_disconnected() {
             return Box::pin(async { Err(RPCError::Unreachable(unreachable("the inbox is closed"))) });
+        }
+        if self.sequential {
+            return stream_append_sequential(self, input, option);
         }
 
         let (requests_tx, requests) = flume::unbounded();
@@ -272,6 +280,7 @@ mod tests {
         let mut connection = Connection {
             inbox,
             wire: Wire::direct(),
+            sequential: false,
         };
         let mut rt = CompioRuntime::new(1);
         let opened = rt.block_on(async {
@@ -287,6 +296,7 @@ mod tests {
         let mut connection = Connection {
             inbox,
             wire: Wire::direct(),
+            sequential: false,
         };
         let mut rt = CompioRuntime::new(1);
         let first = rt.block_on(async {

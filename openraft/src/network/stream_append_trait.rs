@@ -2,7 +2,6 @@
 
 use display_more::DisplayOptionExt;
 use futures_util::Stream;
-use futures_util::StreamExt;
 use openraft_macros::since;
 
 use crate::OptionalSend;
@@ -13,6 +12,7 @@ use crate::base::BoxStream;
 use crate::errors::RPCError;
 use crate::network::NetAppend;
 use crate::network::RPCOption;
+use crate::network::sequential_input::SequentialInput;
 use crate::raft::AppendEntriesRequest;
 use crate::raft::AppendResult;
 
@@ -151,15 +151,24 @@ where C: RaftTypeConfig
 /// This processes requests one at a time: send request, wait for response, repeat. A partial
 /// acknowledgement or a rejection ends the stream.
 ///
-/// Over a network, a write that comes alone then waits about two round trips: the entry-less
-/// request that carries the previous write's commit goes first, and the write's own request waits
-/// for its response. [`RaftNetworkV2::stream_append`](crate::network::v2::RaftNetworkV2::stream_append)
-/// gives the numbers.
+/// A request in flight thus holds back the next. Once a write commits and no newer entry waits, log
+/// replication yields a request without entries that carries the new commit index, and the next
+/// write, which usually follows just after, would wait for its response: a write that comes alone
+/// would wait about two round trips. So the helper holds such a request for up to 1 ms. An append
+/// that follows it, at the same vote and `prev_log_id`, is sent in its place with the latest commit
+/// index; anything else, or the end of the hold, sends it alone. A heartbeat or a probe, the only
+/// request of its stream, goes out at once.
+/// [`RaftNetworkV2::stream_append`](crate::network::v2::RaftNetworkV2::stream_append) gives the
+/// numbers.
 ///
 /// The helper starts no task: dropping the returned future or stream drops `input` and the
 /// [`NetAppend::append_entries()`] call in progress, if any. It meets the cancellation rules of
 /// [`NetStreamAppend::stream_append`] when a dropped `append_entries()` call leaves `network` safe
 /// for the next call.
+#[since(
+    version = "0.10.3",
+    change = "holds a commit-only request for up to 1 ms for the next append"
+)]
 #[since(version = "0.10.0", change = "response stream yields AppendError")]
 pub fn stream_append_sequential<'s, C, N, S>(
     network: &'s mut N,
@@ -172,12 +181,13 @@ where
     S: Stream<Item = AppendEntriesRequest<C>> + OptionalSend + Unpin + 'static,
 {
     let fu = async move {
+        let input = SequentialInput::new(input);
         let strm = futures_util::stream::unfold(Some((network, input)), move |state| {
             let option = option.clone();
             async move {
                 let (network, mut input) = state?;
 
-                let req = input.next().await?;
+                let req = input.next_request().await?;
 
                 let range = req.log_id_range();
 
