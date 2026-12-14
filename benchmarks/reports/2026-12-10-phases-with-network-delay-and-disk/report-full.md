@@ -34,9 +34,14 @@
 - **The request and the reply take 28 to 150 µs each beyond netem** at p50: HTTP, JSON and, for
   the request, the follower's intake. The request takes 43 to 48 µs with 16 clients, 98 to
   150 µs with one.
-- **With one client the leader's intake and the request are slower than with 16.** The intake
-  took 10 to 24 µs against 6, and the request 98 to 150 µs beyond netem against 43 to 48. One row varied from 628
-  to 986 µs at p50 between rounds. Disabling the C6 idle state on every CPU did not speed it up.
+- **With one client the leader's intake and the request are slower than with 16, because the CPUs
+  idle deeply between writes** ([below](#why-a-lone-write-is-slow), #2710). The intake took 10
+  to 24 µs against 6, and the request 98 to 150 µs beyond netem against 43 to 48. With 5 ms
+  between writes, every core of the socket can idle in C1E or C6, and then a write's first hops
+  run at a lower clock and take 3 to 5 times as long. Disabling only C6 did not help, because the
+  idle cores then used C1E. With C1E and C6 disabled, on every CPU or on just one core, a lone
+  write took 523 to 538 µs at p50, below 16 clients' 594 to 597. The scheduler and the Tokio
+  runtime are not the cause.
 - **raft-log's default 1 ms flush wait is the largest part of every row that keeps it**: it holds
   each follower append 1.14 to 1.15 ms before its sync, and the request in flight with it. The
   sync itself took 89 to 187 µs at p50.
@@ -317,7 +322,8 @@ p50; the other one-client rows stayed within 120 µs.
 
 With C6 disabled on every CPU, the one-client rows were no faster: 986 and 2,002 µs at p50 for the
 two delays, against 893 and 1,882, with 894 to 1,055 and 1,954 to 2,160 µs between rounds.
-Leaving C6 is not what makes them slow; these runs do not show what is. The
+With C6 disabled the idle CPUs used C1E, which slows a lone write as much:
+[Why a lone write is slow](#why-a-lone-write-is-slow) splits it. The
 [bounded-spin report](../2026-12-09-bounded-spin-before-park/report-full.md) measured a parked
 thread on this host waking in 5 µs at p50.
 
@@ -524,6 +530,91 @@ The driver's cores there are `bench-durable-load`'s plus at most 0.01 of its own
   the default limit of 1,024 the leader exited with "Too many open files" in every profile, at
   12,000 or 16,000 writes/s; `calibrate-limit.sh` raises the limit to 65,536.
 
+## Why a lone write is slow
+
+For #2710, [`results/run-lone.sh`](results/run-lone.sh) reran the one-client row with 100 µs of
+netem and no flush wait on a fourth c6id.metal, set up and pinned as above, at `29f4a7b1`, which
+streams AppendEntries. Every run was traced, the one-client runs 6,000 writes each, and each
+variant changed one thing:
+
+| variant | change from the one-client row |
+| :-- | :-- |
+| `base` | none |
+| `w1` | one Tokio worker per node, not 16 |
+| `own-cores` | each node pinned to its own 7 of the 22 cores |
+| `sched` | `perf sched record` over 5 s of the run |
+| `poll` | every idle state but POLL disabled on every CPU |
+| `c1` | C1E and C6 disabled on every CPU, so that C1 is the deepest |
+| `no-c1e`, `no-c6` | only C1E, or only C6, disabled on every CPU |
+| `c1-nodes`, `c1-driver`, `c1-one` | C1E and C6 disabled on the nodes' 22 cores, the driver's 10, or one driver core |
+| `max-freq` | every CPU's lowest allowed frequency raised to its highest, 3.5 GHz |
+| `c16` | 16 clients at the grid's paced 12,489 writes/s, for reference |
+
+The runs went in four batches of two or three rounds. In the last three, turbostat recorded each
+CPU's clock and idle residency for 20 s of each run. The first batch ran in two invocations into
+one directory, so its round 1 and 2 netem probes are the second's; the probes gave 103 to 107 µs
+each way. A write over 700 µs is called slow below: with C1 the deepest state, one run's p95 was
+570 µs. [`results/analyze_lone.py`](results/analyze_lone.py) computes the tables, and
+[`results/tables-lone.md`](results/tables-lone.md) holds every run.
+
+| variant | runs | slow writes | traced write | client HTTP | leader intake | request beyond netem | Openraft | nodes' clock while busy |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: |
+| `c16` | 4 | 0–1% | 594–597 | 156–157 | 5.9 | 15.5–19.2 | 91–99 | 3,498 |
+| `base` | 8 | 46–72% | 586–921 | 141–334 | 8.7–21.4 | 25.3–79.2 | 106–230 | 1,561–2,017 |
+| `sched` | 2 | 36–76% | 556–878 | 137–322 | 7.7–28.7 | 25.0–81.9 | 104–221 | |
+| `w1` | 2 | 85–92% | 826–902 | 316–329 | 16.7 | 64.4–72.4 | 188–216 | |
+| `own-cores` | 2 | 79–89% | 834–966 | 323 | 21.7–21.9 | 63.6–82.8 | 195–249 | |
+| `max-freq` | 3 | 67–79% | 840–851 | 322–328 | 21.1–22.5 | 64.4–66.0 | 195–197 | 1,634–1,802 |
+| `no-c1e` | 3 | 34–91% | 546–952 | 134–344 | 7.3–22.1 | 19.7–84.2 | 91–226 | |
+| `no-c6` | 3 | 38–79% | 550–945 | 151–330 | 7.0–21.3 | 21.5–79.6 | 91–231 | 1,528–2,190 |
+| `poll` | 3 | 0% | 541–550 | 141–144 | 6.6–7.0 | 18.8–22.4 | 89–95 | |
+| `c1` | 6 | 0% | 524–538 | 129–136 | 6.3–6.7 | 16.4–22.2 | 78–93 | 3,500 |
+| `c1-nodes` | 3 | 0% | 523–531 | 130–133 | 6.3–6.7 | 20.4–21.3 | 88–89 | 3,500 |
+| `c1-driver` | 3 | 0–1% | 532–537 | 132–135 | 6.5–6.7 | 20.9–21.5 | 92–94 | 3,426–3,456 |
+| `c1-one` | 2 | 0–4% | 534 | 131–133 | 6.5–6.9 | 17.8–21.6 | 87–94 | 3,447–3,454 |
+
+p50 µs over each run's traced writes, ranges over the runs. The clock is turbostat's, MHz,
+weighted by busy time over 20 s, where recorded.
+
+- **A lone write is either fast or slow.** In `base` 46 to 72% of the writes were slow, mixed
+  within every run. At p50 the slow writes of `base` and `sched` took 879 to 1,081 µs and the
+  others 536 to 542. The share of slow writes sets a run's p50. This matches the grid's row, whose
+  p50 varied from 628 to 986 µs between rounds.
+- **A slow write loses its time in the hops after the 5 ms idle gap.** Against the fast writes of
+  the same runs, at p50, netem included:
+  - the client's request to the leader took 255 to 277 µs against 63 to 65;
+  - the leader's intake took 22 to 31 µs against 6.5 to 6.9;
+  - replication start took 52 to 65 µs against 15 to 16;
+  - the request to the follower took 180 to 191 µs against 125 to 126.
+
+  The follower's flush and reply took 242 to 394 µs against 231 to 235. The commit, the apply
+  and the response to the client took 16 to 36, 5.7 to 7.7 and 68 to 73 µs, against 15 to 17,
+  5.6 to 6.1 and 67 to 69.
+- **The CPUs run below their clock.** In the runs with slow writes, turbostat saw the nodes' CPUs
+  at 1,528 to 2,190 MHz while busy. In the runs without, they ran at 3,426 to 3,500 MHz, and at
+  3,498 with 16 clients; 3,500 is the processor's highest clock.
+- **Either deep idle state slows a lone write.** With C1E and C6 disabled on every CPU, or every
+  state but POLL, no run had slow writes. A lone write took 524 to 550 µs at p50, below 16
+  clients' 594 to 597. With only C6 disabled, the idle CPUs spent 99% of their time in C1E, and
+  38 to 79% of the writes were slow; with only C1E disabled, 34 to 91%. So the grid's C6 control
+  was no faster.
+- **One core is enough.** With C1E and C6 disabled on one core of the socket, 2 of its 64 CPUs,
+  0 to 4% of the writes were slow. The nodes' CPUs ran at 3,447 to 3,454 MHz while idling 98.4 to
+  98.7% of the time in C6. So the clock drops only when no core of the socket stays in C1 or
+  shallower. turbostat counted no time in package C6, nor in package C2 in the four runs that
+  recorded it.
+- **A higher frequency floor does not help.** With every CPU's lowest allowed frequency at
+  3.5 GHz, 67 to 79% of the writes were slow, and the nodes ran at 1,634 to 1,802 MHz.
+- **The scheduler and the runtime are not the cause.** `perf sched latency` measured 7 µs on
+  average from a Tokio worker's wake-up to its running, and 6 to 7 µs for raft-log's
+  `chunked_wal_flush_worker` threads. It measured the same in a run with 36% slow writes and in
+  one with 76%. With one Tokio worker per node, 85 to 92% of the writes were slow; with each node
+  on its own cores, 79 to 89%.
+- **Without slow writes, Openraft's own phases take less than half as long.** They took 78 to
+  95 µs at p50 in the runs without slow writes, against 170 to 249 in the runs where most writes
+  were slow, and 91 to 99 with 16 clients. The grid's one-client values above were measured with
+  C1E and C6 enabled, so they include the slow writes.
+
 ## What these numbers do not show
 
 - **A real network.** netem delays packets on loopback by a fixed time, 3 and 8 µs above its
@@ -537,7 +628,10 @@ The driver's cores there are `bench-durable-load`'s plus at most 0.01 of its own
   20,000 writes/s with 8 workers; the runs do not split it.
 - **A cap that adapts.** Each run kept one cap; a cap that follows the load or the round trip was
   not tried.
-- **Why one client is slow.** Not the C6 state; the runs do not split it further.
+- **What lowers the clock, and what keeping a core out of C1E and C6 costs.** The slow writes
+  need every core of the socket able to idle in C1E or C6; which part of the processor then
+  lowers the clock, and how much power one core kept in C1 draws, was not measured. Nor was what
+  makes one write slow and the next fast within a run.
 - **Exact remainders for every part.** netem and the flush worker are subtracted per write; the
   other phases are percentiles of their own, so their p50s do not add up to the write's.
 - **The raw output.** The traces and histories are not committed; the grid's are 1.3 GB
@@ -590,6 +684,16 @@ time:
 ```sh
 ./calibrate-limit.sh /mnt/nvme3/limit            # 256 and 1,024 clients, both transports
 python3 analyze_limit.py /mnt/nvme3/limit/calibration.tsv > tables-limit.md
+```
+
+The lone-write runs need `~/openraft` at `29f4a7b1` or later; `host-setup.sh` installs `perf` and
+`turbostat` with `linux-tools`. Here they ran in four batches, `lone`, `lone3`, `lone3-c16` and
+`lone5`, with the variants listed in `tables-lone.md`; one batch of every variant is:
+
+```sh
+TURBOSTAT=1 ./run-lone.sh /mnt/nvme3/lone 3      # every variant, three rounds
+python3 analyze_lone.py /mnt/nvme3/lone > tables-lone.md
+python3 analyze_lone.py --hops /mnt/nvme3/lone >> tables-lone.md
 ```
 
 On the host, `post-2648.sh` waited for the grid to finish, and the C6 control was analyzed by hand
