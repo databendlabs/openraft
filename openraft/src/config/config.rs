@@ -86,6 +86,10 @@ pub(crate) const DEFAULTS: Defaults = Defaults {
     enable_pre_vote: None,
 };
 
+/// How long log replication holds a commit-only AppendEntries when [`Config::commit_linger`] is
+/// not set.
+const DEFAULT_COMMIT_LINGER: Duration = Duration::from_millis(1);
+
 /// The serde default for [`Config::removed_leader_step_down`]: it is used when the field is
 /// absent, so that config files written before this field existed keep the default behavior.
 #[cfg(feature = "serde")]
@@ -185,6 +189,7 @@ impl SnapshotPolicy {
 /// - [`SnapshotPolicy`] for snapshot triggering strategies
 ///
 /// [`Raft::new`]: crate::Raft::new
+#[since(version = "0.10.3", change = "added `commit_linger` option")]
 #[since(version = "0.10.3", change = "added `append_entries_timeout` option")]
 #[since(
     version = "0.10.1",
@@ -262,6 +267,31 @@ pub struct Config {
     #[cfg_attr(feature = "clap", clap(long, value_parser = crate::config::duration::parse_duration))]
     #[cfg_attr(feature = "serde", serde(default, with = "crate::config::duration::option_serde"))]
     pub append_entries_timeout: Option<Duration>,
+
+    /// How long log replication holds an AppendEntries request that would carry only a newer
+    /// commit index, so that a log entry submitted meanwhile carries it instead.
+    ///
+    /// Once a write commits and no newer entry waits, the leader sends each follower the new
+    /// commit index in a request without entries. With the default
+    /// [`RaftNetworkV2::stream_append()`], which sends one request and waits for its response
+    /// before it sends the next, a write that arrives while that request is out waits for its
+    /// response, about one more round trip. Held, the commit index goes out with the next write's
+    /// entries instead. A follower to which the leader sends nothing more learns the commit index
+    /// this much later.
+    ///
+    /// The request is held only when the transport asks for it with no request unanswered, as the
+    /// default does. A transport that asks while a request is in flight sends it without waiting
+    /// for that request's response, so the commit index goes out at once.
+    ///
+    /// Accepts a duration string as [`append_entries_timeout`](Self::append_entries_timeout)
+    /// does. `Some(Duration::ZERO)` sends the commit index at once. When `None` (the default), it
+    /// holds the request for 1 ms.
+    ///
+    /// [`RaftNetworkV2::stream_append()`]: crate::network::v2::RaftNetworkV2::stream_append
+    #[since(version = "0.10.3")]
+    #[cfg_attr(feature = "clap", clap(long, value_parser = crate::config::duration::parse_duration))]
+    #[cfg_attr(feature = "serde", serde(default, with = "crate::config::duration::option_serde"))]
+    pub commit_linger: Option<Duration>,
 
     /// The minimum interval in milliseconds between two heartbeats to the same follower.
     ///
@@ -870,6 +900,7 @@ impl Default for Config {
             election_timeout_max: DEFAULTS.election_timeout_max,
             heartbeat_interval: DEFAULTS.heartbeat_interval,
             append_entries_timeout: None,
+            commit_linger: None,
             heartbeat_min_interval: Some(DEFAULTS.heartbeat_min_interval),
             install_snapshot_timeout: DEFAULTS.install_snapshot_timeout,
             max_payload_entries: DEFAULTS.max_payload_entries,
@@ -916,6 +947,11 @@ impl Config {
     #[since(version = "0.10.3")]
     pub fn append_entries_timeout(&self) -> Duration {
         self.append_entries_timeout.unwrap_or_else(|| Duration::from_millis(self.heartbeat_interval))
+    }
+
+    /// Returns [`commit_linger`](Self::commit_linger) if set; otherwise 1 ms.
+    pub(crate) fn commit_linger(&self) -> Duration {
+        self.commit_linger.unwrap_or(DEFAULT_COMMIT_LINGER)
     }
 
     /// Get the timeout for sending and installing the last snapshot segment.

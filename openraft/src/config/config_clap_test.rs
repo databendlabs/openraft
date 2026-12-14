@@ -470,6 +470,22 @@ fn test_config_heartbeat_interval() -> anyhow::Result<()> {
 }
 
 #[test]
+fn test_config_commit_linger() -> anyhow::Result<()> {
+    let config = Config::build(&["foo"])?;
+    assert_eq!(None, config.commit_linger);
+    assert_eq!(Duration::from_millis(1), config.commit_linger());
+
+    let config = Config::build(&["foo", "--commit-linger=500us"])?;
+    assert_eq!(Some(Duration::from_micros(500)), config.commit_linger);
+    assert_eq!(Duration::from_micros(500), config.commit_linger());
+
+    let config = Config::build(&["foo", "--commit-linger", "0 ms"])?;
+    assert_eq!(Duration::ZERO, config.commit_linger());
+
+    Ok(())
+}
+
+#[test]
 fn test_config_append_entries_timeout() -> anyhow::Result<()> {
     let config = Config::build(&["foo"])?;
     assert_eq!(None, config.append_entries_timeout);

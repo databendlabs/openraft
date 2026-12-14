@@ -18,6 +18,7 @@ use crate::async_runtime::WatchReceiver;
 use crate::async_runtime::WatchSender;
 use crate::core::SharedReplicateBatch;
 use crate::core::notification::Notification;
+use crate::engine::quorum_loss_probe::QuorumLossProbe;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
 use crate::entry::RaftEntry;
@@ -34,13 +35,16 @@ use crate::replication::payload::Payload;
 use crate::replication::replicate::Replicate;
 use crate::replication::replication_context::ReplicationContext;
 use crate::storage::IOCompletionKind;
+use crate::storage::IOCompletionReceiver;
 use crate::storage::IOCompletionSender;
 use crate::storage::IOFlushed;
 use crate::storage::LogState;
 use crate::storage::RaftLogStorage;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::EntryOf;
+use crate::type_config::alias::InstantOf;
 use crate::type_config::alias::LogIdOf;
+use crate::type_config::alias::MpscReceiverOf;
 use crate::type_config::alias::VoteOf;
 use crate::type_config::alias::WatchReceiverOf;
 use crate::type_config::alias::WatchSenderOf;
@@ -361,10 +365,21 @@ fn stale_stream_does_not_mix_votes_and_later_commits() {
     });
 }
 
+/// The senders through which a test publishes RaftCore's commits and submitted logs to a stream of
+/// [`new_stream()`], and the stream's other channels, which must stay open.
+struct StreamInputs {
+    committed_tx: WatchSenderOf<UTConfig, Option<LogIdOf<UTConfig>>>,
+    io_tx: WatchSenderOf<UTConfig, IOId<UTConfig>>,
+    _backoff_state: BackoffState<UTConfig>,
+    _probe_tx: WatchSenderOf<UTConfig, Option<QuorumLossProbe<InstantOf<UTConfig>>>>,
+    _rx_notify: MpscReceiverOf<UTConfig, Notification<UTConfig>>,
+    _completed_rx: IOCompletionReceiver<UTConfig>,
+}
+
 /// Build a stream to node 2 that runs `payload` as `inflight_id`, while RaftCore's current plan for
 /// node 2 has the inflight id `current`, or is dropped if `current` is `None`. The log is submitted
 /// through index 20. Next to the stream, it returns the sender that publishes RaftCore's plan, the
-/// sender whose drop closes the stream, and a value that keeps the other channels open.
+/// sender whose drop closes the stream, and the stream's other inputs.
 fn new_stream(
     payload: Payload<UTConfig>,
     inflight_id: Option<InflightId>,
@@ -373,7 +388,7 @@ fn new_stream(
     StreamState<UTConfig, PrefixStore>,
     WatchSenderOf<UTConfig, Option<Replicate<UTConfig>>>,
     WatchSenderOf<UTConfig, ()>,
-    impl Sized,
+    StreamInputs,
 ) {
     let vote = VoteOf::<UTConfig>::new_committed(1, 1).to_committed();
     let current = current.map(|id| Replicate::new_logs_since(Some(log_id(1, 1, 1)), id));
@@ -426,8 +441,15 @@ fn new_stream(
         after_leader_check: None,
     };
 
-    let channels = (committed_tx, io_tx, backoff_state, probe_tx, rx_notify, completed_rx);
-    (state, replicate_tx, cancel_tx, channels)
+    let inputs = StreamInputs {
+        committed_tx,
+        io_tx,
+        _backoff_state: backoff_state,
+        _probe_tx: probe_tx,
+        _rx_notify: rx_notify,
+        _completed_rx: completed_rx,
+    };
+    (state, replicate_tx, cancel_tx, inputs)
 }
 
 /// A `LogsSince` stream ends at its next request once RaftCore clears its plan, although entries
@@ -494,6 +516,101 @@ fn logs_since_ends_once_its_plan_is_replaced() {
         let request = state.next_request_in_session().await.unwrap();
         assert!(request.is_none(), "expect no request, got {:?}", request);
         assert!(state.reads().await.is_empty());
+    });
+}
+
+/// A `LogsSince` stream that has sent every log, and has every request answered, holds a new commit
+/// for `Config::commit_linger`, so that a log submitted meanwhile carries it. Without one, the
+/// commit goes out alone once the linger has passed. A zero linger, or a request still unanswered,
+/// sends it at once.
+#[test]
+fn held_commit_goes_out_with_the_next_log() {
+    UTConfig::<()>::run(async {
+        let id = InflightId::new(1);
+        let vote = VoteOf::<UTConfig>::new_committed(1, 1).to_committed();
+        let payload = Payload::LogsSince {
+            prev: Some(log_id(1, 1, 20)),
+        };
+        let with_linger = |linger| {
+            Arc::new(Config {
+                commit_linger: Some(linger),
+                ..Default::default()
+            })
+        };
+
+        tracing::info!("--- with a 10 s linger, entry 21 submitted 5 ms after commit 20 carries it");
+        {
+            let (mut state, _replicate_tx, _cancel_tx, inputs) = new_stream(payload.clone(), Some(id), Some(id));
+            state.replication_context.config = with_linger(Duration::from_secs(10));
+
+            let started = UTConfig::<()>::now();
+            let publish = async {
+                inputs.committed_tx.send(Some(log_id(1, 1, 20))).unwrap();
+                UTConfig::<()>::sleep(Duration::from_millis(5)).await;
+                inputs.io_tx.send(IOId::new_log_io(vote.clone(), Some(log_id(1, 1, 21)))).unwrap();
+            };
+            let (request, ()) = futures_util::future::join(state.next_request_in_session(), publish).await;
+            let request = request.unwrap().unwrap();
+
+            assert_eq!(Some(log_id(1, 1, 20)), request.prev_log_id);
+            assert_eq!(vec![EntryOf::<UTConfig>::new_blank(log_id(1, 1, 21))], request.entries);
+            assert_eq!(Some(log_id(1, 1, 20)), request.leader_commit);
+            let waited = UTConfig::<()>::now() - started;
+            assert!(
+                waited < Duration::from_secs(10),
+                "sent before the linger ends, after {:?}",
+                waited
+            );
+        }
+
+        tracing::info!("--- with no new entry, commit 20 goes out alone once a 20 ms linger has passed");
+        {
+            let (mut state, _replicate_tx, _cancel_tx, inputs) = new_stream(payload.clone(), Some(id), Some(id));
+            let linger = Duration::from_millis(20);
+            state.replication_context.config = with_linger(linger);
+
+            let started = UTConfig::<()>::now();
+            inputs.committed_tx.send(Some(log_id(1, 1, 20))).unwrap();
+            let request = state.next_request_in_session().await.unwrap().unwrap();
+
+            assert_eq!(Some(log_id(1, 1, 20)), request.prev_log_id);
+            assert!(request.entries.is_empty());
+            assert_eq!(Some(log_id(1, 1, 20)), request.leader_commit);
+            let waited = UTConfig::<()>::now() - started;
+            assert!(waited >= linger, "held for the linger, but sent after {:?}", waited);
+        }
+
+        tracing::info!("--- with a zero linger, commit 20 goes out alone at once");
+        {
+            let (mut state, _replicate_tx, _cancel_tx, inputs) = new_stream(payload.clone(), Some(id), Some(id));
+            state.replication_context.config = with_linger(Duration::ZERO);
+
+            inputs.committed_tx.send(Some(log_id(1, 1, 20))).unwrap();
+            let request = state.next_request_in_session().await.unwrap().unwrap();
+
+            assert!(request.entries.is_empty());
+            assert_eq!(Some(log_id(1, 1, 20)), request.leader_commit);
+        }
+
+        tracing::info!("--- with entry 20 unanswered, commit 19 goes out alone at once despite a 10 s linger");
+        {
+            let (mut state, _replicate_tx, _cancel_tx, inputs) = new_stream(payload, Some(id), Some(id));
+            state.replication_context.config = with_linger(Duration::from_secs(10));
+            state.inflight_append_queue.lock().unwrap().push(Some(log_id(1, 1, 19)), Some(log_id(1, 1, 20)));
+
+            let started = UTConfig::<()>::now();
+            inputs.committed_tx.send(Some(log_id(1, 1, 19))).unwrap();
+            let request = state.next_request_in_session().await.unwrap().unwrap();
+
+            assert!(request.entries.is_empty());
+            assert_eq!(Some(log_id(1, 1, 19)), request.leader_commit);
+            let waited = UTConfig::<()>::now() - started;
+            assert!(
+                waited < Duration::from_secs(10),
+                "sent before the linger ends, after {:?}",
+                waited
+            );
+        }
     });
 }
 

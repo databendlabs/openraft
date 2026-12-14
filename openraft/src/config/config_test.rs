@@ -262,6 +262,25 @@ fn test_append_entries_timeout() {
     );
 }
 
+#[test]
+fn test_commit_linger() {
+    use std::time::Duration;
+
+    // When unset, `commit_linger()` is 1 ms.
+    let config = Config::default().validate().unwrap();
+    assert_eq!(None, config.commit_linger);
+    assert_eq!(Duration::from_millis(1), config.commit_linger());
+
+    // Zero is valid: it sends a commit-only AppendEntries at once.
+    let config = Config {
+        commit_linger: Some(Duration::ZERO),
+        ..Default::default()
+    }
+    .validate()
+    .unwrap();
+    assert_eq!(Duration::ZERO, config.commit_linger());
+}
+
 #[cfg(feature = "serde")]
 #[test]
 fn test_append_entries_timeout_serde() -> anyhow::Result<()> {

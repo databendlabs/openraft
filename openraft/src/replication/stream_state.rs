@@ -28,9 +28,11 @@ use crate::replication::event_watcher::EventWatcher;
 use crate::replication::inflight_append_queue::InflightAppendQueue;
 use crate::replication::payload::Payload;
 use crate::replication::replication_context::ReplicationContext;
+use crate::rt::Instant;
 use crate::storage::RaftLogStorage;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::EntryOf;
+use crate::type_config::alias::InstantOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::MutexOf;
 use crate::type_config::alias::WatchReceiverOf;
@@ -237,8 +239,19 @@ where
     /// done, the plan is no longer current, or RaftCore has closed the stream.
     ///
     /// A probe sends its own range. `LogsSince` sends the logs after `prev` up to the last one
-    /// submitted. While there are none, it waits, and returns an empty range when a commit that no
-    /// request has carried needs one.
+    /// submitted. While there are none, it waits. A commit that no request has carried needs a
+    /// request of its own, an empty range.
+    ///
+    /// A transport that asks for this request only once every request it sent is answered, as
+    /// [`stream_append_sequential()`] does, sends nothing else while that entry-less request is
+    /// out: a write that arrives meanwhile waits for its response. Then the stream holds the commit
+    /// for [`Config::commit_linger`] first, and a log submitted meanwhile is sent instead and
+    /// carries it. A lone client's next write usually arrives just after the commit of its
+    /// previous one. A transport that asks while a request is still unanswered sends the next one
+    /// without waiting, so the commit goes out at once.
+    ///
+    /// [`stream_append_sequential()`]: crate::network::stream_append_sequential
+    /// [`Config::commit_linger`]: crate::Config::commit_linger
     async fn next_range(&mut self) -> Option<LogIdRange<C>> {
         let payload = self.payload.as_ref()?;
 
@@ -248,6 +261,13 @@ where
             Payload::Probe { log_id_range } => return Some(log_id_range.clone()),
             Payload::LogsSince { prev } => prev.clone(),
         };
+
+        // Whether the transport asks for this request while an earlier one is unanswered.
+        let pipelined = !self.inflight_append_queue.lock().unwrap().is_empty();
+
+        // `Some(due)` once a commit waits for a request, with when it is due; `Some(None)` if the
+        // clock cannot express that, which leaves the commit for the next log.
+        let mut commit_due: Option<Option<InstantOf<C>>> = None;
 
         loop {
             // Checked before every request, not only while waiting: a stream with entries left to
@@ -274,8 +294,21 @@ where
             let io_change = self.event_watcher.io_submitted_rx.changed();
             let committed_change = self.event_watcher.committed_rx.changed();
             let cancel = self.replication_context.cancel_rx.changed();
+            // While a commit is held, later commits need no wake-up: the request reads the latest.
+            let commit_wait = async move {
+                let Some(due) = commit_due else {
+                    let _ = committed_change.await;
+                    return false;
+                };
+                drop(committed_change);
+                match due {
+                    Some(due) => C::sleep_until(due).await,
+                    None => std::future::pending::<()>().await,
+                }
+                true
+            };
 
-            let selected = C::select4(cancel, data_change, io_change, committed_change).await;
+            let selected = C::select4(cancel, data_change, io_change, commit_wait).await;
             match selected {
                 Select4::Second(_) => {
                     tracing::debug!("replicate_rx changed");
@@ -285,12 +318,17 @@ where
                     tracing::debug!("io_submitted_rx changed");
                     // Continue
                 }
-                Select4::Fourth(_) => {
-                    tracing::debug!("committed_rx changed");
+                Select4::Fourth(due) => {
                     // Only a commit that no request has carried is still unseen here, because
                     // `next_request()` marks every commit it sends. With no new logs to piggyback
                     // on, an entry-less request is the only way to deliver it.
-                    return Some(non_reversed_log_id_range(prev, last_log_id));
+                    let linger = self.replication_context.config.commit_linger();
+                    if due || pipelined || linger.is_zero() {
+                        tracing::debug!("committed_rx changed; send the commit without entries");
+                        return Some(non_reversed_log_id_range(prev, last_log_id));
+                    }
+                    tracing::debug!("committed_rx changed; hold the commit for {:?}", linger);
+                    commit_due = Some(C::now().checked_add(linger));
                 }
                 Select4::First(cancel_res) => {
                     tracing::info!(

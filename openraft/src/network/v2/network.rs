@@ -199,15 +199,17 @@ where C: RaftTypeConfig
     /// [`append_entries()`], so a conflict in this stream carries a hint only when that method
     /// returns one.
     ///
-    /// Over a network, the default makes a write that comes alone wait about two round trips.
-    /// When a write commits, log replication sends each follower an AppendEntries request with no
-    /// entries, which carries the new commit index, and the next write's request waits for that
-    /// request's response before it is sent. In a 3-node cluster with a one-way delay of 500 µs
-    /// per message, a lone write took 2,115 µs at p50 with the default, and 1,071 µs with an
-    /// implementation that passes the requests to the follower's [`Raft::stream_append()`] as
-    /// they come and returns its responses in order; 16 clients wrote 7,605 and 14,848 times per
-    /// second. The [`compio-idle-spin`] benchmark measured this, and its network shows such an
-    /// implementation over in-process channels.
+    /// Over a network, an AppendEntries request without entries, which carries a new commit index
+    /// to a follower, would make the next write's request wait for its response, so that a write
+    /// that comes alone waits about two round trips. Log replication therefore holds such a request
+    /// for [`Config::commit_linger`], 1 ms by default, when the transport asks for the next request
+    /// only once every request is answered, as this default does: a write that arrives meanwhile
+    /// goes out at once and carries the commit index. In a 3-node cluster with a one-way delay of
+    /// 500 µs per message, a lone write took 1,133 µs at p50 with the default, 2,190 µs without
+    /// the hold, and 1,084 µs with an implementation that passes the requests to the follower's
+    /// [`Raft::stream_append()`] as they come and returns its responses in order; 16 clients wrote
+    /// 13,990, 7,300 and 14,685 times per second. The [`compio-idle-spin`] benchmark measured this,
+    /// and its network shows such an implementation over in-process channels.
     ///
     /// Over HTTP with a disk the gain holds under load. In a 3-node `benchmarks/durable` cluster
     /// with 16 clients and a one-way delay of 100 or 500 µs, streaming up to 64 requests per
@@ -240,6 +242,7 @@ where C: RaftTypeConfig
     /// to avoid a higher-ranked lifetime error that occurs when the return type
     /// captures the lifetime `'s` in an `impl Trait` position.
     ///
+    /// [`Config::commit_linger`]: crate::Config::commit_linger
     /// [`Raft::stream_append()`]: crate::raft::Raft::stream_append
     /// [`NetStreamAppend::stream_append`]: crate::network::NetStreamAppend::stream_append
     /// [`append_entries()`]: Self::append_entries

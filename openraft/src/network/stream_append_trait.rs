@@ -151,10 +151,12 @@ where C: RaftTypeConfig
 /// This processes requests one at a time: send request, wait for response, repeat. A partial
 /// acknowledgement or a rejection ends the stream.
 ///
-/// Over a network, a write that comes alone then waits about two round trips: the entry-less
-/// request that carries the previous write's commit goes first, and the write's own request waits
-/// for its response. [`RaftNetworkV2::stream_append`](crate::network::v2::RaftNetworkV2::stream_append)
-/// gives the numbers.
+/// A request that it sends makes the next one wait for its response. So that a write that comes
+/// alone does not wait behind the entry-less request that carries the previous write's commit, log
+/// replication holds that request for [`Config::commit_linger`](crate::Config::commit_linger), and
+/// a write that arrives meanwhile carries the commit instead.
+/// [`RaftNetworkV2::stream_append`](crate::network::v2::RaftNetworkV2::stream_append) gives the
+/// numbers.
 ///
 /// The helper starts no task: dropping the returned future or stream drops `input` and the
 /// [`NetAppend::append_entries()`] call in progress, if any. It meets the cancellation rules of
