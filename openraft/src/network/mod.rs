@@ -38,6 +38,7 @@ mod factory;
 mod raft_network_v1;
 mod rpc_option;
 mod rpc_type;
+mod sequential_input;
 mod snapshot_trait;
 mod stream_append_trait;
 mod transfer_leader_trait;

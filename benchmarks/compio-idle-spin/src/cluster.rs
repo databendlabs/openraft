@@ -60,6 +60,11 @@ pub struct Args {
     /// spins to hand each one over on time; 0 hands them over at once, without that thread.
     #[arg(long, default_value_t = 0)]
     pub net_delay_us: u64,
+
+    /// Replicate with Openraft's default, `stream_append_sequential()`, which sends one
+    /// AppendEntries and waits for its reply before it sends the next, instead of streaming.
+    #[arg(long)]
+    pub sequential: bool,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -69,6 +74,7 @@ pub struct Report {
     window_us: u64,
     sqpoll_idle_ms: u64,
     net_delay_us: u64,
+    sequential: bool,
     clients: u64,
     secs: u64,
     /// The writes that started in the measured window.
@@ -121,6 +127,7 @@ pub fn run(args: &Args) -> Report {
     let router = Router {
         inboxes: Arc::new(inboxes),
         wire,
+        sequential: args.sequential,
     };
     let threads = Arc::new(Mutex::new(BTreeMap::new()));
     let started = Arc::new(Barrier::new(NODES as usize));
@@ -260,6 +267,7 @@ fn report(args: &Args, measured: Measured) -> Report {
         window_us: args.common.window_us,
         sqpoll_idle_ms: args.common.sqpoll_idle_ms,
         net_delay_us: args.net_delay_us,
+        sequential: args.sequential,
         clients: args.clients,
         secs: args.secs,
         writes,
@@ -282,7 +290,7 @@ mod tests {
 
     #[test]
     fn a_short_run_commits_writes_with_and_without_spinning_or_delay() {
-        for (window_us, net_delay_us) in [(0, 0), (50, 0), (50, 200)] {
+        for (window_us, net_delay_us, sequential) in [(0, 0, false), (50, 0, false), (50, 200, false), (0, 200, true)] {
             let args = Args {
                 common: Common {
                     window_us,
@@ -293,9 +301,10 @@ mod tests {
                 warmup_s: 0,
                 secs: 1,
                 net_delay_us,
+                sequential,
             };
             let report = run(&args);
-            let case = format!("window {window_us} µs, delay {net_delay_us} µs");
+            let case = format!("window {window_us} µs, delay {net_delay_us} µs, sequential {sequential}");
             assert!(report.writes > 0, "{case}: no write committed");
             assert_eq!(report.rejected, 0, "{case}");
             assert_eq!(report.node_cores.len(), 3, "{case}");
