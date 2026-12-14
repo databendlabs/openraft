@@ -52,6 +52,7 @@ fn eng() -> Engine<UTConfig> {
     eng.state.snapshot_meta = SnapshotMetaOf::<UTConfig> {
         last_log_id: Some(log_id(2, 1, 2)),
         last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m12()),
+        last_timestamp: Default::default(),
     };
     eng.state.server_state = eng.calc_server_state();
 
@@ -71,6 +72,7 @@ fn test_skipped_snapshot_advances_log_io_after_leader_change() -> anyhow::Result
             meta: SnapshotMetaOf::<UTConfig> {
                 last_log_id: Some(snapshot_log_id),
                 last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
+                last_timestamp: Default::default(),
             },
             snapshot: (),
         },
@@ -81,6 +83,7 @@ fn test_skipped_snapshot_advances_log_io_after_leader_change() -> anyhow::Result
         SnapshotMetaOf::<UTConfig> {
             last_log_id: Some(log_id(2, 1, 2)),
             last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m12()),
+            last_timestamp: Default::default(),
         },
         eng.state.snapshot_meta
     );
@@ -124,6 +127,7 @@ fn test_install_snapshot_waits_for_installing_vote_to_flush() {
             meta: SnapshotMetaOf::<UTConfig> {
                 last_log_id: Some(snapshot_log_id),
                 last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
+                last_timestamp: Default::default(),
             },
             snapshot: (),
         },
@@ -179,6 +183,7 @@ fn test_handle_install_full_snapshot_no_conflict() -> anyhow::Result<()> {
             meta: SnapshotMetaOf::<UTConfig> {
                 last_log_id: Some(log_id(4, 1, 6)),
                 last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
+                last_timestamp: Default::default(),
             },
             snapshot: (),
         },
@@ -189,6 +194,7 @@ fn test_handle_install_full_snapshot_no_conflict() -> anyhow::Result<()> {
         SnapshotMetaOf::<UTConfig> {
             last_log_id: Some(log_id(4, 1, 6)),
             last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
+            last_timestamp: Default::default(),
         },
         eng.state.snapshot_meta
     );
@@ -202,6 +208,7 @@ fn test_handle_install_full_snapshot_no_conflict() -> anyhow::Result<()> {
                     meta: SnapshotMetaOf::<UTConfig> {
                         last_log_id: Some(log_id(4, 1, 6)),
                         last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
+                        last_timestamp: Default::default(),
                     },
                     snapshot: (),
                 },

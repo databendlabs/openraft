@@ -39,6 +39,7 @@ async fn snapshot_arguments() -> Result<()> {
             last_log_id: Some(log_id(1, 0, 0)),
             last_membership: Default::default(),
             snapshot_id: "ss1".into(),
+            last_timestamp: Default::default(),
         },
         offset: 0,
         data: vec![1, 2, 3],

@@ -8,6 +8,8 @@ use super::*;
 use crate::core::io_flush_tracking::IoProgressWatcher;
 use crate::core::sm::command_receiver::CommandReceiver;
 use crate::core::sm::worker::Worker;
+use crate::engine::EntryStamper;
+use crate::engine::LogIdList;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
 use crate::network::RaftNetworkV2;
@@ -294,6 +296,7 @@ async fn pending_snapshot(core: &mut Core) -> (OneshotReceiverOf<C, SnapshotResp
             meta: SnapshotMetaOf::<C> {
                 last_log_id: Some(log_id(1, 1, 1)),
                 last_membership: StoredMembershipOf::<C>::default(),
+                last_timestamp: Default::default(),
             },
             snapshot: (),
         },
@@ -431,4 +434,80 @@ async fn check_blocked_send(fail_vote: bool) {
             assert!(core.engine.output.postponed_commands.is_empty());
         }
     }
+}
+
+/// What [`ObservingStamper`] was shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Observed {
+    Snapshot(Option<LogIdOf<C>>),
+    Entry(LogIdOf<C>),
+}
+
+/// An [`EntryStamper`] that records what it observes, and stamps nothing.
+#[derive(Debug)]
+struct ObservingStamper {
+    observed: Arc<std::sync::Mutex<Vec<Observed>>>,
+}
+
+impl EntryStamper<C> for ObservingStamper {
+    fn stamp_first(&mut self, _entry: &mut EntryOf<C>) {
+        unreachable!("the test stamps no entry")
+    }
+
+    fn stamp_next(&mut self, _entry: &mut EntryOf<C>) {
+        unreachable!("the test stamps no entry")
+    }
+
+    fn observe(&mut self, entry: &EntryOf<C>) {
+        self.observed.lock().unwrap().push(Observed::Entry(entry.log_id()));
+    }
+
+    fn observe_snapshot(&mut self, meta: &SnapshotMetaOf<C>) {
+        self.observed.lock().unwrap().push(Observed::Snapshot(meta.last_log_id));
+    }
+
+    fn assert_ascending(&self, _entries: &[EntryOf<C>]) {}
+}
+
+/// Before startup, the core shows the stamper its snapshot and its last log entry, unless the log
+/// is purged up to that entry.
+#[test]
+fn observe_last_timestamp_reads_the_snapshot_and_the_last_entry() {
+    C::run(async {
+        let (mut core, _control) = core(1);
+        // The test sets the log and the snapshot, but no committed log ID that includes them.
+        core.engine.state.enable_validation(false);
+        let observed = Arc::<std::sync::Mutex<Vec<Observed>>>::default();
+        core.engine.stamper = Some(Box::new(ObservingStamper {
+            observed: observed.clone(),
+        }));
+        let snapshot_meta = |last_log_id| SnapshotMetaOf::<C> {
+            last_log_id: Some(last_log_id),
+            last_membership: StoredMembershipOf::<C>::default(),
+            last_timestamp: Default::default(),
+        };
+
+        tracing::info!("--- the snapshot includes index 1, and the log holds entries 0 to 2");
+        {
+            core.engine.state.snapshot_meta = snapshot_meta(log_id(1, 1, 1));
+            core.engine.state.log_ids = LogIdList::new(None, [log_id(1, 1, 0), log_id(1, 1, 2)]);
+            core.observe_last_timestamp().await.unwrap();
+
+            let want = vec![
+                Observed::Snapshot(Some(log_id(1, 1, 1))),
+                Observed::Entry(log_id(1, 1, 2)),
+            ];
+            assert_eq!(want, std::mem::take(&mut *observed.lock().unwrap()));
+        }
+
+        tracing::info!("--- the log is purged up to its last entry, 3, which only the snapshot includes");
+        {
+            core.engine.state.snapshot_meta = snapshot_meta(log_id(1, 1, 3));
+            core.engine.state.log_ids = LogIdList::new(Some(log_id(1, 1, 3)), []);
+            core.observe_last_timestamp().await.unwrap();
+
+            let want = vec![Observed::Snapshot(Some(log_id(1, 1, 3)))];
+            assert_eq!(want, std::mem::take(&mut *observed.lock().unwrap()));
+        }
+    });
 }

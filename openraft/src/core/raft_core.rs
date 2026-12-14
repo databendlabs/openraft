@@ -439,7 +439,7 @@ where
     async fn do_main(&mut self) -> Result<Infallible, Fatal<C>> {
         tracing::debug!("raft node is initializing");
 
-        self.observe_last_log_entry().await?;
+        self.observe_last_timestamp().await?;
         self.engine.startup();
         // It may not finish running all the commands, if there is a command waiting for a callback.
         self.run_engine_commands().await?;
@@ -450,20 +450,24 @@ where
         self.runtime_loop().await
     }
 
-    /// Raise the timestamp stamper's `last` to the timestamp of the last log entry.
+    /// Raise the timestamp stamper's `last` to the greatest timestamp this node holds: that of its
+    /// snapshot, which covers entries that may be purged from the log, or that of its last log
+    /// entry.
     ///
     /// It runs before `Engine::startup()`, which may make this node a leader that stamps its blank
     /// entry at once. Without a timestamp source, it reads nothing.
-    async fn observe_last_log_entry(&mut self) -> Result<(), StorageError<C>> {
+    async fn observe_last_timestamp(&mut self) -> Result<(), StorageError<C>> {
         let Some(stamper) = self.engine.stamper.as_mut() else {
             return Ok(());
         };
+        stamper.observe_snapshot(&self.engine.state.snapshot_meta);
+
         let Some(last_log_id) = self.engine.state.last_log_id() else {
             return Ok(());
         };
         let index = last_log_id.index();
 
-        // A log purged up to its last entry holds no entry at `index`.
+        // A log purged up to its last entry holds no entry at `index`; the snapshot includes it.
         let mut log_reader = self.log_store.get_log_reader().await;
         if let Some(entry) = log_reader.try_get_log_entry(index).await? {
             stamper.observe(&entry);

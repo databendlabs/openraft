@@ -225,6 +225,7 @@ mod tests {
                 last_log_id: None,
                 last_membership: StoredMembership::default(),
                 snapshot_id: "snap".to_string(),
+                last_timestamp: Default::default(),
             },
             offset: 0,
             data: vec![1, 2, 3],

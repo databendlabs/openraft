@@ -74,6 +74,7 @@ fn test_snapshot_meta_bincode_from_09() -> Result<()> {
         SnapshotMetaOf::<TypeConfig> {
             last_log_id: Some(log_id(1, 2, 3)),
             last_membership: membership(),
+            last_timestamp: Default::default(),
         },
         new
     );
@@ -86,6 +87,7 @@ fn test_snapshot_meta_bincode_to_09() -> Result<()> {
     let new = SnapshotMetaOf::<TypeConfig> {
         last_log_id: Some(log_id(1, 2, 3)),
         last_membership: membership(),
+        last_timestamp: Default::default(),
     };
 
     let old: SnapshotMeta09 = bincode::deserialize(&bincode::serialize(&new)?)?;
@@ -168,6 +170,7 @@ fn test_install_snapshot_request_bincode_roundtrip_09() -> Result<()> {
                 last_log_id: Some(log_id(1, 2, 3)),
                 last_membership: membership(),
                 snapshot_id: "ss-1".to_string(),
+                last_timestamp: Default::default(),
             },
             offset: 7,
             data: vec![1, 2, 3],
@@ -178,6 +181,42 @@ fn test_install_snapshot_request_bincode_roundtrip_09() -> Result<()> {
 
     let back: InstallSnapshotRequest09 = bincode::deserialize(&bincode::serialize(&new)?)?;
     assert_eq!(old, back);
+
+    Ok(())
+}
+
+/// With a timestamp type, the request's `meta` carries `last_timestamp` after `snapshot_id`, and
+/// reads back as written. A config without one keeps the 0.9 layout, as the tests above show.
+#[test]
+fn test_install_snapshot_request_bincode_with_a_timestamp() -> Result<()> {
+    openraft::declare_raft_types!(TsConfig: Node = (), Timestamp = u64);
+
+    let req = InstallSnapshotRequest::<TsConfig> {
+        vote: Vote::new_committed(2, 1),
+        meta: SnapshotMetaV1 {
+            last_log_id: Some(openraft::testing::log_id::<TsConfig>(1, 2, 3)),
+            last_membership: StoredMembershipOf::<TsConfig>::default(),
+            snapshot_id: "ss-1".to_string(),
+            last_timestamp: 1_000,
+        },
+        offset: 7,
+        data: vec![1, 2, 3],
+        done: true,
+    };
+    let bytes = bincode::serialize(&req)?;
+
+    let meta = &req.meta;
+    let fields = (
+        &meta.last_log_id,
+        &meta.last_membership,
+        &meta.snapshot_id,
+        meta.last_timestamp,
+    );
+    let want = bincode::serialize(&(&req.vote, fields, req.offset, &req.data, req.done))?;
+    assert_eq!(want, bytes, "last_timestamp follows snapshot_id");
+
+    let back: InstallSnapshotRequest<TsConfig> = bincode::deserialize(&bytes)?;
+    assert_eq!(req, back);
 
     Ok(())
 }

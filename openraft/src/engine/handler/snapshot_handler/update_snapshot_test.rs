@@ -23,6 +23,7 @@ fn eng() -> Engine<UTConfig> {
     eng.state.snapshot_meta = SnapshotMetaOf::<UTConfig> {
         last_log_id: Some(log_id(2, 1, 2)),
         last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m12()),
+        last_timestamp: Default::default(),
     };
     eng
 }
@@ -32,11 +33,13 @@ fn test_update_snapshot_no_update() -> anyhow::Result<()> {
     let equal = SnapshotMetaOf::<UTConfig> {
         last_log_id: Some(log_id(2, 1, 2)),
         last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
+        last_timestamp: Default::default(),
     };
     // Such as a local build that completes after a newer snapshot from the Leader was recorded.
     let older = SnapshotMetaOf::<UTConfig> {
         last_log_id: Some(log_id(1, 1, 1)),
         last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
+        last_timestamp: Default::default(),
     };
 
     for (case, meta) in [("equal", equal), ("older", older)] {
@@ -51,6 +54,7 @@ fn test_update_snapshot_no_update() -> anyhow::Result<()> {
                 SnapshotMetaOf::<UTConfig> {
                     last_log_id: Some(log_id(2, 1, 2)),
                     last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m12()),
+                    last_timestamp: Default::default(),
                 },
                 eng.state.snapshot_meta,
                 "{case} last_log_id"
@@ -70,6 +74,7 @@ fn test_update_snapshot_updated() -> anyhow::Result<()> {
     let got = eng.snapshot_handler().update_snapshot(SnapshotMetaOf::<UTConfig> {
         last_log_id: Some(log_id(2, 1, 3)),
         last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(2, 1, 2)), m1234()),
+        last_timestamp: Default::default(),
     });
 
     assert_eq!(true, got);
@@ -78,6 +83,7 @@ fn test_update_snapshot_updated() -> anyhow::Result<()> {
         SnapshotMetaOf::<UTConfig> {
             last_log_id: Some(log_id(2, 1, 3)),
             last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(2, 1, 2)), m1234()),
+            last_timestamp: Default::default(),
         },
         eng.state.snapshot_meta
     );
