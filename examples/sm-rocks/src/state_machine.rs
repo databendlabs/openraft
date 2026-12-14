@@ -354,6 +354,7 @@ where C: RaftTypeConfig {
     Ok(SnapshotMetaOf::<C> {
         last_log_id,
         last_membership,
+        last_timestamp: Default::default(),
     })
 }
 

@@ -79,6 +79,7 @@ where
     type Vote = crate::impls::Vote<Self::LeaderId>;
     type Membership = crate::impls::Membership<u64, N>;
     type MembershipEdit = crate::impls::ChangeMembers<Self::NodeId, Self::Node>;
+    type Timestamp = crate::impls::NoTimestamp;
     type Payload = crate::impls::EntryPayload<Self::D, Self::Membership>;
     type Entry = DefaultEntryOf<Self>;
     type AsyncRuntime = RT;

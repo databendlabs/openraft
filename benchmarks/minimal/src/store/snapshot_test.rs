@@ -19,6 +19,7 @@ fn state_through(index: u64) -> anyhow::Result<(SnapshotMetaOf<TypeConfig>, Vec<
     let meta = SnapshotMetaOf::<TypeConfig> {
         last_log_id,
         last_membership: state.last_membership.clone(),
+        last_timestamp: Default::default(),
     };
     Ok((meta, serde_json::to_vec(&state)?))
 }

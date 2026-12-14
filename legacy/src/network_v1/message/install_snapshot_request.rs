@@ -75,6 +75,7 @@ mod tests {
                     Membership::new_with_defaults(vec![BTreeSet::from([1, 2])], []),
                 ),
                 snapshot_id: "1-2-3-4".to_string(),
+                last_timestamp: Default::default(),
             },
             offset: 7,
             data: vec![1, 2, 3],

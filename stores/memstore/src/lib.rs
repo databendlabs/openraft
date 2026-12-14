@@ -493,6 +493,7 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<MemStateMachine> {
         let meta = SnapshotMetaOf::<TypeConfig> {
             last_log_id: last_applied_log,
             last_membership,
+            last_timestamp: Default::default(),
         };
 
         let snapshot = MemStoreSnapshot {

@@ -9,7 +9,8 @@ use crate::timestamp::RaftTimestamp;
 /// [`RaftEntry`] implements it directly. The default [`EntryPayload`] stores no timestamp and does
 /// not implement it. With a [`TimestampSource`] installed, the leader calls `set_timestamp()` on
 /// each entry it appends, and each node calls `get_timestamp()` on the last entry of each batch it
-/// receives.
+/// receives. [`UnstartedRaft::with_timestamp_source()`] requires `Timestamp` to be the
+/// [`RaftTypeConfig::Timestamp`] of the config.
 ///
 /// The timestamp is part of the entry, so store it wherever the entry is persisted or sent, as the
 /// log store and the network do.
@@ -53,6 +54,8 @@ use crate::timestamp::RaftTimestamp;
 /// [`RaftEntry`]: crate::entry::RaftEntry
 /// [`EntryPayload`]: crate::impls::EntryPayload
 /// [`TimestampSource`]: crate::timestamp::TimestampSource
+/// [`UnstartedRaft::with_timestamp_source()`]: crate::UnstartedRaft::with_timestamp_source
+/// [`RaftTypeConfig::Timestamp`]: crate::RaftTypeConfig::Timestamp
 #[since(version = "0.10.3")]
 pub trait Timestamped {
     /// The type of the stored timestamp.
