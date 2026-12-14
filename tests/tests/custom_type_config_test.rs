@@ -69,6 +69,7 @@ impl RaftTypeConfig for CustomConfig {
     type Vote = openraft::impls::Vote<Self::LeaderId>;
     type Membership = openraft::impls::Membership<Self::NodeId, Self::Node>;
     type MembershipEdit = openraft::impls::ChangeMembers<Self::NodeId, Self::Node>;
+    type Timestamp = openraft::impls::NoTimestamp;
     type Payload = openraft::impls::EntryPayload<Self::D, Self::Membership>;
     type Entry = Entry<<Self::LeaderId as openraft::vote::RaftLeaderId>::Committed, Self::Payload>;
     type AsyncRuntime = TokioRuntime;

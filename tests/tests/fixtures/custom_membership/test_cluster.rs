@@ -102,7 +102,7 @@ where
     where
         StorageError<C>: Send + Sync,
         Fatal<C>: Send + Sync,
-        EntryOf<C>: Timestamped,
+        EntryOf<C>: Timestamped<Timestamp = TimestampOf<C>>,
         S: TimestampSource<TimestampOf<C>>,
     {
         let node_ids = sources.keys().copied().collect::<Vec<_>>();
@@ -189,7 +189,7 @@ where
     where
         StorageError<C>: Send + Sync,
         Fatal<C>: Send + Sync,
-        EntryOf<C>: Timestamped,
+        EntryOf<C>: Timestamped<Timestamp = TimestampOf<C>>,
         S: TimestampSource<TimestampOf<C>>,
     {
         let raft = self.raft(node_id);

@@ -20,6 +20,10 @@ use openraft_macros::since;
 /// combines that metadata with a transfer id on the sending side, and [`Self::into_meta()`]
 /// drops the id again on the receiving side.
 ///
+/// The 0.9 layout has no `last_timestamp` either: [`Self::new()`] drops it and
+/// [`Self::into_meta()`] returns the default, so a node that installs a snapshot through this
+/// protocol does not learn the snapshot's greatest timestamp.
+///
 /// [`InstallSnapshotRequest`]: crate::network_v1::InstallSnapshotRequest
 #[since(
     version = "0.10.0",
@@ -60,6 +64,7 @@ where C: RaftTypeConfig
         SnapshotMetaOf::<C> {
             last_log_id: self.last_log_id,
             last_membership: self.last_membership,
+            last_timestamp: Default::default(),
         }
     }
 

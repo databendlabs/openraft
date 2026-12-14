@@ -102,6 +102,7 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<StateMachineStore> {
         let meta = SnapshotMeta {
             last_log_id: last_applied_log,
             last_membership,
+            last_timestamp: Default::default(),
         };
 
         let snapshot = StoredSnapshot {
@@ -308,6 +309,7 @@ mod tests {
         SnapshotMeta {
             last_log_id: Some(last_log_id),
             last_membership: StoredMembership::default(),
+            last_timestamp: Default::default(),
         }
     }
 

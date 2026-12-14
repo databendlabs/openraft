@@ -74,6 +74,7 @@ fn test_snapshot_meta_bincode_from_09() -> Result<()> {
         SnapshotMetaOf::<TypeConfig> {
             last_log_id: Some(log_id(1, 2, 3)),
             last_membership: membership(),
+            last_timestamp: Default::default(),
         },
         new
     );
@@ -86,6 +87,7 @@ fn test_snapshot_meta_bincode_to_09() -> Result<()> {
     let new = SnapshotMetaOf::<TypeConfig> {
         last_log_id: Some(log_id(1, 2, 3)),
         last_membership: membership(),
+        last_timestamp: Default::default(),
     };
 
     let old: SnapshotMeta09 = bincode::deserialize(&bincode::serialize(&new)?)?;

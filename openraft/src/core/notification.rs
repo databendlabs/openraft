@@ -17,7 +17,7 @@ use crate::type_config::alias::UncommittedVoteOf;
 use crate::type_config::alias::VoteOf;
 
 /// A message coming from the internal components.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum Notification<C>
 where C: RaftTypeConfig
 {

@@ -574,7 +574,7 @@ where C: RaftTypeConfig
 }
 
 /// A reply to a caller or a postponed notification for RaftCore.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 #[derive(derive_more::From)]
 pub(crate) enum Respond<C>
 where C: RaftTypeConfig

@@ -51,6 +51,7 @@ fn test_on_building_snapshot_done_twice_at_same_log_id() -> anyhow::Result<()> {
     let meta = SnapshotMetaOf::<UTConfig> {
         last_log_id: Some(snapshot_log_id),
         last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 0, 1)), m12()),
+        last_timestamp: Default::default(),
     };
 
     tracing::info!(
