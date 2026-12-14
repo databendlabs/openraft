@@ -4,9 +4,11 @@
 #
 # Usage: run-cap.sh <out-dir> [rounds]
 #
-# For each round, netem delay (100, 500 us) and flush wait (0, 200 us), runs the row with each cap
-# of $CAPS, traced and untraced, with the node binary $BINARY. Both waits of a delay take the paced
-# rate of its no-wait row in the #2648 report, so that the rows of a delay compare at one load.
+# For each round, netem delay (100, 500 us) and flush wait of $WAITS, µs, 0 and 200 by default,
+# runs the row with each cap of $CAPS, traced and untraced, with the node binary $BINARY. Every wait
+# of a delay takes the paced rate of its no-wait row in the #2648 report, so that the rows of a
+# delay compare at one load. A traced run's requests may take 20 s, because reading a leader's
+# trace of several hundred thousand writes can take longer than the 5 s default.
 # Pinning, disks and the driver are as in run-2648.sh. A finished run is skipped, so the script can
 # be restarted.
 set -uo pipefail
@@ -14,6 +16,7 @@ out=$1
 rounds=${2:-3}
 read -r -a disks <<<"${NODE_DISKS:-/mnt/nvme0 /mnt/nvme1 /mnt/nvme2}"
 read -r -a caps <<<"${CAPS:-2 4 64}"
+read -r -a waits <<<"${WAITS:-0 200}"
 binary=${BINARY:-$HOME/bin/cap}
 PY=${PY:-$(~/.local/bin/uv python find 3.14t)}
 warmup=5
@@ -54,7 +57,8 @@ run() {
     if [ "$traced" = 1 ]; then
         seconds=10
         local writes=$((rate * (warmup + seconds + drain) * 12 / 10 + 1000))
-        opts+=(--write-trace --write-trace-capacity "$writes" --history-every 1 --history-capacity "$writes")
+        opts+=(--write-trace --write-trace-capacity "$writes" --history-every 1 --history-capacity "$writes"
+            --request-timeout 20)
     fi
     opts+=(--seconds "$seconds")
     for node in 1 2 3; do
@@ -84,7 +88,7 @@ for round in $(seq 1 "$rounds"); do
         ~/netem.sh on "$delay" >/dev/null
         ~/echo_probe 42999 5000 1000 >"$out/echo-d$delay-r$round.txt"
         cat "$out/echo-d$delay-r$round.txt"
-        for wait in 0 200; do
+        for wait in "${waits[@]}"; do
             for cap in "${caps[@]}"; do
                 run "$delay" "$wait" "$cap" "$round" 1
                 run "$delay" "$wait" "$cap" "$round" 0

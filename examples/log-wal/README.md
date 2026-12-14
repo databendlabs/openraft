@@ -63,7 +63,8 @@ without waiting for it.
 `raft-log`'s flush worker waits up to `wal.flush_batch_wait`, 1 ms by default, for more writes
 before it syncs, so that one sync covers several appends. Whether the wait pays depends on how the
 leader replicates. Three `benchmarks/durable` nodes on NVMe drives, with 100 or 500 µs of network
-delay each way, [measured both](../../benchmarks/reports/2026-12-10-phases-with-network-delay-and-disk/report-full.md):
+delay each way and 16 clients unless noted,
+[measured it](../../benchmarks/reports/2026-12-10-phases-with-network-delay-and-disk/report-full.md):
 
 - With `RaftNetworkV2`'s default `stream_append()`, one AppendEntries request in flight per
   follower, no second append reaches a follower while it waits. The wait held each follower append
@@ -72,10 +73,27 @@ delay each way, [measured both](../../benchmarks/reports/2026-12-10-phases-with-
 - With a `stream_append()` that streams up to 64 requests, the 1 ms wait grouped 3.5 to 5.0
   appends per sync, 0.20 to 0.28 syncs per write against 0.72 to 0.99 without it. But a write with
   16 clients took 1.55 to 1.81 times as long at p50 as with no wait.
-- With the same streaming, a 200 µs wait raised a write's p50 by 9 to 14% over no wait and cut the
-  CPU per write by 14 to 16%. Where each request already carried several entries, with 2 or 4
-  requests in flight, it raised the p50 by 16 to 52% for 7 to 15% less CPU, and with 2 in flight
-  one round fell behind its load.
+- With the same streaming and 64 requests in flight, each request carried about one entry, and a
+  wait shorter than the gap between a follower's appends grouped little. With 100 µs of delay and
+  appends about 80 µs apart, 50 µs halved the syncs per write, 0.40 to 0.42 against 0.74 to 0.79,
+  for a 7% higher p50 and 9% less CPU per write; 200 µs cut the CPU by 14% for 20%. With 500 µs of
+  delay and appends 197 µs apart, 50 µs cut the CPU by 5% for 9%, and 200 µs by 15% for 6%.
+- With 2 requests in flight, each request already carried 2.5 to 4.8 entries. A wait of 50 to
+  200 µs raised the p50 by 4 to 71% for 1 to 8% less CPU, and 500 µs, with 100 µs of delay, fell
+  behind the load. With 100 µs of delay, 2 in flight without a wait had the p50 of 64 in flight
+  with 50 µs, at 21% less CPU per write.
+- With 256 or 1,024 clients streaming, the cluster saturated at 89,285 to 89,597 writes/s without
+  a wait and at 92,421 to 103,444 with the 1 ms default.
+
+Which wait suits which load:
+
+- **One request in flight per follower, few in flight, or one client:** no wait. Each request
+  already carries what arrived while the previous one was out, and a lone write waits the whole
+  wait.
+- **Many requests in flight, latency first:** a wait about as long as the gap between a
+  follower's appends: 50 to 100 µs at 12,489 writes/s, 200 µs at 5,064. It saved 9 to 15% of the
+  CPU per write for 6 to 11% more p50 in these runs.
+- **The most writes per second:** the 1 ms default.
 
 The examples keep the default. To sync without waiting:
 

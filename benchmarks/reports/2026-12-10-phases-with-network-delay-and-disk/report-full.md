@@ -31,6 +31,12 @@
   flight gave a p50 of 721 µs, against 688 with 64 and 885 one at a time, at the CPU per write of
   one at a time. With 500 µs it gave 1,835 µs, against 1,442 and 1,966. Most of the extra CPU of
   64 in flight goes with the followers' requests, not their syncs.
+- **A flush wait pays only where each request carries about one entry**
+  ([below](#flush-waits-below-1-ms), #2711). With 64 in flight and 100 µs of netem, 50 µs
+  halved the follower syncs per write for a 7% higher traced p50 and 9% less CPU per write. With
+  500 µs of netem, appends arrived 197 µs apart and 50 µs grouped few; 200 µs halved the syncs
+  for 6% and 15%. With 2 in flight, whose requests already carried 2.5 to 4.8 entries, each wait
+  raised the p50 by 4 to 71% for at most 8% less CPU, and 500 µs fell behind the load at 100 µs.
 - **The request and the reply take 28 to 150 µs each beyond netem** at p50: HTTP, JSON and, for
   the request, the follower's intake. The request takes 43 to 48 µs with 16 clients, 98 to
   150 µs with one.
@@ -488,6 +494,67 @@ cap-64 rows matched the `stream` rows above within 0.5%. Every table is in
   wait the followers spent 30 to 32 µs per write at cap 2, 47 to 51 at cap 4 and 71 to 73 at
   cap 64.
 
+## Flush waits below 1 ms
+
+For #2711, [`results/run-cap.sh`](results/run-cap.sh) ran the 16-client rows again on a fifth
+c6id.metal, set up as above, at `458f0426`: flush waits of 0, 50, 100, 200 and 500 µs, caps 2 and
+64, three rounds, the waits and caps interleaved, each delay at its paced rate as above. netem
+added 103 to 107 and 508 µs each way. The rows with 0 and 200 µs matched those
+[above](#with-fewer-requests-in-flight) within one histogram bucket of p50 and 2% of CPU per
+write, except that no round of cap 2 with 200 µs fell behind this time. Every table is in
+[`results/tables-wait.md`](results/tables-wait.md).
+
+| netem | in flight | flush wait | write p50 | write p99 | traced p50 | follower syncs per write | CPU per write |
+| --: | --: | --: | --: | --: | --: | --: | --: |
+| 100 µs | 64 | 0 | 688 | 786 | 591–596 | 0.74–0.79 | 516–520 |
+| 100 µs | 64 | 50 µs | 721 | 885–918 | 631–643 | 0.40–0.42 | 470–477 |
+| 100 µs | 64 | 100 µs | 754 | 918 | 661–664 | 0.31–0.32 | 459–464 |
+| 100 µs | 64 | 200 µs | 786–819 | 1,049 | 704–729 | 0.20–0.23 | 442–448 |
+| 100 µs | 64 | 500 µs | 1,016–1,180 | 1,507–26,214 | 986–1,002 | 0.10–0.11 | 415–428 |
+| 100 µs | 2 | 0 | 721 | 950 | 633–638 | 0.38–0.40 | 369–374 |
+| 100 µs | 2 | 50 µs | 852 | 1,114 | 760–768 | 0.29–0.31 | 353–356 |
+| 100 µs | 2 | 100 µs | 950 | 1,311–1,376 | 865–875 | 0.19–0.22 | 347–349 |
+| 100 µs | 2 | 200 µs | 1,245–1,311 | 2,032–2,490 | 1,078–1,133 | 0.13–0.15 | 340–343 |
+| 100 µs | 2 | 500 µs | 109,052–113,246 | 117,441 | 1,461–1,732 | 0.10–0.11 | 334–347 |
+| 500 µs | 64 | 0 | 1,442 | 1,507 | 1,347–1,352 | 1.00 | 581–587 |
+| 500 µs | 64 | 50 µs | 1,573 | 1,638 | 1,471–1,475 | 0.86–0.96 | 553–561 |
+| 500 µs | 64 | 100 µs | 1,573 | 1,704–1,769 | 1,484–1,490 | 0.69–0.70 | 524–526 |
+| 500 µs | 64 | 200 µs | 1,573 | 1,769 | 1,431–1,437 | 0.50 | 498–501 |
+| 500 µs | 64 | 500 µs | 1,704 | 2,228 | 1,595–1,597 | 0.29 | 463–466 |
+| 500 µs | 2 | 0 | 1,835–1,966 | 2,621–2,753 | 1,715–1,847 | 0.21–0.23 | 369–372 |
+| 500 µs | 2 | 50 µs | 1,901–1,966 | 2,753 | 1,779–1,836 | 0.23–0.26 | 366–369 |
+| 500 µs | 2 | 100 µs | 1,901 | 2,753 | 1,765–1,786 | 0.25–0.27 | 359–361 |
+| 500 µs | 2 | 200 µs | 2,097–2,228 | 3,146 | 1,963–1,981 | 0.16–0.18 | 344–351 |
+| 500 µs | 2 | 500 µs | 2,490 | 5,505–6,816 | 2,303–2,396 | 0.14–0.17 | 342–344 |
+
+µs, ranges over the rounds, measured as in the tables above. The driver's p50 and p99 come from
+histogram buckets 3 to 6% apart; the traced p50 is exact.
+
+- **With 64 in flight, a wait of 50 to 200 µs trades a little latency for fewer syncs.** Each
+  request carried 1.00 to 1.06 entries, so without a wait a follower synced about once per
+  request. At 100 µs of netem, 50 µs cut the follower syncs per write from 0.74–0.79 to 0.40–0.42
+  and the CPU per write by 9%, for a traced p50 7% higher. 100 µs cut the CPU by 12% for 11%, and
+  200 µs by 14% for 20%.
+- **A wait shorter than the gap between appends groups little.** At 500 µs of netem and 5,064
+  writes/s, each follower received an append about every 197 µs. With 64 in flight, 50 µs grouped
+  1.04 to 1.16 appends per sync and cut the CPU per write by 5%; 200 µs grouped 2.00, half the
+  syncs, and cut it by 15%. The traced p50 rose 9% with 50 µs and 6% with 200 µs. At 100 µs of
+  netem and 12,489 writes/s the gap was about 80 µs, and 50 µs already grouped 2.29 to 2.42.
+- **With 2 in flight a wait mostly adds latency.** Without a wait each request already carried
+  2.5 to 2.6 entries at 100 µs of netem and 4.3 to 4.8 at 500 µs. At 100 µs, 50 µs raised the
+  traced p50 by 20% for 5% less CPU per write, and 200 µs by 71% for 8% less. At 500 µs, 50 and
+  100 µs raised it by 4% for 1 and 3% less CPU, and the syncs per write did not fall: 0.23 to 0.27
+  against 0.21 to 0.23.
+- **At 100 µs of netem, 2 in flight without a wait matches 64 with one for less CPU.** It had the
+  p50 of 64 in flight with 50 µs, 721 µs by the driver, at 21% less CPU per write: 369 to 374 µs
+  against 470 to 477. At 500 µs, 64 in flight with 200 µs had a 14% lower p50 than 2 without a
+  wait, for 35% more CPU.
+- **500 µs raises the tail and can fall behind.** With 64 in flight it cut the syncs to 0.10–0.11
+  and 0.29 per write and the CPU by 18 and 21%, for a traced p50 67 and 18% higher; at 100 µs of
+  netem two of its three rounds had a p99 of 24 and 26 ms. With 2 in flight at 100 µs of netem it
+  fell behind in every round, completing 9,213 to 9,906 of 12,489 writes/s at a p50 of 109 to
+  113 ms.
+
 ## The cluster's own throughput limit
 
 For #2709, [`results/calibrate-limit.sh`](results/calibrate-limit.sh) ran the search of
@@ -628,6 +695,8 @@ weighted by busy time over 20 s, where recorded.
   20,000 writes/s with 8 workers; the runs do not split it.
 - **A cap that adapts.** Each run kept one cap; a cap that follows the load or the round trip was
   not tried.
+- **Flush waits at other loads.** The sweep ran 16 clients at one paced rate per delay; how the
+  best wait moves with the write rate, and waits between 500 µs and 1 ms, were not measured.
 - **What lowers the clock, and what keeping a core out of C1E and C6 costs.** The slow writes
   need every core of the socket able to idle in C1E or C6; which part of the processor then
   lowers the clock, and how much power one core kept in C1 draws, was not measured. Nor was what
@@ -675,6 +744,14 @@ The capped rows need the node binary at or after #2696 at `~/bin/cap`:
 ```sh
 ./run-cap.sh /mnt/nvme3/rc 3                     # caps 2, 4 and 64, three rounds
 python3 analyze_cap.py /mnt/nvme3/rc > tables-cap.md
+```
+
+The flush-wait sweep needs `~/openraft` at `458f0426` or later and its node binary:
+
+```sh
+WAITS="0 50 100 200 500" CAPS="2 64" BINARY=~/openraft/benchmarks/durable/target/release/bench-durable-node \
+    ./run-cap.sh /mnt/nvme3/rw 3
+python3 analyze_cap.py /mnt/nvme3/rw --waits 0 50 100 200 500 --caps 2 64 > tables-wait.md
 ```
 
 The cluster's own limit needs `~/bin/seq` and `~/bin/stream` as above, and `~/openraft` at the
