@@ -7,6 +7,7 @@ use openraft::type_config::alias::LogIdOf;
 use openraft::type_config::alias::SnapshotMetaOf;
 use openraft::type_config::alias::SnapshotSignatureOf;
 use openraft::type_config::alias::StoredMembershipOf;
+use openraft::type_config::alias::TimestampOf;
 use openraft_macros::since;
 
 /// The metadata of a snapshot in the chunked v1 snapshot protocol.
@@ -20,13 +21,21 @@ use openraft_macros::since;
 /// combines that metadata with a transfer id on the sending side, and [`Self::into_meta()`]
 /// drops the id again on the receiving side.
 ///
+/// `last_timestamp`, added in 0.10.3, follows `snapshot_id` as a fourth field, as in the 0.10
+/// [`SnapshotMeta`](openraft::storage::SnapshotMeta), and is written only when the timestamp type
+/// of the config is not [`NoTimestamp`]. A config without timestamps therefore keeps the 0.9
+/// layout. A config with them changes the serialized form; see [`RaftTypeConfig::Timestamp`] for
+/// switching a running cluster.
+///
 /// [`InstallSnapshotRequest`]: crate::network_v1::InstallSnapshotRequest
+/// [`NoTimestamp`]: openraft::impls::NoTimestamp
+#[since(version = "0.10.3", change = "added `last_timestamp`")]
 #[since(
     version = "0.10.0",
     change = "split from `openraft::storage::SnapshotMeta` to keep the 0.9 wire layout"
 )]
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize), serde(bound = ""))]
 pub struct SnapshotMeta<C>
 where C: RaftTypeConfig
 {
@@ -41,6 +50,38 @@ where C: RaftTypeConfig
     /// Caveat: even when two snapshots are built with the same `last_log_id`, they still could
     /// be different in bytes.
     pub snapshot_id: SnapshotId,
+
+    /// The greatest timestamp of the entries this snapshot includes, the default if none carries
+    /// one; see [`SnapshotMeta::last_timestamp`](openraft::storage::SnapshotMeta::last_timestamp).
+    ///
+    /// A record without it, such as one from 0.9, reads it as the default.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub last_timestamp: TimestampOf<C>,
+}
+
+/// Hand-written, so that a config whose timestamp type is
+/// [`NoTimestamp`](openraft::impls::NoTimestamp) writes the three fields of the 0.9 layout.
+#[cfg(feature = "serde")]
+impl<C> serde::Serialize for SnapshotMeta<C>
+where C: RaftTypeConfig
+{
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where S: serde::Serializer {
+        use serde::ser::SerializeStruct;
+
+        let with_timestamp =
+            std::any::TypeId::of::<TimestampOf<C>>() != std::any::TypeId::of::<openraft::impls::NoTimestamp>();
+        let len = if with_timestamp { 4 } else { 3 };
+
+        let mut s = serializer.serialize_struct("SnapshotMeta", len)?;
+        s.serialize_field("last_log_id", &self.last_log_id)?;
+        s.serialize_field("last_membership", &self.last_membership)?;
+        s.serialize_field("snapshot_id", &self.snapshot_id)?;
+        if with_timestamp {
+            s.serialize_field("last_timestamp", &self.last_timestamp)?;
+        }
+        s.end()
+    }
 }
 
 impl<C> SnapshotMeta<C>
@@ -52,6 +93,7 @@ where C: RaftTypeConfig
             last_log_id: meta.last_log_id,
             last_membership: meta.last_membership,
             snapshot_id,
+            last_timestamp: meta.last_timestamp,
         }
     }
 
@@ -60,6 +102,7 @@ where C: RaftTypeConfig
         SnapshotMetaOf::<C> {
             last_log_id: self.last_log_id,
             last_membership: self.last_membership,
+            last_timestamp: self.last_timestamp,
         }
     }
 
@@ -84,11 +127,15 @@ where C: RaftTypeConfig
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{{snapshot_id: {}, last_log:{}, last_membership: {}}}",
+            "{{snapshot_id: {}, last_log:{}, last_membership: {}",
             self.snapshot_id,
             self.last_log_id.display(),
             self.last_membership
-        )
+        )?;
+        if self.last_timestamp != TimestampOf::<C>::default() {
+            write!(f, ", last_timestamp: {}", self.last_timestamp)?;
+        }
+        write!(f, "}}")
     }
 }
 
@@ -127,6 +174,7 @@ mod tests {
                 last_log_id,
                 last_membership,
                 snapshot_id: "1-2-3-4".to_string(),
+                last_timestamp: Default::default(),
             };
 
             let want = meta.clone().into_meta().signature();
@@ -165,6 +213,7 @@ mod tests {
                 Membership::new_with_defaults(vec![BTreeSet::from([1, 2])], []),
             ),
             snapshot_id: "1-2-3-4".to_string(),
+            last_timestamp: Default::default(),
         };
 
         // The exact 0.9 `SnapshotMeta` layout, with a meaningful `snapshot_id` third field.
@@ -174,5 +223,38 @@ mod tests {
 
         assert_eq!(want, serde_json::to_string(&meta).unwrap());
         assert_eq!(meta, serde_json::from_str::<SnapshotMeta<TestConfig>>(want).unwrap());
+    }
+
+    /// With a timestamp type, `last_timestamp` follows `snapshot_id`, and `new()` and
+    /// `into_meta()` keep it. A record without it, such as one from 0.9, reads it as the default.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn test_snapshot_meta_serde_with_a_timestamp() {
+        use openraft::StoredMembership;
+        use openraft::testing::log_id;
+        use openraft::type_config::alias::SnapshotMetaOf;
+
+        use super::SnapshotMeta;
+
+        openraft::declare_raft_types!(TsConfig: Timestamp = u64);
+
+        let core = SnapshotMetaOf::<TsConfig> {
+            last_log_id: Some(log_id::<TsConfig>(1, 2, 3)),
+            last_membership: StoredMembership::default(),
+            last_timestamp: 1_000,
+        };
+        let meta = SnapshotMeta::<TsConfig>::new(core.clone(), "1-2-3-4".to_string());
+        assert_eq!(core, meta.clone().into_meta(), "new() and into_meta() keep it");
+
+        let json = serde_json::to_string(&meta).unwrap();
+        assert!(
+            json.ends_with(r#","snapshot_id":"1-2-3-4","last_timestamp":1000}"#),
+            "{json}"
+        );
+        assert_eq!(meta, serde_json::from_str::<SnapshotMeta<TsConfig>>(&json).unwrap());
+
+        let v09 = json.replace(r#","last_timestamp":1000"#, "");
+        let got = serde_json::from_str::<SnapshotMeta<TsConfig>>(&v09).unwrap();
+        assert_eq!(0, got.last_timestamp);
     }
 }

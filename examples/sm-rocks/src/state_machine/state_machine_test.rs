@@ -350,6 +350,7 @@ fn install_rejects_checkpoint_without_data_column_family() {
         let meta = SnapshotMetaOf::<TypeConfig> {
             last_log_id: None,
             last_membership: StoredMembershipOf::<TypeConfig>::default(),
+            last_timestamp: Default::default(),
         };
 
         target.install_snapshot(&meta, received).await.unwrap_err();

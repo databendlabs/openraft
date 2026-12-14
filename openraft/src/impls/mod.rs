@@ -14,6 +14,7 @@
 //! - [`BasicNode`] - Simple node information with address
 //! - [`NodeInfo`] - Simple node information with Raft address and user-defined data
 //! - [`EmptyNode`] - Minimal node representation (no metadata)
+//! - [`NoTimestamp`] - Default entry timestamp type: holds no time and takes no space
 //! - [`OneshotResponder`] - Single-use response channel
 //! - [`BoxedErrorSource`] - Boxed error wrapper for smaller error types
 //!
@@ -49,6 +50,7 @@ pub use crate::node::EmptyNode;
 pub use crate::node::NodeInfo;
 pub use crate::raft::responder::impls::OneshotResponder;
 pub use crate::raft::responder::impls::ProgressResponder;
+pub use crate::timestamp::NoTimestamp;
 
 /// LeaderId implementation for advanced mode, allowing multiple leaders per term.
 pub mod leader_id_adv {

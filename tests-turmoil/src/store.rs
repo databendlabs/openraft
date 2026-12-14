@@ -450,6 +450,7 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<StateMachine> {
         let meta = SnapshotMeta {
             last_log_id: data.last_applied,
             last_membership: data.last_membership.clone(),
+            last_timestamp: Default::default(),
         };
 
         *self.snapshot.lock().unwrap() = Some((meta.clone(), snapshot_data.clone()));

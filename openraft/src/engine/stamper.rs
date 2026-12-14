@@ -3,15 +3,17 @@ use std::marker::PhantomData;
 
 use crate::RaftTypeConfig;
 use crate::engine::EntryStamper;
+use crate::entry::RaftEntry;
 use crate::timestamp::TimestampSource;
 use crate::timestamp::Timestamped;
+use crate::type_config::alias::SnapshotMetaOf;
 use crate::type_config::alias::TimestampOf;
 
 /// Stamps entries with the timestamps of a [`TimestampSource`].
 pub(crate) struct Stamper<C, S>
 where
     C: RaftTypeConfig,
-    C::Entry: Timestamped,
+    C::Entry: Timestamped<Timestamp = TimestampOf<C>>,
 {
     source: S,
 
@@ -25,7 +27,7 @@ where
 impl<C, S> Stamper<C, S>
 where
     C: RaftTypeConfig,
-    C::Entry: Timestamped,
+    C::Entry: Timestamped<Timestamp = TimestampOf<C>>,
 {
     pub(crate) fn new(source: S) -> Self {
         Self {
@@ -46,7 +48,7 @@ where
 impl<C, S> fmt::Debug for Stamper<C, S>
 where
     C: RaftTypeConfig,
-    C::Entry: Timestamped,
+    C::Entry: Timestamped<Timestamp = TimestampOf<C>>,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Stamper").field("last", &self.last).finish_non_exhaustive()
@@ -56,7 +58,7 @@ where
 impl<C, S> EntryStamper<C> for Stamper<C, S>
 where
     C: RaftTypeConfig,
-    C::Entry: Timestamped,
+    C::Entry: Timestamped<Timestamp = TimestampOf<C>>,
     S: TimestampSource<TimestampOf<C>>,
 {
     fn stamp_first(&mut self, entry: &mut C::Entry) {
@@ -86,6 +88,31 @@ where
 
     fn observe(&mut self, entry: &C::Entry) {
         raise(&mut self.last, entry.get_timestamp());
+    }
+
+    fn observe_snapshot(&mut self, meta: &SnapshotMetaOf<C>) {
+        raise(&mut self.last, meta.last_timestamp.clone());
+    }
+
+    fn assert_ascending(&self, entries: &[C::Entry]) {
+        // Reading a timestamp clones it, so release builds skip the loop.
+        if !cfg!(debug_assertions) {
+            return;
+        }
+
+        let unset = TimestampOf::<C>::default();
+        for pair in entries.windows(2) {
+            let prev = pair[0].get_timestamp();
+            let timestamp = pair[1].get_timestamp();
+            if prev == unset || timestamp == unset {
+                continue;
+            }
+            assert!(
+                timestamp >= prev,
+                "received entry {} has timestamp {timestamp}, less than {prev} of the entry before it",
+                pair[1].log_id()
+            );
+        }
     }
 }
 

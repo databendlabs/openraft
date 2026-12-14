@@ -80,6 +80,7 @@ impl RaftService for SnapshotReceiver {
                 meta.last_membership_log_id.map(Into::into),
                 Membership::try_from(meta.last_membership.unwrap()).unwrap(),
             ),
+            last_timestamp: Default::default(),
         };
 
         let mut data = Vec::new();
@@ -144,6 +145,7 @@ fn snapshot(data: Vec<u8>) -> Snapshot {
         meta: SnapshotMeta {
             last_log_id: Some(LogId::new(3, 10)),
             last_membership: StoredMembership::new(Some(LogId::new(2, 4)), membership),
+            last_timestamp: Default::default(),
         },
         snapshot: data,
     }

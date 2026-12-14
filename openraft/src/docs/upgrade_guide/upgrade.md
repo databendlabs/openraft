@@ -38,6 +38,22 @@ A commit message starting with these keywords needs attention:
   search, `[start, end)`, which it assumes lies within the log that
   `RaftLogStorage::get_log_state()` reports, and returns the last membership entry in it. To find
   the entry before that one, search again with its index as `end`.
+- `RaftTypeConfig` has a new associated type `Timestamp`, the timestamp type that log entries can
+  carry. `declare_raft_types!` defaults it to `NoTimestamp`, which holds no time, so a config
+  declared with the macro needs no change. A `RaftTypeConfig` written by hand adds
+  `type Timestamp = openraft::impls::NoTimestamp;`. Changing it from `NoTimestamp` on a running
+  cluster changes the serialized form of entries and `SnapshotMeta`; its docs describe what that
+  affects and a switch in two rolling upgrades.
+- `SnapshotMeta` has a new field, `last_timestamp`, the greatest timestamp of the entries a
+  snapshot includes, and so does `openraft_legacy::network_v1::SnapshotMeta`. A struct literal of
+  either adds `last_timestamp: Default::default()`, or, in a config whose entries carry
+  timestamps, the greatest timestamp its state machine applied. With `NoTimestamp`, the serialized
+  form of both is unchanged.
+- `SnapshotMeta` and `Snapshot` take the timestamp type as a new last type parameter, which
+  defaults to `NoTimestamp`: `SnapshotMeta<CLID, Mem, T>` and `Snapshot<CLID, Mem, SD, T>`. Code
+  that names them without it keeps compiling for a config without timestamps. A config with
+  timestamps names its timestamp type there, or uses the aliases `SnapshotMetaOf<C>` and
+  `SnapshotOf<C, SD>`, which are unchanged.
 
 ## Upgrade from v0.10.1 to v0.10.2
 
