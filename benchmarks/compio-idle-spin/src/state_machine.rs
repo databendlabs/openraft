@@ -35,6 +35,7 @@ impl RaftSnapshotBuilder<TypeConfig> for Rc<StateMachine> {
             meta: SnapshotMeta {
                 last_log_id: *self.last_applied.borrow(),
                 last_membership: self.membership.borrow().clone(),
+                last_timestamp: None,
             },
             snapshot: Cursor::new(Vec::new()),
         })

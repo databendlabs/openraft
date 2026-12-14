@@ -294,6 +294,7 @@ async fn pending_snapshot(core: &mut Core) -> (OneshotReceiverOf<C, SnapshotResp
             meta: SnapshotMetaOf::<C> {
                 last_log_id: Some(log_id(1, 1, 1)),
                 last_membership: StoredMembershipOf::<C>::default(),
+                last_timestamp: None,
             },
             snapshot: (),
         },

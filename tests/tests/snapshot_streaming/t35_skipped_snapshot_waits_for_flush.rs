@@ -68,6 +68,7 @@ async fn skipped_snapshot_waits_for_flush() -> Result<()> {
             meta: SnapshotMetaOf::<TypeConfig> {
                 last_log_id: Some(log_id(1, 0, 1)),
                 last_membership: Default::default(),
+                last_timestamp: None,
             },
             snapshot: Cursor::new(vec![]),
         };
@@ -155,6 +156,7 @@ async fn skipped_snapshot_responds_after_leader_change_or_restart() -> Result<()
                 meta: SnapshotMetaOf::<TypeConfig> {
                     last_log_id: Some(log_id(1, 0, 1)),
                     last_membership: Default::default(),
+                    last_timestamp: None,
                 },
                 snapshot: Cursor::new(vec![]),
             };

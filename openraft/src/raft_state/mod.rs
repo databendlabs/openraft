@@ -45,8 +45,13 @@ use crate::vote::RaftVote;
 use crate::vote::raft_vote::RaftVoteExt;
 
 /// A struct used to represent the raft state which a Raft node needs.
+///
+/// It is [`Eq`] when the timestamp type of the config is, as [`SnapshotMeta`] is.
+///
+/// [`SnapshotMeta`]: crate::storage::SnapshotMeta
+#[since(version = "0.10.3", change = "`Eq` only when `C::Timestamp: Eq`")]
 #[derive(Clone, Debug)]
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq)]
 pub struct RaftState<C>
 where C: RaftTypeConfig
 {
@@ -81,6 +86,13 @@ where C: RaftTypeConfig
     pub(crate) purge_upto: Option<LogIdOf<C>>,
 
     pub(crate) progress_id_gen: SharedIdGenerator,
+}
+
+impl<C> Eq for RaftState<C>
+where
+    C: RaftTypeConfig,
+    C::Timestamp: Eq,
+{
 }
 
 /// This impl is only for testing, require in the test NodeId has default value.

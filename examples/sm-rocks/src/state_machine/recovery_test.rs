@@ -76,6 +76,7 @@ fn expected_meta(installed: bool) -> SnapshotMetaOf<TypeConfig> {
             Some(log_id::<TypeConfig>(1, 1, membership_index)),
             membership(installed),
         ),
+        last_timestamp: None,
     }
 }
 

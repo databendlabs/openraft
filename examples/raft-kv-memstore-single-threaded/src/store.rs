@@ -137,6 +137,7 @@ impl RaftSnapshotBuilder<TypeConfig> for Rc<StateMachineStore> {
         let meta = SnapshotMeta {
             last_log_id: last_applied_log,
             last_membership,
+            last_timestamp: None,
         };
 
         let snapshot = StoredSnapshot {

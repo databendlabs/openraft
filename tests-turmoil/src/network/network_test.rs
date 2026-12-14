@@ -70,6 +70,7 @@ fn snapshot(index: u64) -> Snapshot {
         meta: SnapshotMeta {
             last_log_id: Some(LogId::new(LeaderId::new(1, 1), index)),
             last_membership: StoredMembership::default(),
+            last_timestamp: None,
         },
         snapshot: Cursor::new(vec![index as u8; 16]),
     }

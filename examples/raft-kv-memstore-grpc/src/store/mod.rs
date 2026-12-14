@@ -69,6 +69,7 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<StateMachineStore> {
         let meta = SnapshotMeta {
             last_log_id: last_applied,
             last_membership,
+            last_timestamp: None,
         };
 
         let stored = StoredSnapshot {

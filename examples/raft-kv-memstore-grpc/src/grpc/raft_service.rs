@@ -175,6 +175,7 @@ impl RaftService for RaftServiceImpl {
                         Status::invalid_argument(format!("Invalid `last_membership` in snapshot meta: {}", e))
                     })?,
                 ),
+                last_timestamp: None,
             };
         }
 

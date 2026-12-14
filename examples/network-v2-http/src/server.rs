@@ -266,7 +266,6 @@ mod tests {
     use openraft::Config;
     use openraft::Membership;
     use openraft::Raft;
-    use openraft::SnapshotMeta;
     use openraft::StoredMembership;
     use openraft::Vote;
     use openraft::async_runtime::WatchReceiver;
@@ -274,6 +273,7 @@ mod tests {
     use openraft::raft::VoteRequest;
     use openraft::raft::VoteResponse;
     use openraft::type_config::alias::LogIdOf;
+    use openraft::type_config::alias::SnapshotMetaOf;
     use openraft::vote::RaftLeaderId;
     use sm_mem::StateMachineData;
     use sm_mem::StateMachineStore;
@@ -430,9 +430,10 @@ mod tests {
 
         let log_id = LogIdOf::<TypeConfig>::new(LeaderId::new(1, 2), 3);
         let membership = Membership::<u64, NodeInfo>::new_with_defaults(vec![BTreeSet::from([1, 2])], []);
-        let meta = SnapshotMeta {
+        let meta = SnapshotMetaOf::<TypeConfig> {
             last_log_id: Some(log_id),
             last_membership: StoredMembership::new(Some(log_id), membership),
+            last_timestamp: None,
         };
         let vote = Vote::new_committed(1, 2);
         let request = (vote, meta, serde_json::to_vec(&data).unwrap());

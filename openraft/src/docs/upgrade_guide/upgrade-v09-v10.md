@@ -144,6 +144,7 @@ impl openraft::RaftTypeConfig for TypeConfig {
     type Vote = openraft::impls::Vote<Self::LeaderId>;
     type Membership = openraft::impls::Membership<Self::NodeId, Self::Node>;
     type MembershipEdit = openraft::impls::ChangeMembers<Self::NodeId, Self::Node>;
+    type Timestamp = openraft::impls::NoTimestamp;
     type Payload = openraft::impls::EntryPayload<Self::D, Self::Membership>;
     type Entry = openraft::impls::Entry<
         <Self::LeaderId as openraft::vote::RaftLeaderId>::Committed,
@@ -165,6 +166,8 @@ The new associated types select:
   or only one, as with `leader_id_std::LeaderId`.
 - `Membership` and `MembershipEdit`: the membership and the change that
   `change_membership()` takes; see [Membership](#membership).
+- `Timestamp`, since 0.10.3: the timestamp type that log entries can carry.
+  `NoTimestamp` holds no time.
 - `Payload`: the payload of a log entry, which `Entry` stores.
 - `Responder<T>`: what receives the result of a client write; see
   [Raft API](#raft-api).
@@ -405,6 +408,8 @@ still needed, `?` converts an `io::Error` into one.
   let meta = SnapshotMeta {
       last_log_id,
       last_membership,
+      // Since 0.10.3; `None` for entries without timestamps.
+      last_timestamp: None,
   };
   ```
 

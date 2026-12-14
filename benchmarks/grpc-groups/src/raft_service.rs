@@ -136,6 +136,7 @@ impl GroupRaft for RaftService {
             meta: SnapshotMeta {
                 last_log_id: meta.last_log_id.map(Into::into),
                 last_membership: StoredMembership::new(meta.last_membership_log_id.map(Into::into), membership),
+                last_timestamp: None,
             },
             snapshot: data,
         };

@@ -276,6 +276,7 @@ mod tests {
             meta: openraft::alias::SnapshotMetaOf::<TypeConfig> {
                 last_log_id: None,
                 last_membership: Default::default(),
+                last_timestamp: None,
             },
             snapshot: Cursor::new(vec![]),
         };

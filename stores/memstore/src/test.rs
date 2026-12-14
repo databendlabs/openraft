@@ -50,6 +50,7 @@ fn snapshot_at(index: u64, status: &str) -> (SnapshotMetaOf<TypeConfig>, Vec<u8>
     let meta = SnapshotMetaOf::<TypeConfig> {
         last_log_id,
         last_membership: state.last_membership.clone(),
+        last_timestamp: None,
     };
     (meta, serde_json::to_vec(&state).unwrap())
 }

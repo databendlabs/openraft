@@ -40,6 +40,7 @@ impl RaftSnapshotBuilder<TypeConfig> for StateMachine {
         let meta = SnapshotMeta {
             last_log_id: state.last_applied,
             last_membership: state.membership.clone(),
+            last_timestamp: None,
         };
         let bytes = Codec::encode(&*state)?;
         let snapshot = Snapshot {
@@ -139,6 +140,7 @@ mod tests {
             let meta = SnapshotMeta {
                 last_log_id: state.last_applied,
                 last_membership: state.membership.clone(),
+                last_timestamp: None,
             };
             Ok((meta, Codec::encode(&state)?))
         };

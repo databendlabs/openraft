@@ -254,6 +254,7 @@ impl RaftSnapshotBuilder<TestConfig> for TestStateMachine {
         let meta = SnapshotMetaOf::<TestConfig> {
             last_log_id: inner.state.last_applied,
             last_membership: inner.state.membership.clone(),
+            last_timestamp: None,
         };
 
         inner.snapshot = Some(StoredSnapshot {

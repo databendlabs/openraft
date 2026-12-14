@@ -65,6 +65,7 @@ fn snapshot_at(index: u64, value: &str) -> (SnapshotMeta, Vec<u8>) {
     let meta = SnapshotMeta {
         last_log_id: Some(last_log_id),
         last_membership: StoredMembership::default(),
+        last_timestamp: None,
     };
     (meta, prost::Message::encode_to_vec(&state))
 }

@@ -258,6 +258,7 @@ fn snapshot(index: u64) -> SmSnapshotOf<C, ()> {
         meta: SnapshotMetaOf::<C> {
             last_log_id: Some(log_id(1, 0, index)),
             last_membership: StoredMembershipOf::<C>::default(),
+            last_timestamp: None,
         },
         snapshot: (),
     }

@@ -60,6 +60,7 @@ fn install_snapshot_rejects_metadata_that_disagrees_with_the_data() {
             let meta = SnapshotMetaOf::<TypeConfig> {
                 last_log_id: state.last_applied_log,
                 last_membership: state.last_membership.clone(),
+                last_timestamp: None,
             };
             (meta, serde_json::to_vec(&state).unwrap())
         };
