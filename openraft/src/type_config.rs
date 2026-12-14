@@ -26,6 +26,7 @@ use crate::errors::ErrorSource;
 use crate::membership::RaftMembership;
 use crate::membership::RaftMembershipEdit;
 use crate::raft::responder::Responder;
+use crate::timestamp::RaftTimestamp;
 use crate::vote::RaftLeaderId;
 use crate::vote::RaftTerm;
 use crate::vote::raft_vote::RaftVote;
@@ -66,6 +67,7 @@ use crate::vote::raft_vote::RaftVote;
 ///         Vote             = openraft::impls::Vote<Self::LeaderId>,
 ///         Membership       = openraft::impls::Membership<Self::NodeId, Self::Node>,
 ///         MembershipEdit   = openraft::impls::ChangeMembers<Self::NodeId, Self::Node>,
+///         Timestamp        = openraft::impls::NoTimestamp,
 ///         Payload          = openraft::impls::EntryPayload<Self::D, Self::Membership>,
 ///         Entry            = openraft::impls::Entry<
 ///             <Self::LeaderId as openraft::vote::RaftLeaderId>::Committed,
@@ -92,6 +94,7 @@ use crate::vote::raft_vote::RaftVote;
 ///
 /// [`Raft`]: crate::Raft
 /// [`declare_raft_types!`]: crate::declare_raft_types
+#[since(version = "0.10.3", change = "added `Timestamp` associated type")]
 #[since(version = "0.10.0", change = "added `MembershipEdit` associated type")]
 #[since(version = "0.10.0", change = "added `Membership` associated type")]
 #[since(version = "0.10.0", change = "added `Payload` associated type")]
@@ -153,6 +156,46 @@ pub trait RaftTypeConfig:
     /// general edits do not need that capability.
     #[since(version = "0.10.0")]
     type MembershipEdit: RaftMembershipEdit<Self::Membership>;
+
+    /// The timestamp type that log entries can carry.
+    ///
+    /// [`SnapshotMeta::last_timestamp`] records the greatest timestamp of the entries a snapshot
+    /// includes. A config whose entries store timestamps, through [`Timestamped`], sets it to
+    /// their timestamp type, as [`UnstartedRaft::with_timestamp_source()`] requires.
+    /// [`declare_raft_types!`](crate::declare_raft_types) defaults it to
+    /// [`NoTimestamp`](crate::impls::NoTimestamp), which holds no time.
+    ///
+    /// # Changing it on a running cluster
+    ///
+    /// Changing it from `NoTimestamp` changes the serialized form of what nodes store and send to
+    /// each other:
+    ///
+    /// - log entries, whose payload gains the timestamp;
+    /// - [`SnapshotMeta`], which gains a fourth field, `last_timestamp`, wherever the state machine
+    ///   stores it and the network sends it, the chunked v1 protocol of `openraft-legacy` included.
+    ///
+    /// Openraft does not convert between the two forms: while nodes of both kinds run, the
+    /// application's codecs must read what the other kind writes. A format that names its fields,
+    /// such as JSON, reads a record without `last_timestamp` as the default; a positional one, such
+    /// as bincode, does not.
+    ///
+    /// No behavior changes until a node installs a [`TimestampSource`], so the switch can be two
+    /// rolling upgrades:
+    ///
+    /// 1. Upgrade every node to the new timestamp type and payload, without a source. Every entry
+    ///    carries the default timestamp, so the state machine sees no timestamp.
+    /// 2. Restart each node with [`UnstartedRaft::with_timestamp_source()`]. Until every node has a
+    ///    source, timestamps in the log can decrease: a leader without one writes the default, and
+    ///    a node that starts on a log ending in such an entry does not know the greatest timestamp
+    ///    before it. A state machine that keeps the greatest timestamp it applied is not affected.
+    ///
+    /// [`SnapshotMeta`]: crate::storage::SnapshotMeta
+    /// [`TimestampSource`]: crate::timestamp::TimestampSource
+    /// [`SnapshotMeta::last_timestamp`]: crate::storage::SnapshotMeta::last_timestamp
+    /// [`Timestamped`]: crate::timestamp::Timestamped
+    /// [`UnstartedRaft::with_timestamp_source()`]: crate::UnstartedRaft::with_timestamp_source
+    #[since(version = "0.10.3")]
+    type Timestamp: RaftTimestamp;
 
     /// Raft log entry payload.
     #[since(version = "0.10.0", change = "added configurable log payload type")]
@@ -243,7 +286,6 @@ pub mod alias {
     use crate::membership::RaftMembership;
     use crate::raft::message::ClientWriteResult;
     use crate::storage::RaftStateMachine;
-    use crate::timestamp::Timestamped;
     use crate::type_config::AsyncRuntime;
     use crate::vote::RaftLeaderId;
 
@@ -265,9 +307,10 @@ pub mod alias {
     #[since(version = "0.10.0")]
     pub type PayloadOf<C> = <C as RaftTypeConfig>::Payload;
     pub type EntryOf<C> = <C as RaftTypeConfig>::Entry;
-    /// The timestamp type that the entries of `C` store, if they implement [`Timestamped`].
+    /// The timestamp type of `C`, which entries that implement
+    /// [`Timestamped`](crate::timestamp::Timestamped) must store to get stamped.
     #[since(version = "0.10.3")]
-    pub type TimestampOf<C> = <EntryOf<C> as Timestamped>::Timestamp;
+    pub type TimestampOf<C> = <C as RaftTypeConfig>::Timestamp;
     pub type SnapshotDataOf<C, SM> = <SM as RaftStateMachine<C>>::SnapshotData;
     pub type AsyncRuntimeOf<C> = <C as RaftTypeConfig>::AsyncRuntime;
     pub type ResponderOf<C, T> = <C as RaftTypeConfig>::Responder<T>;
@@ -316,8 +359,8 @@ pub mod alias {
     pub type DefaultEntryOf<C> = crate::impls::Entry<CommittedLeaderIdOf<C>, PayloadOf<C>>;
     pub type StoredMembershipOf<C> = crate::StoredMembership<CommittedLeaderIdOf<C>, MembershipOf<C>>;
     pub type SnapshotSignatureOf<C> = crate::storage::SnapshotSignature<CommittedLeaderIdOf<C>>;
-    pub type SnapshotMetaOf<C> = crate::storage::SnapshotMeta<CommittedLeaderIdOf<C>, MembershipOf<C>>;
-    pub type SnapshotOf<C, SD> = crate::storage::Snapshot<CommittedLeaderIdOf<C>, MembershipOf<C>, SD>;
+    pub type SnapshotMetaOf<C> = crate::storage::SnapshotMeta<CommittedLeaderIdOf<C>, MembershipOf<C>, TimestampOf<C>>;
+    pub type SnapshotOf<C, SD> = crate::storage::Snapshot<CommittedLeaderIdOf<C>, MembershipOf<C>, TimestampOf<C>, SD>;
     pub type SmSnapshotOf<C, SM> = SnapshotOf<C, SnapshotDataOf<C, SM>>;
     pub type MembershipStateOf<C> = crate::MembershipState<CommittedLeaderIdOf<C>, MembershipOf<C>>;
     pub type ChangeMembershipErrorOf<C> =

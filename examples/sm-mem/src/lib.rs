@@ -215,6 +215,7 @@ where
         let meta = SnapshotMetaOf::<C> {
             last_log_id: inner.last_applied_log.clone(),
             last_membership: inner.last_membership.clone(),
+            last_timestamp: Default::default(),
         };
 
         let snapshot = StoredSnapshot {

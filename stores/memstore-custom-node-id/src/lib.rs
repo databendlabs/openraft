@@ -261,6 +261,7 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<MemStateMachine> {
         let meta = SnapshotMetaOf::<TypeConfig> {
             last_log_id: sm.last_applied_log,
             last_membership: sm.last_membership.clone(),
+            last_timestamp: Default::default(),
         };
 
         *self.current_snapshot.write().await = Some((meta.clone(), data.clone()));

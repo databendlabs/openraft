@@ -33,6 +33,22 @@ A commit message starting with these keywords needs attention:
 - `Raft::build()` returns an `UnstartedRaft`, and `Raft::run()` is no longer public: only
   `UnstartedRaft::run()` starts the node, and it returns the `Raft` handle. Before the start,
   reach the node through `UnstartedRaft::raft()`. `Raft::new()` is unchanged.
+- `RaftTypeConfig` has a new associated type `Timestamp`, the timestamp type that log entries can
+  carry. `declare_raft_types!` defaults it to `NoTimestamp`, which holds no time, so a config
+  declared with the macro needs no change. A `RaftTypeConfig` written by hand adds
+  `type Timestamp = openraft::impls::NoTimestamp;`. Changing it from `NoTimestamp` on a running
+  cluster changes the serialized form of entries and `SnapshotMeta`; its docs describe what that
+  affects and a switch in two rolling upgrades.
+- `SnapshotMeta` has a new field, `last_timestamp`, the greatest timestamp of the entries a
+  snapshot includes, and so does `openraft_legacy::network_v1::SnapshotMeta`. A struct literal of
+  either adds `last_timestamp: Default::default()`, or, in a config whose entries carry
+  timestamps, the greatest timestamp its state machine applied. With `NoTimestamp`, the serialized
+  form of both is unchanged.
+- `SnapshotMeta` and `Snapshot` take the timestamp type as a new type parameter:
+  `SnapshotMeta<CLID, Mem, T>` and `Snapshot<CLID, Mem, T, SD>`. The aliases `SnapshotMetaOf<C>`
+  and `SnapshotOf<C, SD>` are unchanged.
+- `RaftState<C>`, and `SnapshotMeta<C>` and `InstallSnapshotRequest<C>` of
+  `openraft_legacy::network_v1`, are `Eq` only when `C::Timestamp` is.
 
 ## Upgrade from v0.10.1 to v0.10.2
 

@@ -234,6 +234,7 @@ fn fresh_file_receiver_installs_all_chunks_from_the_start() {
             let meta = SnapshotMetaOf::<C> {
                 last_log_id: Some(openraft::testing::log_id::<C>(1, 1, 5)),
                 last_membership: StoredMembershipOf::<C>::default(),
+                last_timestamp: Default::default(),
             };
             let transfer_meta = SnapshotMeta::new(meta.clone(), "../opaque-peer-id".to_string());
             let chunks = [b"first chunk\0".as_slice(), b"middle chunk\n", b"final chunk"];
@@ -305,6 +306,7 @@ fn final_chunk_ending_before_the_received_bytes_restarts_the_transfer() {
             let meta = SnapshotMetaOf::<C> {
                 last_log_id: Some(openraft::testing::log_id::<C>(1, 1, 5)),
                 last_membership: StoredMembershipOf::<C>::default(),
+                last_timestamp: Default::default(),
             };
             let request = |offset: u64, data: &[u8], done: bool| InstallSnapshotRequest::<C> {
                 vote: VoteOf::<C>::new_committed(1, 1),
@@ -373,6 +375,7 @@ fn changed_metadata_cannot_continue_a_transfer() {
             let meta_at = |index| SnapshotMetaOf::<C> {
                 last_log_id: Some(openraft::testing::log_id::<C>(1, 1, index)),
                 last_membership: StoredMembershipOf::<C>::default(),
+                last_timestamp: Default::default(),
             };
             let old_meta = meta_at(5);
             let new_meta = meta_at(7);
@@ -450,6 +453,7 @@ fn final_chunk_replies_with_the_installation_vote_while_metrics_lag() {
             let meta = SnapshotMetaOf::<C> {
                 last_log_id: Some(last_log_id),
                 last_membership: StoredMembershipOf::<C>::default(),
+                last_timestamp: Default::default(),
             };
             let final_chunk = |vote: VoteOf<C>| InstallSnapshotRequest::<C> {
                 vote,

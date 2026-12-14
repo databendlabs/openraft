@@ -11,9 +11,12 @@ use super::snapshot_meta::SnapshotMeta;
 /// The serialized layout is identical to the 0.9 `openraft::raft::InstallSnapshotRequest`,
 /// so 0.9 and 0.10 peers can exchange this RPC under positional formats too; see
 /// [`SnapshotMeta`], which keeps the transfer id in its 0.9 position.
+///
+/// It is [`Eq`] when the timestamp type of the config is, as [`SnapshotMeta`] is.
+#[since(version = "0.10.3", change = "`Eq` only when `C::Timestamp: Eq`")]
 #[since(version = "0.10.0", change = "moved from `openraft::raft::InstallSnapshotRequest`")]
 #[derive(Clone, Debug)]
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
 pub struct InstallSnapshotRequest<C>
 where C: RaftTypeConfig
@@ -31,6 +34,13 @@ where C: RaftTypeConfig
 
     /// Will be `true` if this is the last chunk in the snapshot.
     pub done: bool,
+}
+
+impl<C> Eq for InstallSnapshotRequest<C>
+where
+    C: RaftTypeConfig,
+    C::Timestamp: Eq,
+{
 }
 
 impl<C> fmt::Display for InstallSnapshotRequest<C>
@@ -75,6 +85,7 @@ mod tests {
                     Membership::new_with_defaults(vec![BTreeSet::from([1, 2])], []),
                 ),
                 snapshot_id: "1-2-3-4".to_string(),
+                last_timestamp: Default::default(),
             },
             offset: 7,
             data: vec![1, 2, 3],

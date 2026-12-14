@@ -76,6 +76,7 @@ openraft::declare_raft_types!(
         D = String,
         R = (),
         Node = (),
+        Timestamp = u64,
         Payload = StampedPayload,
         AsyncRuntime = AsyncRuntimeOf<openraft_memstore::TypeConfig>,
 );

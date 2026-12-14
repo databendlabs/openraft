@@ -134,6 +134,7 @@ impl RaftTypeConfig for TypeConfig {
     type Vote = Vote<Self::LeaderId>;
     type Membership = openraft::impls::Membership<Self::NodeId, Self::Node>;
     type MembershipEdit = openraft::impls::ChangeMembers<Self::NodeId, Self::Node>;
+    type Timestamp = openraft::impls::NoTimestamp;
     type Payload = EntryPayload<Self::D, Self::Membership>;
     type Entry = DefaultEntryOf<Self>;
     type Responder<T>
@@ -495,6 +496,7 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<StateMachineStore> {
         let meta = SnapshotMetaOf::<TypeConfig> {
             last_log_id: last_applied_log,
             last_membership,
+            last_timestamp: Default::default(),
         };
 
         let snapshot = StoredSnapshot {
