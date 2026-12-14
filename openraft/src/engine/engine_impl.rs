@@ -188,6 +188,12 @@ where
             self.state.is_campaigner(&self.config.id)
         );
 
+        // Raise `last` before this node can lead: the snapshot covers entries that may be purged
+        // from the log. `RaftCore` observed the last log entry before this call.
+        if let Some(stamper) = self.stamper.as_mut() {
+            stamper.observe_snapshot(&self.state.snapshot_meta);
+        }
+
         let was_leader = self.state.is_leader(&self.config.id);
         if was_leader {
             // Demote the vote in memory only; do not persist it.

@@ -84,11 +84,15 @@ where
             debug_assert!(first_ent.index() == prev_log_id.next_index());
         }
 
-        // Timestamps do not decrease in log order, so the last entry carries the newest.
-        // `observe()` keeps the greater of it and `last`, so a batch this node already holds lowers
-        // nothing.
-        if let (Some(stamper), Some(last_entry)) = (self.stamper.as_mut(), entries.last()) {
-            stamper.observe(last_entry);
+        if let Some(stamper) = self.stamper.as_mut() {
+            stamper.assert_ascending(&entries);
+
+            // Timestamps do not decrease in log order, so the last entry carries the newest.
+            // `observe()` keeps the greater of it and `last`, so a batch this node already holds
+            // lowers nothing.
+            if let Some(last_entry) = entries.last() {
+                stamper.observe(last_entry);
+            }
         }
 
         let last_log_id = entries.last().map(|ent| ent.log_id());
@@ -342,6 +346,11 @@ where
         let updated = snap_handler.update_snapshot(meta.clone());
         if !updated {
             return None;
+        }
+
+        // The snapshot covers entries that this node may never have received.
+        if let Some(stamper) = self.stamper.as_mut() {
+            stamper.observe_snapshot(meta);
         }
 
         let local = self.state.get_log_id(snap_last_log_id.index());

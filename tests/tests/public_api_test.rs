@@ -166,6 +166,7 @@ use openraft::impls::ChangeMembers;
 use openraft::impls::EmptyNode as ImplsEmptyNode;
 use openraft::impls::Entry as ImplsEntry;
 use openraft::impls::LogId as ImplsLogId;
+use openraft::impls::NoTimestamp as ImplsNoTimestamp;
 use openraft::impls::OneshotResponder;
 use openraft::impls::ProgressResponder;
 use openraft::impls::TokioRuntime;
@@ -286,6 +287,7 @@ use openraft::testing::log::Suite as LogSuite;
 // =============================================================================
 // timestamp module exports
 // =============================================================================
+use openraft::timestamp::NoTimestamp;
 use openraft::timestamp::RaftTimestamp;
 use openraft::timestamp::TimestampSource;
 use openraft::timestamp::Timestamped;

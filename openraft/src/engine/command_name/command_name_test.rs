@@ -46,6 +46,7 @@ fn sm_commands() -> Vec<(sm::Command<C>, SMCommandName)> {
             Some(log_id(1, 0, 1)),
             Membership::new_with_defaults(vec![btreeset! {0}], []),
         ),
+        last_timestamp: Default::default(),
     };
     let snapshot = Snapshot::new(meta, ());
     let log_io_id = LogIOId::new(committed_vote(1, 0), Some(log_id(1, 0, 3)));

@@ -15,6 +15,7 @@ mod state;
 mod state_machine;
 
 use openraft::ReadPolicy;
+use openraft::impls::NoTimestamp;
 
 use crate::archive_buffer::ArchiveBuffer;
 use crate::cluster::Cluster;
@@ -27,8 +28,8 @@ type CommittedLeaderId = openraft::impls::leader_id_adv::LeaderId<u64, u64>;
 type LogId = openraft::impls::LogId<CommittedLeaderId>;
 type Membership = openraft::impls::Membership<u64, openraft::impls::EmptyNode>;
 type StoredMembership = openraft::StoredMembership<CommittedLeaderId, Membership>;
-type SnapshotMeta = openraft::SnapshotMeta<CommittedLeaderId, Membership>;
-type Snapshot = openraft::Snapshot<CommittedLeaderId, Membership, std::io::Cursor<Vec<u8>>>;
+type SnapshotMeta = openraft::SnapshotMeta<CommittedLeaderId, Membership, NoTimestamp>;
+type Snapshot = openraft::Snapshot<CommittedLeaderId, Membership, NoTimestamp, std::io::Cursor<Vec<u8>>>;
 type Raft = openraft::Raft<TypeConfig, StateMachine>;
 
 openraft::declare_raft_types!(

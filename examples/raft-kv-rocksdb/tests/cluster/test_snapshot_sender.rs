@@ -121,6 +121,7 @@ fn test_sender_tells_local_reads_from_transport() -> anyhow::Result<()> {
         let meta = SnapshotMeta {
             last_log_id: Some(log_id::<TypeConfig>(1, 1, 5)),
             last_membership: StoredMembership::default(),
+            last_timestamp: Default::default(),
         };
         let vote = Vote::new_committed(1, 1);
         let read_error = |error: &std::io::Error| {
@@ -210,6 +211,7 @@ fn test_cancel_while_the_reply_body_is_pending() -> anyhow::Result<()> {
         let meta = SnapshotMeta {
             last_log_id: Some(log_id::<TypeConfig>(1, 1, 5)),
             last_membership: StoredMembership::default(),
+            last_timestamp: Default::default(),
         };
         let vote = Vote::new_committed(1, 1);
 
@@ -293,6 +295,7 @@ fn test_sender_refuses_metadata_too_large_for_the_receiver() -> anyhow::Result<(
                 meta: SnapshotMeta {
                     last_log_id: Some(log_id::<TypeConfig>(1, 1, 5)),
                     last_membership: StoredMembership::new(Some(log_id::<TypeConfig>(1, 1, 1)), members),
+                    last_timestamp: Default::default(),
                 },
                 snapshot: SnapshotData::new_empty(base_dir.path())?,
             };
