@@ -110,7 +110,7 @@ where
         self.payload.set_timestamp(timestamp)
     }
 
-    fn get_timestamp(&self) -> Option<P::Timestamp> {
+    fn get_timestamp(&self) -> P::Timestamp {
         self.payload.get_timestamp()
     }
 }
@@ -134,12 +134,12 @@ mod tests {
     struct StampedPayload {
         normal: Option<u64>,
         membership: Option<Membership<u64, ()>>,
-        timestamp: Option<u64>,
+        timestamp: u64,
     }
 
     impl fmt::Display for StampedPayload {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            write!(f, "normal={:?}, timestamp={:?}", self.normal, self.timestamp)
+            write!(f, "normal={:?}, timestamp={}", self.normal, self.timestamp)
         }
     }
 
@@ -151,7 +151,7 @@ mod tests {
             Self {
                 normal: None,
                 membership: None,
-                timestamp: None,
+                timestamp: 0,
             }
         }
 
@@ -174,10 +174,10 @@ mod tests {
         type Timestamp = u64;
 
         fn set_timestamp(&mut self, timestamp: u64) {
-            self.timestamp = Some(timestamp);
+            self.timestamp = timestamp;
         }
 
-        fn get_timestamp(&self) -> Option<u64> {
+        fn get_timestamp(&self) -> u64 {
             self.timestamp
         }
     }
@@ -187,14 +187,14 @@ mod tests {
     #[test]
     fn test_timestamped_entry_forwards_to_its_payload() {
         let mut entry = Entry::<Clid, _>::new(log_id(1, 2, 5), StampedPayload::normal(3));
-        assert_eq!(None, entry.get_timestamp());
+        assert_eq!(0, entry.get_timestamp(), "the default stands for no timestamp");
 
         entry.set_timestamp(1_000);
-        assert_eq!(Some(1_000), entry.get_timestamp());
-        assert_eq!(Some(1_000), entry.payload.timestamp, "the payload stores it");
+        assert_eq!(1_000, entry.get_timestamp());
+        assert_eq!(1_000, entry.payload.timestamp, "the payload stores it");
         assert_eq!(Some(3), entry.payload.normal, "set_timestamp() keeps the data");
 
         entry.set_timestamp(2_000);
-        assert_eq!(Some(2_000), entry.get_timestamp(), "a later timestamp replaces it");
+        assert_eq!(2_000, entry.get_timestamp(), "a later timestamp replaces it");
     }
 }

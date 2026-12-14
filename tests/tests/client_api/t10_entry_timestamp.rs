@@ -21,17 +21,18 @@ use crate::fixtures::custom_membership::cluster_config;
 use crate::fixtures::timeout;
 use crate::fixtures::ut_harness;
 
-/// A payload that stores application data, a membership and a timestamp in milliseconds.
+/// A payload that stores application data, a membership and a timestamp in milliseconds, `0` if
+/// it has none.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 struct StampedPayload {
     data: Option<String>,
     membership: Option<Membership<u64, ()>>,
-    time_ms: Option<u64>,
+    time_ms: u64,
 }
 
 impl fmt::Display for StampedPayload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "data={:?}, time_ms={:?}", self.data, self.time_ms)
+        write!(f, "data={:?}, time_ms={}", self.data, self.time_ms)
     }
 }
 
@@ -62,10 +63,10 @@ impl Timestamped for StampedPayload {
     type Timestamp = u64;
 
     fn set_timestamp(&mut self, timestamp: u64) {
-        self.time_ms = Some(timestamp);
+        self.time_ms = timestamp;
     }
 
-    fn get_timestamp(&self) -> Option<u64> {
+    fn get_timestamp(&self) -> u64 {
         self.time_ms
     }
 }
@@ -84,7 +85,7 @@ openraft::declare_raft_types!(
 #[derive(Clone)]
 struct Clock {
     time_ms: u64,
-    lasts: Arc<Mutex<Vec<Option<u64>>>>,
+    lasts: Arc<Mutex<Vec<u64>>>,
 }
 
 impl Clock {
@@ -95,15 +96,15 @@ impl Clock {
         }
     }
 
-    fn lasts(&self) -> Vec<Option<u64>> {
+    fn lasts(&self) -> Vec<u64> {
         self.lasts.lock().unwrap().clone()
     }
 }
 
 impl TimestampSource<u64> for Clock {
-    fn now(&mut self, last: Option<&u64>) -> u64 {
-        self.lasts.lock().unwrap().push(last.copied());
-        last.map_or(self.time_ms, |last| self.time_ms.max(*last))
+    fn now(&mut self, last: &u64) -> u64 {
+        self.lasts.lock().unwrap().push(*last);
+        self.time_ms.max(*last)
     }
 
     fn next(&mut self, prev: &u64) -> u64 {
@@ -112,7 +113,7 @@ impl TimestampSource<u64> for Clock {
 }
 
 /// The timestamps of the entries that `node_id` applied, in log order.
-fn applied_timestamps(cluster: &TestCluster<TypeConfig>, node_id: u64) -> Vec<Option<u64>> {
+fn applied_timestamps(cluster: &TestCluster<TypeConfig>, node_id: u64) -> Vec<u64> {
     cluster.applied(node_id).iter().map(|entry| entry.get_timestamp()).collect()
 }
 
@@ -163,23 +164,19 @@ async fn entry_timestamps_do_not_decrease_across_leaders() -> Result<()> {
         }
 
         let first_last = clocks[&1].lasts().first().cloned();
-        assert_eq!(
-            Some(Some(1_010_000)),
-            first_last,
-            "node 1 starts from the time of node 2"
-        );
+        assert_eq!(Some(1_010_000), first_last, "node 1 starts from the time of node 2");
     }
 
     tracing::info!("--- every node applies the same timestamps, which never decrease");
     {
         let want = vec![
-            None,            // the membership entry that the fixture stores before the nodes start
-            Some(1_000_000), // the blank entry of node 0
-            Some(1_000_000), // a
-            Some(1_010_000), // the blank entry of node 2
-            Some(1_010_000), // b
-            Some(1_010_000), // the blank entry of node 1
-            Some(1_010_000), // c
+            0,         // the membership entry that the fixture stores before the nodes start
+            1_000_000, // the blank entry of node 0
+            1_000_000, // a
+            1_010_000, // the blank entry of node 2
+            1_010_000, // b
+            1_010_000, // the blank entry of node 1
+            1_010_000, // c
         ];
         for node_id in [0, 1, 2] {
             assert_eq!(want, applied_timestamps(&cluster, node_id), "node {node_id}");
@@ -218,11 +215,11 @@ async fn restarted_leader_continues_from_its_last_entry() -> Result<()> {
 
         let first_last = clock.lasts().first().cloned();
         assert_eq!(
-            Some(Some(1_000_000)),
+            Some(1_000_000),
             first_last,
             "the timestamp of entry 2 is the first last"
         );
-        assert_eq!(Some(Some(1_000_000)), applied_timestamps(&cluster, 0).last().cloned());
+        assert_eq!(Some(1_000_000), applied_timestamps(&cluster, 0).last().cloned());
     }
 
     Ok(())

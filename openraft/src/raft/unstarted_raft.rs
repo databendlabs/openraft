@@ -115,7 +115,7 @@ where
     /// struct Clock;
     ///
     /// impl TimestampSource<u64> for Clock {
-    ///     fn now(&mut self, _last: Option<&u64>) -> u64 {
+    ///     fn now(&mut self, _last: &u64) -> u64 {
     ///         0
     ///     }
     ///

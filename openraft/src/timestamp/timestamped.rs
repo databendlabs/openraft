@@ -16,34 +16,36 @@ use crate::timestamp::RaftTimestamp;
 ///
 /// # Examples
 ///
+/// A payload that stores a plain `u64`, whose default `0` stands for no timestamp:
+///
 /// ```
 /// use openraft::timestamp::Timestamped;
 ///
 /// struct MyPayload {
 ///     data: Option<String>,
-///     time_ms: Option<u64>,
+///     time_ms: u64,
 /// }
 ///
 /// impl Timestamped for MyPayload {
 ///     type Timestamp = u64;
 ///
 ///     fn set_timestamp(&mut self, timestamp: u64) {
-///         self.time_ms = Some(timestamp);
+///         self.time_ms = timestamp;
 ///     }
 ///
-///     fn get_timestamp(&self) -> Option<u64> {
+///     fn get_timestamp(&self) -> u64 {
 ///         self.time_ms
 ///     }
 /// }
 ///
 /// let mut payload = MyPayload {
 ///     data: Some("x".to_string()),
-///     time_ms: None,
+///     time_ms: 0,
 /// };
-/// assert_eq!(None, payload.get_timestamp());
+/// assert_eq!(0, payload.get_timestamp());
 ///
 /// payload.set_timestamp(1_000);
-/// assert_eq!(Some(1_000), payload.get_timestamp());
+/// assert_eq!(1_000, payload.get_timestamp());
 /// assert_eq!(Some("x"), payload.data.as_deref());
 /// ```
 ///
@@ -61,12 +63,12 @@ pub trait Timestamped {
     #[since(version = "0.10.3")]
     fn set_timestamp(&mut self, timestamp: Self::Timestamp);
 
-    /// Return the stored timestamp, or `None` if none is stored.
+    /// Return the stored timestamp, or `Self::Timestamp::default()` if none is stored.
     ///
     /// Like [`RaftEntry::get_membership()`], it returns an owned value, so that an implementation
     /// may store the timestamp in another form, such as a protobuf field.
     ///
     /// [`RaftEntry::get_membership()`]: crate::entry::RaftEntry::get_membership
     #[since(version = "0.10.3")]
-    fn get_timestamp(&self) -> Option<Self::Timestamp>;
+    fn get_timestamp(&self) -> Self::Timestamp;
 }

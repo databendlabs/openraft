@@ -11,14 +11,20 @@ use crate::base::OptionalFeatures;
 /// time that all replicas agree on, where its own clock in `apply()` would differ between them.
 /// `PartialOrd` lets a reader keep the greatest timestamp it has seen.
 ///
+/// `Default` is the timestamp of none: an entry that stores no timestamp returns it, and a node
+/// that knows of none passes it to [`TimestampSource::now()`]. It must not be greater than a
+/// timestamp that a source returns, as `0` is not for `u64` milliseconds, so that keeping the
+/// greatest timestamp never keeps it in place of a real one.
+///
 /// The trait is implemented for every type that satisfies its supertraits, such as `u64`
 /// milliseconds since the Unix epoch.
 ///
 /// [`Timestamped::Timestamp`]: crate::timestamp::Timestamped::Timestamp
+/// [`TimestampSource::now()`]: crate::timestamp::TimestampSource::now
 #[since(version = "0.10.3")]
 pub trait RaftTimestamp
-where Self: OptionalFeatures + Debug + Display + Clone + PartialOrd + 'static
+where Self: OptionalFeatures + Debug + Display + Clone + PartialOrd + Default + 'static
 {
 }
 
-impl<T> RaftTimestamp for T where T: OptionalFeatures + Debug + Display + Clone + PartialOrd + 'static {}
+impl<T> RaftTimestamp for T where T: OptionalFeatures + Debug + Display + Clone + PartialOrd + Default + 'static {}
