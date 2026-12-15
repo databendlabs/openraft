@@ -16,6 +16,20 @@ use crate::base::OptionalFeatures;
 /// timestamp that a source returns, as `0` is not for `u64` milliseconds, so that keeping the
 /// greatest timestamp never keeps it in place of a real one.
 ///
+/// `Eq` makes equality reflexive, so a reader can tell the default from a real timestamp, and a
+/// type that holds a timestamp can derive `Eq`. A float is therefore no timestamp, because its
+/// `NaN` does not equal itself:
+///
+/// ```compile_fail,E0277
+/// use openraft::timestamp::RaftTimestamp;
+///
+/// fn timestamp<T>(_: T)
+/// where T: RaftTimestamp {
+/// }
+///
+/// timestamp(1.5_f64);
+/// ```
+///
 /// The trait is implemented for every type that satisfies its supertraits, such as `u64`
 /// milliseconds since the Unix epoch.
 ///
@@ -23,8 +37,8 @@ use crate::base::OptionalFeatures;
 /// [`TimestampSource::now()`]: crate::timestamp::TimestampSource::now
 #[since(version = "0.10.3")]
 pub trait RaftTimestamp
-where Self: OptionalFeatures + Debug + Display + Clone + PartialOrd + Default + 'static
+where Self: OptionalFeatures + Debug + Display + Clone + PartialOrd + Eq + Default + 'static
 {
 }
 
-impl<T> RaftTimestamp for T where T: OptionalFeatures + Debug + Display + Clone + PartialOrd + Default + 'static {}
+impl<T> RaftTimestamp for T where T: OptionalFeatures + Debug + Display + Clone + PartialOrd + Eq + Default + 'static {}
