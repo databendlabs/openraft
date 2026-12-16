@@ -4,7 +4,10 @@ use std::io;
 use std::ops::Bound;
 use std::ops::RangeBounds;
 
+use maplit::btreeset;
+
 use super::RaftLogReaderExt;
+use crate::Membership;
 use crate::OptionalSend;
 use crate::RaftLogReader;
 use crate::StorageError;
@@ -13,6 +16,7 @@ use crate::engine::testing::log_id;
 use crate::entry::RaftEntry;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::EntryOf;
+use crate::type_config::alias::StoredMembershipOf;
 use crate::type_config::alias::VoteOf;
 
 type C = UTConfig;
@@ -68,6 +72,16 @@ fn entry(index: u64) -> EntryOf<C> {
 /// The bounds of a read of only `index`.
 fn only(index: u64) -> (Bound<u64>, Bound<u64>) {
     (Bound::Included(index), Bound::Included(index))
+}
+
+/// The bounds of a read of `[start, end)`.
+fn span(start: u64, end: u64) -> (Bound<u64>, Bound<u64>) {
+    (Bound::Included(start), Bound::Excluded(end))
+}
+
+/// A membership config whose only voter is `index`, so every index has a distinct config.
+fn membership(index: u64) -> Membership<u64, ()> {
+    Membership::new_with_defaults(vec![btreeset! {index}], [])
 }
 
 #[test]
@@ -135,6 +149,53 @@ fn test_lookup_io_error_reads_logs() {
                 assert_eq!(Err(want.clone()), reader.get_log_id(index).await);
                 assert_eq!(vec![only(index)], reader.take_reads(), "index {index}");
             }
+        }
+    });
+}
+
+#[test]
+fn test_last_membership_in_log_reads_backward_64_at_a_time() {
+    C::run(async {
+        let mut reader = MapLogReader::new(0..=100);
+        for index in [2, 90] {
+            let entry = EntryOf::<C>::new_membership(log_id(2, 1, index), membership(index));
+            reader.entries.insert(index, entry);
+        }
+        let found = |index| {
+            Some(StoredMembershipOf::<C>::new(
+                Some(log_id(2, 1, index)),
+                membership(index),
+            ))
+        };
+
+        tracing::info!("log [0, 100], membership entries at 2 and 90: the first read finds 90");
+        {
+            assert_eq!(Ok(found(90)), reader.last_membership_in_log(0..101).await);
+            assert_eq!(vec![span(37, 101)], reader.take_reads());
+        }
+
+        tracing::info!("search again before 90: the second read finds 2");
+        {
+            assert_eq!(Ok(found(2)), reader.last_membership_in_log(0..90).await);
+            assert_eq!(vec![span(26, 90), span(0, 26)], reader.take_reads());
+        }
+
+        tracing::info!("a range without a membership entry is read as given, past the last entry too");
+        {
+            assert_eq!(Ok(None), reader.last_membership_in_log(91..200).await);
+            assert_eq!(vec![span(136, 200), span(91, 136)], reader.take_reads());
+
+            assert_eq!(Ok(None), reader.last_membership_in_log(5..5).await);
+            assert!(reader.take_reads().is_empty(), "an empty range reads nothing");
+        }
+
+        tracing::info!("every read fails: the search reports reading logs");
+        {
+            reader.io_error = Some("disk failed");
+
+            let want = StorageError::<C>::read_logs(C::err_from_error(&io::Error::other("disk failed")));
+            assert_eq!(Err(want), reader.last_membership_in_log(0..101).await);
+            assert_eq!(vec![span(37, 101)], reader.take_reads());
         }
     });
 }

@@ -491,73 +491,67 @@ where
     pub async fn get_membership(&mut self) -> Result<MembershipStateOf<C>, StorageError<C>> {
         let (last_applied, sm_mem) = self.state_machine.applied_state().await.sto_read_sm()?;
 
-        let log_mem = self.last_membership_in_log(last_applied.next_index()).await?;
+        // The state machine holds the membership of the entries up to `last_applied`.
+        let (prev, last) = self.last_two_memberships_in_log(last_applied.next_index()).await?;
         tracing::debug!(
-            "{}: membership_in_sm={:?}, membership_in_log={:?}",
+            "{}: membership_in_sm={:?}, membership_in_log={:?}, {:?}",
             func_name!(),
             sm_mem,
-            log_mem
+            prev,
+            last
         );
 
-        // There 2 membership configs in logs.
-        if log_mem.len() == 2 {
-            return Ok(MembershipStateOf::<C>::new(
-                Arc::new(log_mem[0].clone()),
-                Arc::new(log_mem[1].clone()),
-            ));
-        }
-
-        let effective = if log_mem.is_empty() {
-            sm_mem.clone()
-        } else {
-            log_mem[0].clone()
+        let res = match (prev, last) {
+            // Of two membership entries in the log, the earlier one is committed.
+            (Some(prev), Some(last)) => MembershipStateOf::<C>::new(Arc::new(prev), Arc::new(last)),
+            (None, Some(last)) => MembershipStateOf::<C>::new(Arc::new(sm_mem), Arc::new(last)),
+            (_, None) => MembershipStateOf::<C>::new(Arc::new(sm_mem.clone()), Arc::new(sm_mem)),
         };
-
-        let res = MembershipStateOf::<C>::new(Arc::new(sm_mem), Arc::new(effective));
 
         Ok(res)
     }
 
-    /// Get the last 2 membership configs found in the log.
+    /// Get the last 2 membership configs found in the log, at or after `since_index`, the earlier
+    /// first.
     ///
-    /// This method returns at most membership logs with the greatest log index which is
-    /// `>=since_index`. If no such membership log is found, it returns `None`, e.g., when logs
-    /// are cleaned after being applied.
-    #[tracing::instrument(level = "trace", skip_all)]
+    /// It returns an empty `Vec` if the log holds none there, e.g., when logs are purged after
+    /// being applied.
+    #[since(
+        version = "0.10.3",
+        change = "deprecated, use `RaftLogReaderExt::last_membership_in_log()`"
+    )]
+    #[deprecated(since = "0.10.3", note = "use `RaftLogReaderExt::last_membership_in_log()` instead")]
     pub async fn last_membership_in_log(
         &mut self,
         since_index: u64,
     ) -> Result<Vec<StoredMembershipOf<C>>, StorageError<C>> {
+        let (prev, last) = self.last_two_memberships_in_log(since_index).await?;
+        Ok(prev.into_iter().chain(last).collect())
+    }
+
+    /// Return the last two membership entries in the log at or after `since_index`, the earlier
+    /// first.
+    async fn last_two_memberships_in_log(
+        &mut self,
+        since_index: u64,
+    ) -> Result<(Option<StoredMembershipOf<C>>, Option<StoredMembershipOf<C>>), StorageError<C>> {
         let st = self.log_store.get_log_state().await.sto_read_logs()?;
 
-        let mut end = st.last_log_id.next_index();
-
-        tracing::info!("load membership from log: [{}..{})", since_index, end);
-
         let start = std::cmp::max(st.last_purged_log_id.next_index(), since_index);
-        let step = 64;
+        let end = st.last_log_id.next_index();
 
-        let mut res = vec![];
+        tracing::info!("load membership from log: [{}..{})", start, end);
+
         let mut log_reader = self.log_store.get_log_reader().await;
+        let last = log_reader.last_membership_in_log(start..end).await?;
 
-        while start < end {
-            let step_start = std::cmp::max(start, end.saturating_sub(step));
-            let entries = log_reader.try_get_log_entries(step_start..end).await.sto_read_logs()?;
+        // A membership entry read from the log has a log ID.
+        let Some(last_index) = last.as_ref().and_then(|m| m.log_id().index()) else {
+            return Ok((None, last));
+        };
 
-            for ent in entries.iter().rev() {
-                if let Some(mem) = ent.get_membership() {
-                    let em = StoredMembershipOf::<C>::new(Some(ent.log_id()), mem);
-                    res.insert(0, em);
-                    if res.len() == 2 {
-                        return Ok(res);
-                    }
-                }
-            }
-
-            end = end.saturating_sub(step);
-        }
-
-        Ok(res)
+        let prev = log_reader.last_membership_in_log(start..last_index).await?;
+        Ok((prev, last))
     }
 
     /// Get key-log-ids from the log store.

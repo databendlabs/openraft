@@ -6,11 +6,13 @@ use std::fmt::Debug;
 use std::future::Future;
 use std::io;
 use std::marker::PhantomData;
+use std::ops::Range;
 use std::ops::RangeBounds;
 use std::time::Duration;
 
 use openraft_macros::since;
 
+use crate::LogIdOptionExt;
 use crate::OptionalSend;
 use crate::RaftLogReader;
 use crate::RaftSnapshotBuilder;
@@ -80,6 +82,14 @@ where C: RaftTypeConfig
     /// Proxy method to invoke [`RaftLogReader::limited_get_log_entries`].
     async fn limited_get_log_entries(&mut self, start: u64, end: u64) -> Result<Vec<C::Entry>, io::Error> {
         self.get_log_reader().await.limited_get_log_entries(start, end).await
+    }
+
+    /// Proxy method to invoke [`RaftLogReaderExt::last_membership_in_log`].
+    async fn last_membership_in_log(
+        &mut self,
+        range: Range<u64>,
+    ) -> Result<Option<StoredMembershipOf<C>>, StorageError<C>> {
+        self.get_log_reader().await.last_membership_in_log(range).await
     }
 }
 
@@ -189,48 +199,30 @@ where
         Ok(())
     }
 
-    pub async fn last_membership_in_log_initial(mut store: LS, mut sm: SM) -> Result<(), io::Error> {
-        let membership = StorageHelper::new(&mut store, &mut sm).last_membership_in_log(0).await?;
+    pub async fn last_membership_in_log_initial(mut store: LS, _sm: SM) -> Result<(), io::Error> {
+        let st = store.get_log_state().await?;
+        let range = st.last_purged_log_id.next_index()..st.last_log_id.next_index();
 
-        assert!(membership.is_empty());
+        let membership = store.last_membership_in_log(range).await?;
+
+        assert!(membership.is_none());
 
         Ok(())
     }
 
-    pub async fn last_membership_in_log(mut store: LS, mut sm: SM) -> Result<(), io::Error> {
-        tracing::info!("--- no log, do not read membership from state machine");
-        {
-            apply(&mut sm, [
-                blank_ent_0::<C>(1, 1),
-                membership_ent_0::<C>(1, 2, btreeset! {3,4,5}),
-            ])
-            .await?;
-
-            let mem = StorageHelper::new(&mut store, &mut sm).last_membership_in_log(0).await?;
-
-            assert!(mem.is_empty());
-        }
-
-        // Ensure last_membership_in_log() won't be affected by state machine.
-        tracing::info!("--- membership presents in log, smaller than last_applied, read from log");
+    pub async fn last_membership_in_log(mut store: LS, _sm: SM) -> Result<(), io::Error> {
+        tracing::info!("--- one membership entry at index 1: a range that starts at or before it finds it");
         {
             append(&mut store, [membership_ent_0::<C>(1, 1, btreeset! {1,2,3})]).await?;
 
-            let mem = StorageHelper::new(&mut store, &mut sm).last_membership_in_log(0).await?;
-            assert_eq!(1, mem.len());
-            let mem = mem[0].clone();
-            assert_eq!(&voters::<C>(btreeset! {1, 2, 3}), mem.membership());
-
-            let mem = StorageHelper::new(&mut store, &mut sm).last_membership_in_log(1).await?;
-            assert_eq!(1, mem.len());
-            let mem = mem[0].clone();
-            assert_eq!(&voters::<C>(btreeset! {1, 2, 3}), mem.membership());
-
-            let mem = StorageHelper::new(&mut store, &mut sm).last_membership_in_log(2).await?;
-            assert!(mem.is_empty());
+            for start in [0, 1] {
+                let mem = store.last_membership_in_log(start..2).await?.unwrap();
+                assert_eq!(&Some(log_id_0::<C>(1, 1)), mem.log_id());
+                assert_eq!(&voters::<C>(btreeset! {1, 2, 3}), mem.membership());
+            }
         }
 
-        tracing::info!("--- membership presents in log and > sm.last_applied, read 2 membership entries from log");
+        tracing::info!("--- membership entries at 1 and 3: search again before the last one");
         {
             append(&mut store, [
                 blank_ent_0::<C>(1, 2),
@@ -239,43 +231,38 @@ where
             ])
             .await?;
 
-            let mems = StorageHelper::new(&mut store, &mut sm).last_membership_in_log(0).await?;
-            assert_eq!(2, mems.len());
+            let last = store.last_membership_in_log(0..5).await?.unwrap();
+            assert_eq!(&voters::<C>(btreeset! {7,8,9}), last.membership());
 
-            let mem = mems[0].clone();
-            assert_eq!(&voters::<C>(btreeset! {1,2,3}), mem.membership());
-
-            let mem = mems[1].clone();
-            assert_eq!(&voters::<C>(btreeset! {7,8,9}), mem.membership());
+            let prev = store.last_membership_in_log(0..3).await?.unwrap();
+            assert_eq!(&voters::<C>(btreeset! {1,2,3}), prev.membership());
         }
 
-        tracing::info!(
-            "--- membership presents in log and > sm.last_applied, read from log but since_index is greater than the last"
-        );
+        tracing::info!("--- the range starts after the last membership entry");
         {
-            let mem = StorageHelper::new(&mut store, &mut sm).last_membership_in_log(4).await?;
-            assert!(mem.is_empty());
+            let mem = store.last_membership_in_log(4..5).await?;
+            assert!(mem.is_none());
         }
 
-        tracing::info!("--- 3 memberships in log, only return the last 2 of them");
+        tracing::info!("--- the range ends at a membership entry, which it excludes");
         {
             append(&mut store, [membership_ent_0::<C>(1, 5, btreeset! {10,11})]).await?;
 
-            let mems = StorageHelper::new(&mut store, &mut sm).last_membership_in_log(0).await?;
-            assert_eq!(2, mems.len());
+            let mem = store.last_membership_in_log(0..6).await?.unwrap();
+            assert_eq!(&Some(log_id_0::<C>(1, 5)), mem.log_id());
 
-            let mem = mems[0].clone();
-            assert_eq!(&voters::<C>(btreeset! {7,8,9}), mem.membership());
+            let mem = store.last_membership_in_log(0..5).await?.unwrap();
+            assert_eq!(&Some(log_id_0::<C>(1, 3)), mem.log_id());
 
-            let mem = mems[1].clone();
-            assert_eq!(&voters::<C>(btreeset! {10,11}), mem.membership());
+            let mem = store.last_membership_in_log(2..3).await?;
+            assert!(mem.is_none());
         }
 
         Ok(())
     }
 
-    pub async fn last_membership_in_log_multi_step(mut store: LS, mut sm: SM) -> Result<(), io::Error> {
-        tracing::info!("--- find membership log entry backwards, multiple steps");
+    pub async fn last_membership_in_log_multi_step(mut store: LS, _sm: SM) -> Result<(), io::Error> {
+        tracing::info!("--- find membership log entries backward, multiple steps");
         {
             append(&mut store, [
                 //
@@ -290,13 +277,11 @@ where
 
             append(&mut store, [membership_ent_0::<C>(1, 100, btreeset! {5,6,7})]).await?;
 
-            let mems = StorageHelper::new(&mut store, &mut sm).last_membership_in_log(0).await?;
-            assert_eq!(2, mems.len());
-            let mem = mems[0].clone();
-            assert_eq!(&voters::<C>(btreeset! {3,4,5}), mem.membership());
+            let last = store.last_membership_in_log(0..101).await?.unwrap();
+            assert_eq!(&voters::<C>(btreeset! {5,6,7}), last.membership());
 
-            let mem = mems[1].clone();
-            assert_eq!(&voters::<C>(btreeset! {5,6,7}), mem.membership());
+            let prev = store.last_membership_in_log(0..100).await?.unwrap();
+            assert_eq!(&voters::<C>(btreeset! {3,4,5}), prev.membership());
         }
 
         Ok(())
