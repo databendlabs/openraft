@@ -66,6 +66,9 @@
   `bench-durable-load` ([below](#the-clusters-own-throughput-limit), #2709). Without a flush
   wait streaming stops at about 89,500 in every profile, below one at a time at 100 µs; with the
   1 ms wait and 256 clients it goes 1.4 and 1.7 times as far.
+- **`bench-durable-load`'s CPU per write triples from 16,000 to 20,000 writes/s**, from 64 to 79
+  µs to 242 to 521: its 256 client tasks contend for the lock of the one channel they take
+  arrivals from ([below](#bench-durable-loads-cpu), #2731).
 
 ## What was measured
 
@@ -667,10 +670,61 @@ The driver's cores there are `bench-durable-load`'s plus at most 0.01 of its own
   leader at 3.3 to 4.0 cores. These runs do not show what limits them there.
 - **`bench-durable-load` is not the limit.** Rerun with 16 workers, each 256-client profile's
   saturated step completed −5 to +8% as many writes. Its cores do not follow the load: 0.4 to
-  1.2 below 20,000 writes/s, then 4.4 to 6.1 at 20,000.
+  1.2 below 20,000 writes/s, then 4.4 to 6.1 at 20,000, where its client tasks start to contend
+  for their queue's lock ([below](#bench-durable-loads-cpu)).
 - **1,024 clients need more open files.** Each client holds a connection to the leader, so with
   the default limit of 1,024 the leader exited with "Too many open files" in every profile, at
   12,000 or 16,000 writes/s; `calibrate-limit.sh` raises the limit to 65,536.
+
+### `bench-durable-load`'s CPU
+
+For #2731, [`results/run-profiled.sh`](results/run-profiled.sh) ran `bench-durable-load` with 256
+clients against the `stream` binary, with 100 µs of netem and the 1 ms flush wait, offering 8,000
+to 32,000 writes/s for 20 s, far below the cluster's limit. It ran with 8 Tokio workers and with
+its default, one per CPU of the driver, 20, two rounds, on a seventh c6id.metal, set up as above,
+at `0136ac73`. Each run sampled the generator's threads over 10 s of the measured window, and six
+more runs sampled it with `perf record` at 999 Hz. Every table is in
+[`results/tables-load-cpu.md`](results/tables-load-cpu.md).
+
+| workers | writes/s | µs per write | context switches per write |
+| :-- | --: | --: | --: |
+| 8 | 8,000 to 16,000 | 64 to 77 | 4.2 to 4.8 |
+| 8 | 18,000 | 87 to 105 | 5.3 to 5.9 |
+| 8 | 20,000 | 242 to 256 | 10.1 to 12.0 |
+| 8 | 32,000 | 174 | 7.7 to 7.8 |
+| 20 | 8,000 to 16,000 | 65 to 79 | 4.2 to 4.7 |
+| 20 | 20,000 | 326 to 521 | 12.3 to 20.9 |
+| 20 | 32,000 | 321 to 341 | 12.4 to 13.8 |
+
+µs per write by function, from `perf record`, with 8 workers:
+
+| | 16,000 writes/s | 20,000 writes/s |
+| :-- | --: | --: |
+| locks: `Mutex::lock_contended`, the kernel's futex and spin locks | 4 | 104 |
+| flume, the arrival queue | 2 | 38 |
+| Tokio's scheduler | 8 | 23 |
+| HTTP client: hyper, reqwest | 11 | 12 |
+| JSON, allocation, kernel network | 16 | 13 |
+| other kernel | 14 | 29 |
+| other: libc, the generator's own code | 21 | 23 |
+| total | 76 | 242 |
+
+- **Up to 16,000 writes/s the generator uses 64 to 79 µs per write**, with either worker count:
+  11 µs in its HTTP client, 15 to 16 in JSON, allocation and the kernel's network code, and the
+  rest spread over Tokio, the kernel and its own code.
+- **From 18,000 to 20,000 writes/s its client tasks contend for the arrival queue's lock.** All
+  256 clients wait for the next arrival in `recv_async()` on one flume channel, and each poll of
+  it takes the channel's mutex. At 20,000 writes/s, 97% of the samples in
+  `Mutex::lock_contended` came from those polls, and the locks took 104 of 242 µs per write, with
+  38 more in flume itself, against 4 and 2 of 76 at 16,000. The losers sleep in the kernel and are
+  woken again, so the context switches per write double. At 18,000 writes/s some runs were past
+  the step: the profiled one with 8 workers, at 212 µs per write, and one of the two rounds with
+  20, at 305.
+- **More workers make it worse.** With 20 workers the kernel's futex and spin locks alone took
+  101 µs per write at 20,000 writes/s, and the generator used 326 to 521 µs per write.
+- **Past the step the cost per write falls again**, to 174 µs with 8 workers at 32,000 writes/s,
+  because the cores stay about the same, 4.8 to 5.6, while the writes grow. A queue per client
+  task, or a channel whose receive takes no lock, would avoid the contention; neither was tried.
 
 ## Why a lone write is slow
 
@@ -830,9 +884,9 @@ names one.
   search ran one round, with steps 16,000 writes/s apart at the top.
 - **Why closing a WAL chunk stalls writes.** The stall matched each node's chunk close within
   1 ms in one rerun; its steps were not traced.
-- **What `bench-durable-load`'s CPU goes to.** It used 417 to 508 µs per write at about 21,000
-  writes/s with its default worker count in the 1- and 256-client rows, and its cores jump at
-  20,000 writes/s with 8 workers; the runs do not split it.
+- **`bench-durable-load` without the queue contention.** Its client tasks contend for one
+  channel's lock from 18,000 to 20,000 writes/s ([above](#bench-durable-loads-cpu)); a generator
+  without that lock was not built.
 - **A cap that adapts.** Each run kept one cap; a cap that follows the load or the round trip was
   not tried.
 - **Flush waits with other client counts.** The sweeps ran 16 clients, which the 750 µs and 1 ms
@@ -938,6 +992,21 @@ VARIANTS="base c1-one" TURBOSTAT=1 ./run-lone.sh /mnt/nvme3/wake/lone 3
 python3 analyze_wake.py /mnt/nvme3/wake > tables-wake.md
 VARIANTS=base IDLE_TRACE=1 ./run-lone.sh /mnt/nvme3/lone-trace 2
 python3 analyze_lone_idle.py /mnt/nvme3/lone-trace base 1 2 > tables-lone-idle.md
+```
+
+The load generator's CPU of #2731 needs `~/bin/stream` as above; round 1's runs at 12,000, 20,000
+and 24,000 writes/s also ran `perf record`:
+
+```sh
+for r in 1 2; do for t in 8 default; do for o in 8000 12000 16000 18000 20000 22000 24000 32000; do
+    p=0; [ $r = 1 ] && case $o in 12000|20000|24000) p=1 ;; esac
+    ./run-profiled.sh /mnt/nvme3/load-cpu/r$r stream=$HOME/bin/stream 100 default 256 $o $t load $p
+done; done; done
+for o in 12000 16000 18000 20000 24000; do
+    ./run-profiled.sh /mnt/nvme3/load-sym stream=$HOME/bin/stream 100 default 256 $o 8 load 1
+done
+./run-profiled.sh /mnt/nvme3/load-sym stream=$HOME/bin/stream 100 default 256 20000 default load 1
+cd /mnt/nvme3 && python3 ~/analyze_load_cpu.py load-cpu/r1 load-cpu/r2 --symbols load-sym > tables-load-cpu.md
 ```
 
 On the host, `post-2648.sh` waited for the grid to finish, and the C6 control was analyzed by hand
