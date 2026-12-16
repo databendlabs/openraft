@@ -37,6 +37,10 @@
   500 µs of netem, appends arrived 197 µs apart and 50 µs grouped few; 200 µs halved the syncs
   for 6% and 15%. With 2 in flight, whose requests already carried 2.5 to 4.8 entries, each wait
   raised the p50 by 4 to 71% for at most 8% less CPU, and 500 µs fell behind the load at 100 µs.
+  At 1,250 to 12,489 writes/s ([below](#at-other-write-rates), #2727), a wait just above the
+  gap between a follower's appends saved 11 to 18% of the CPU per write for 6 to 13% more p50;
+  shorter waits added their length, and with 16 clients 750 µs and 1 ms fell behind at 12,489
+  writes/s. The 500 µs wait's 24 to 61 ms p99 there is writes queued in the driver.
 - **The request and the reply take 28 to 150 µs each beyond netem** at p50: HTTP, JSON and, for
   the request, the follower's intake. The request takes 43 to 48 µs with 16 clients, 98 to
   150 µs with one.
@@ -555,6 +559,74 @@ histogram buckets 3 to 6% apart; the traced p50 is exact.
   fell behind in every round, completing 9,213 to 9,906 of 12,489 writes/s at a p50 of 109 to
   113 ms.
 
+### At other write rates
+
+For #2727, [`results/run-cap.sh`](results/run-cap.sh) ran the 16-client rows with 64 in flight
+again on a sixth c6id.metal, set up as above, at `76cc54f6`: three paced rates per delay, flush
+waits of 0 to 1,000 µs, three rounds, the rates and waits interleaved. The highest rate of each
+delay is the grid's, as above. netem added 103 to 107 and 507 to 508 µs each way. Those rows
+matched #2711's within 2% of traced p50, except the 500 µs wait at 100 µs of netem, 11% higher.
+Every table is in [`results/tables-wait-rates.md`](results/tables-wait-rates.md). The gap below
+is the time between a follower's appends when each request carries one write.
+
+Each wait's traced p50 / CPU per write against no wait, medians of the rounds:
+
+| netem | writes/s | gap | 50 µs | 100 µs | 200 µs | 500 µs | 750 µs | 1,000 µs |
+| --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| 100 µs | 3,000 | 333 µs | +18% / +0% | +27% / −1% | +49% / −6% | +53% / −14% | +92% / −17% | +89% / −19% |
+| 100 µs | 6,000 | 167 µs | +19% / −6% | +21% / −9% | +30% / −14% | +58% / −18% | +87% / −21% | +108% / −24% |
+| 100 µs | 12,489 | 80 µs | +7% / −9% | +12% / −11% | +19% / −15% | +87% / −20% | behind | behind |
+| 500 µs | 1,250 | 800 µs | +6% / −7% | +9% / −18% | +16% / −26% | +39% / −29% | +58% / −5% | +47% / −6% |
+| 500 µs | 2,500 | 400 µs | +8% / −5% | +12% / −5% | +19% / −4% | +13% / −18% | +33% / −21% | +49% / −22% |
+| 500 µs | 5,064 | 197 µs | +9% / −6% | +11% / −11% | +6% / −16% | +19% / −21% | +33% / −25% | +32% / −26% |
+
+Follower syncs per write, median of the rounds and both followers:
+
+| netem | writes/s | 0 µs | 50 µs | 100 µs | 200 µs | 500 µs | 750 µs | 1,000 µs |
+| --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| 100 µs | 3,000 | 1.00 | 1.00 | 1.00 | 0.86 | 0.50 | 0.33 | 0.25 |
+| 100 µs | 6,000 | 1.00 | 0.75 | 0.60 | 0.45 | 0.25 | 0.18 | 0.14 |
+| 100 µs | 12,489 | 0.78 | 0.40 | 0.32 | 0.22 | 0.09 | 0.06 | 0.06 |
+| 500 µs | 1,250 | 1.00 | 1.00 | 1.00 | 1.00 | 0.92 | 0.63 | 0.52 |
+| 500 µs | 2,500 | 1.00 | 1.00 | 1.00 | 1.00 | 0.50 | 0.37 | 0.33 |
+| 500 µs | 5,064 | 1.00 | 0.94 | 0.69 | 0.50 | 0.29 | 0.20 | 0.17 |
+
+- **A wait well below the gap adds its length and groups little.** At 3,000 writes/s and
+  100 µs of netem, 50 and 100 µs left 1.00 syncs per write, and the follower flush took 211 and
+  259 µs at p50 against 108 without a wait; at 1,250 and 2,500 writes/s with 500 µs of netem,
+  waits up to 200 µs did the same. Each wait cost about 50 µs beyond its length, the default
+  timer slack of a Linux thread. Appends do not arrive evenly, so at higher rates a wait below
+  the gap still grouped some: 50 µs gave 0.75 syncs per write at 6,000 writes/s and 0.40 at
+  12,489.
+- **A wait just above the gap saved the most CPU per latency.** 200 µs at 5,064 writes/s and
+  500 µs of netem halved the syncs for 6% more p50 and 16% less CPU per write, and 500 µs at
+  2,500 for 13% and 18%. At 12,489 writes/s and 100 µs, 100 µs cut the CPU by 11% for 12%. At
+  3,000 and 6,000 writes/s with 100 µs of netem every wait that saved CPU raised the p50 by 19%
+  or more, because a wait is a larger part of a 540 µs write than of a 1,340 µs one.
+- **Longer waits save less for more.** Above the gap a sync covered about 1 + wait / gap appends:
+  with the 1 ms wait, 4.00 at 3,000 writes/s and 7.08 to 7.30 at 6,000. Going from 500 µs to 1 ms
+  cut the CPU per write by 5 and 6 more points at those rates, for 36 and 50 more points of p50.
+- **750 µs and 1 ms fall behind at 12,489 writes/s and 100 µs of netem.** They completed 10,558
+  to 10,776 and 9,022 to 9,178 writes/s, at a p50 of 96 to 117 ms. Traced, a write took 1,334 and
+  1,588 µs at p50, above 1,281 µs, 16 / 12,489 s, the most a write may take on average for 16
+  clients to keep up.
+- **The 500 µs wait's tail is the driver's queue, not a WAL chunk.** At 12,489 writes/s and
+  100 µs of netem its p99 was 33.6 to 60.8 ms over the sweep's rounds, and 24.1 to 52.4 ms in
+  three more rounds that recorded every write. In those, the writes over 5 ms came in 6 to 9
+  bursts per run, and they waited in the driver's queue: a write's p99 from its scheduled
+  arrival to its dispatch was 23 to 50 ms, from dispatch to response 1.38 to 1.44 ms. A write
+  took 969 to 1,021 µs on average, so the 16 clients were 76 to 80% busy, and the queue reached
+  422 to 684 writes. These runs do not show what slowed the writes at the start of each burst.
+  No node created a second WAL chunk file, so #2732's stall played no part.
+- **At 1,250 writes/s and 500 µs of netem, 100 to 500 µs cut the CPU per write by 18 to 29%**,
+  with 0.92 to 1.00 syncs per write, and 750 µs and 1 ms by 5 to 6%. At that rate the no-wait
+  row used 884 µs per write, against 582 at 5,064 writes/s, and varied from 817 to 984 µs
+  between rounds; these runs do not show where the saving comes from.
+
+Four runs of the first round failed because a node could not bind its port, which an outgoing
+connection had taken; `host-setup.sh` now reserves the nodes' ports, and the four ran again after
+the sweep.
+
 ## The cluster's own throughput limit
 
 For #2709, [`results/calibrate-limit.sh`](results/calibrate-limit.sh) ran the search of
@@ -695,8 +767,9 @@ weighted by busy time over 20 s, where recorded.
   20,000 writes/s with 8 workers; the runs do not split it.
 - **A cap that adapts.** Each run kept one cap; a cap that follows the load or the round trip was
   not tried.
-- **Flush waits at other loads.** The sweep ran 16 clients at one paced rate per delay; how the
-  best wait moves with the write rate, and waits between 500 µs and 1 ms, were not measured.
+- **Flush waits with other client counts.** The sweeps ran 16 clients, which the 750 µs and 1 ms
+  waits held below 12,489 writes/s; other counts were not run. Nor do the runs show where the
+  500 µs wait's slow bursts start, or where the CPU saving at 1,250 writes/s comes from.
 - **What lowers the clock, and what keeping a core out of C1E and C6 costs.** The slow writes
   need every core of the socket able to idle in C1E or C6; which part of the processor then
   lowers the clock, and how much power one core kept in C1 draws, was not measured. Nor was what
@@ -752,6 +825,17 @@ The flush-wait sweep needs `~/openraft` at `458f0426` or later and its node bina
 WAITS="0 50 100 200 500" CAPS="2 64" BINARY=~/openraft/benchmarks/durable/target/release/bench-durable-node \
     ./run-cap.sh /mnt/nvme3/rw 3
 python3 analyze_cap.py /mnt/nvme3/rw --waits 0 50 100 200 500 --caps 2 64 > tables-wait.md
+```
+
+The rows at other rates need `~/openraft` at `76cc54f6` or later; the tail runs record every
+write:
+
+```sh
+B=~/openraft/benchmarks/durable/target/release/bench-durable-node
+WAITS="0 50 100 200 500 750 1000" CAPS=64 RATES_100="3000 6000 12489" RATES_500="1250 2500 5064" \
+    BINARY=$B ./run-cap.sh /mnt/nvme3/rw 3
+HISTORY=1 TRACED=0 DELAYS=100 WAITS=500 CAPS=64 BINARY=$B ./run-cap.sh /mnt/nvme3/rw-tail 3
+python3 analyze_wait.py /mnt/nvme3/rw /mnt/nvme3/rw-tail > tables-wait-rates.md
 ```
 
 The cluster's own limit needs `~/bin/seq` and `~/bin/stream` as above, and `~/openraft` at the

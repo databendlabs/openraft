@@ -82,6 +82,10 @@ delay each way and 16 clients unless noted,
   200 µs raised the p50 by 4 to 71% for 1 to 8% less CPU, and 500 µs, with 100 µs of delay, fell
   behind the load. With 100 µs of delay, 2 in flight without a wait had the p50 of 64 in flight
   with 50 µs, at 21% less CPU per write.
+- With 64 in flight at 1,250 to 12,489 writes/s, a wait well below the gap between appends
+  grouped little and added its own length plus about 50 µs. A wait just above the gap halved the
+  syncs and saved 11 to 18% of the CPU per write for 6 to 13% more p50. With 16 clients at
+  12,489 writes/s and 100 µs of delay, 750 µs and 1 ms fell behind the load.
 - With 256 or 1,024 clients streaming, the cluster saturated at 89,285 to 89,597 writes/s without
   a wait and at 92,421 to 103,444 with the 1 ms default.
 
@@ -90,10 +94,12 @@ Which wait suits which load:
 - **One request in flight per follower, few in flight, or one client:** no wait. Each request
   already carries what arrived while the previous one was out, and a lone write waits the whole
   wait.
-- **Many requests in flight, latency first:** a wait about as long as the gap between a
-  follower's appends: 50 to 100 µs at 12,489 writes/s, 200 µs at 5,064. It saved 9 to 15% of the
-  CPU per write for 6 to 11% more p50 in these runs.
-- **The most writes per second:** the 1 ms default.
+- **Many requests in flight, latency first:** a wait a little longer than the gap between a
+  follower's appends, which is about one second over the write rate: 100 µs at 12,489 writes/s,
+  200 µs at 5,064, 500 µs at 2,500. It saved 11 to 18% of the CPU per write for 6 to 13% more
+  p50 in these runs. A shorter wait adds latency and saves little.
+- **The most writes per second:** the 1 ms default, with enough clients in flight. Each write then
+  takes over 1 ms, so 16 clients offered 12,489 writes/s completed only 9,022 to 9,178.
 
 The examples keep the default. To sync without waiting:
 
