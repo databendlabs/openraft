@@ -14,8 +14,10 @@
   and on the SSD the followers' `F_FULLFSYNC` was 87% of a write.
 - The exception: with 16 clients paced at 4,200 writes/s on the RAM disk, v0.10.2 and main use
   5 to 6% more CPU per write than v0.10.0, 109 and 110 µs against 104, with ranges that do not
-  overlap. Their service time is the same. The other rows do not show it, and the runs do not
-  show which change between v0.10.0 and v0.10.2 causes it.
+  overlap. Their service time is the same. The other rows do not show it. Three commits add 4.5
+  of the 5 µs ([below](#which-commits-cost-the-16-client-cpu), #2733): elections at their deadline
+  (`312e8500d`), mostly undone by `12e9db7e2`, a follower's last leader contact in the server
+  metrics (`04cf76af6`), and the apply stages joined by channels (`1f7e72232`).
 
 ## What was compared
 
@@ -121,12 +123,55 @@ completed in the measured window. The writes/s ranges overlap in every row: on t
 11,981, 11,133 to 11,901 and 11,296 to 11,792. On the SSD, 16 clients completed about 37 writes/s
 each at a service p50 of 20 ms; 256 clients completed 20 times as many at 22 ms.
 
+## Which commits cost the 16-client CPU
+
+For #2733, [`results/bisect-step.sh`](results/bisect-step.sh) ran `git bisect` on the RAM-disk row
+with 16 clients at 4,200 writes/s, on the same Mac, set up as above, with the load average at 1.6
+to 5.5. Each step built its commit and ran it, the good end and v0.10.2 four rounds, interleaved,
+then marked it by which side of the two ends' medians its median lay. A step within a quarter of
+the gap from the middle got four more rounds; a bug skipped them until the second bisection's
+sixth step, so those steps were marked by the side alone. Five rounds of v0.10.0 and v0.10.2 first showed the gap
+again: 104.0 to 105.0 µs per write against 108.1 to 118.1. Every run is in
+[`results/tables-bisect.md`](results/tables-bisect.md).
+
+| commit | what it does | µs per write, before → after |
+| :-- | :-- | --: |
+| `312e8500d` | starts elections at their deadline instead of on ticks | 105.0 → 108.0 |
+| `12e9db7e2` | wakes a deadline notifier only when its deadline moves earlier | 108.7 → 106.2 |
+| `04cf76af6` | exposes a follower's last leader contact in the metrics | 106.4 → 108.2 |
+| `1f7e72232` | runs the apply stages as tasks joined by channels | 108.5 → 110.1 |
+
+Medians of six rounds against the commit's parent; for `12e9db7e2`, of four rounds against
+`312e8500d`, with v0.10.0 at 105.1. For the three commits that add CPU, the ranges of commit and
+parent do not overlap. The first bisection found `312e8500d`. Most of its cost was gone at
+`12e9db7e2`, three days later, so a second bisection from `12e9db7e2` to v0.10.2 found
+`04cf76af6`. Its steps also rose from 107.5 µs at `6ba7a2161` to 110.6 at `8e2546e4f`, and a third
+bisection over the 7 commits between them found `1f7e72232`. Together they add about 4.5 µs per
+write.
+
+- **`312e8500d` lets a node elect on time without a ticker.** A deadline notifier task wakes the
+  core when an election may be due. At this commit each move of the deadline woke that task to
+  re-arm its timer, and each AppendEntries moves a follower's deadline later. `12e9db7e2` wakes
+  it only for an earlier deadline. About 1 µs is left, 106.2 against v0.10.0's 105.1. RaftCore
+  still sets the deadline in every round of its loop, but main without that call used 109.5 µs
+  per write against 110.2, inside the ranges, so these runs do not show where the rest goes.
+- **`04cf76af6` tells an application when a follower last heard from its leader.** Every accepted
+  AppendEntries refreshes `last_leader_contact`, so `RaftServerMetrics`, which otherwise changes
+  only with the server state, now changes with every append. Each change wakes the step-down
+  watcher, which copies the metrics. Main built with the field left `None` in
+  `RaftServerMetrics` used 108.6 µs per write against 111.2. Keeping the field in `RaftMetrics`
+  only would remove the cost; it changes the public `RaftServerMetrics`, so it is not done here.
+- **`1f7e72232` keeps reading later entries from delaying a ready apply.** The state machine
+  worker's intake, log read and apply become three tasks, so each command crosses two channels
+  between tasks. This example's in-memory state machine applies in microseconds, so the overlap
+  gains nothing here and only the hand-offs show. The commit asks for a fresh comparison of the
+  stages; one with a slow `apply()` would show what they buy.
+
 ## What these numbers do not show
 
 - **A real network or a server disk.** All three nodes share one Mac's CPUs and loopback; the SSD's
   `F_FULLFSYNC` is slower than a server NVMe drive's fsync.
-- **Which commit costs the 16-client CPU.** A bisection between v0.10.0 and v0.10.2 on that row
-  would find it; each step takes about 3 minutes.
+- **What `1f7e72232` buys with a slow state machine.** The bisection ran the in-memory one only.
 - **Reads, faults, slow state machines and streaming transports.** The workload writes only, with
   no fault, to an in-memory state machine, over the example's one-request-at-a-time transport.
   The 2026-11-17 report compares v0.10.0 and main with a slow `apply()`; the 2026-12-10 report
@@ -159,3 +204,30 @@ python3 $R/analyze-releases.py /tmp/releases > $R/tables.md
 
 `run-releases.py` takes the SSD directory from `--ssd`, `/tmp/openraft-releases-ssd` by default,
 and the RAM disk from `--ram`. The 105 runs take about 26 minutes.
+
+The bisection needs the RAM disk above, a worktree to build in, and in
+`/tmp/openraft-releases/bin` `bench-durable-load` at `5ea4841c5` and each end, named by its
+commit:
+
+```sh
+R=$PWD/benchmarks/reports/2026-12-12-v0.10.0-v0.10.2-main/results
+W=/tmp/openraft-bisect B=/tmp/openraft-releases/bin E=examples/raft-kv-log-wal-sm-mem
+mkdir -p $B && cp $R/run-releases.py /tmp/openraft-releases/
+git worktree add --detach $W 5ea4841c5 && cd $W
+cargo +nightly-2026-11-20 build --release --manifest-path benchmarks/durable/Cargo.toml --bin bench-durable-load
+cp benchmarks/durable/target/release/bench-durable-load $B/load
+for v in v0.10.0 v0.10.2; do
+    git checkout -q $v && cargo +nightly-2026-11-20 build --release --manifest-path $E/Cargo.toml
+    cp $E/target/release/raft-kv-log-wal-sm-mem $B/$(git rev-parse --short=9 HEAD)
+done
+git bisect start v0.10.2 v0.10.0 && git bisect run bash $R/bisect-step.sh && git bisect reset
+git bisect start v0.10.2 12e9db7e2
+GOOD_BIN=12e9db7e2 STEPS=steps2 git bisect run bash $R/bisect-step.sh && git bisect reset
+git bisect start 8e2546e4f 6ba7a2161
+GOOD_BIN=6ba7a2161 STEPS=steps3 git bisect run bash $R/bisect-step.sh && git bisect reset
+python3 $R/analyze-bisect.py /tmp/openraft-releases > $R/tables-bisect.md
+```
+
+The second and third bisections take their good end's build from a step of the one before. The
+comparisons against parents run `run-releases.py` on the same row with the builds named in
+`tables-bisect.md`.
