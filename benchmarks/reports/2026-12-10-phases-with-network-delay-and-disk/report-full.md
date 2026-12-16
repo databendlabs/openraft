@@ -47,7 +47,10 @@
   run at a lower clock and take 3 to 5 times as long. Disabling only C6 did not help, because the
   idle cores then used C1E. With C1E and C6 disabled, on every CPU or on just one core, a lone
   write took 523 to 538 µs at p50, below 16 clients' 594 to 597. The scheduler and the Tokio
-  runtime are not the cause.
+  runtime are not the cause. A core wakes at 800 MHz once every core of its socket has idled for
+  200 to 400 µs, and most wakes then take 0.5 to 1.5 ms to reach 3.5 GHz
+  ([below](#the-clock-after-an-idle-gap), #2728). Keeping one core in C1 cost 10 to 11 W on the
+  loaded package, and 92 W on the idle host, whose packages it kept out of package C6.
 - **raft-log's default 1 ms flush wait is the largest part of every row that keeps it**: it holds
   each follower append 1.14 to 1.15 ms before its sync, and the request in flight with it. The
   sync itself took 89 to 187 µs at p50.
@@ -682,6 +685,70 @@ weighted by busy time over 20 s, where recorded.
   were slow, and 91 to 99 with 16 clients. The grid's one-client values above were measured with
   C1E and C6 enabled, so they include the slow writes.
 
+### The clock after an idle gap
+
+For #2728, the scripts below ran on a sixth c6id.metal, set up as above, at `76cc54f6`, with
+nothing else running unless noted. [`results/wake_probe.rs`](results/wake_probe.rs) sleeps for a
+gap with `clock_nanosleep`, then times slices of a fixed loop. A slice's speed is 1.00 at the
+3.5 GHz the loop reached after 200 ms of spinning, and 0.23 at 800 MHz, the processor's lowest
+clock. Every CPU's frequency request, `IA32_HWP_REQUEST`, asked for 3.5 GHz as both minimum and
+maximum. Bit 1 of `MSR_POWER_CTL`, which the plan on #2728 suspected, was 0
+([`results/wake-settings.txt`](results/wake-settings.txt)).
+[`results/analyze_wake.py`](results/analyze_wake.py) computes
+[`results/tables-wake.md`](results/tables-wake.md).
+
+[`results/run-wake.sh`](results/run-wake.sh) ran the probe on CPU 20 under these variants, two
+rounds each:
+
+| variant | change | slice 0's p50 speed, gaps of 300 µs to 10 ms |
+| :-- | :-- | --: |
+| `base` | none | 0.22–0.23 |
+| `no-c6` | C6 disabled on every CPU | 0.23 |
+| `epb0` | `IA32_ENERGY_PERF_BIAS` 0, performance, on every CPU | 0.22–0.23 |
+| `c1-other` | C1E and C6 disabled on one core of the other socket | 0.22–0.23 |
+| `c1-one` | C1E and C6 disabled on one core of the probe's socket | 0.95–1.00 |
+| `c1` | C1E and C6 disabled on every CPU | 1.00 |
+| `spin` | the probe spins through the gap | 1.00 |
+
+With a 100 µs gap every variant started at 1.00.
+
+- **After 300 µs or more of sleep, a core wakes at 800 MHz.** Slice 0, the first 5 µs, ran at
+  0.22 to 0.23 at p50 after gaps of 300 µs to 10 ms, and at 1.00 after 100 µs.
+- **It stays slow for 0.5 to 1.5 ms.** After a gap of 1 or 5 ms, 26 to 31% of the wakes reached
+  0.6 speed within 100 µs, 59 to 61% after 500 to 1,000 µs, and 11 to 13% after 1,000 to
+  2,000 µs.
+- **The socket's activity decides, not the core's own state.** One core of the probe's socket
+  kept out of C1E and C6 removed the slow start; one core of the other socket did not. With C6
+  disabled the idle CPUs waited in C1E, and the start stayed slow. An energy bias of 0 changed
+  nothing. Throughout, the frequency request stayed at 3.5 GHz.
+- **Another core that ran recently keeps the clock up.** A thread spinning 2 ms on another core
+  of the socket kept the probe's slice 0 at 1.00 when it stopped 0 to 200 µs before the
+  wake, and at 0.23 when it stopped 400 µs or more before. With socket 1's idle events traced
+  ([`results/run-idle-trace.sh`](results/run-idle-trace.sh), the probe on CPU 40, while #2727's
+  sweep ran on socket 0), 96% of the wakes that came 0 to 100 µs after another CPU of the
+  socket stopped running reached 0.6 speed within 100 µs, against 24 to 34% of those 200 µs or
+  more after. Socket 1's other activity, mostly CPUs 33 and 96 running about 6,000 times per
+  second for 5 to 6 µs each, made some wakes fast by chance.
+- **A lone write is fast more often after a short idle, but not only then.** With node 0's idle
+  events traced in two runs of the one-client row
+  ([`results/tables-lone-idle.md`](results/tables-lone-idle.md)), the 237 and 238 writes sent
+  less than 200 µs after node 0's previous activity were 7 to 14% slow in a run with 33% slow
+  writes, and 35 to 76% in a run with 94%. After 200 µs or more, 28 to 53% and 74 to 97% were.
+  The two runs differ more than the idle times explain.
+- **Keeping one core in C1 costs about 10 W under this load.** During the one-client row,
+  package 0, which holds the nodes and the driver, drew 112 W with every idle state enabled and
+  122 to 124 W with C1E and C6 disabled on one of its cores; it reached no package C-state in
+  either. On the idle host the same on one core of each socket raised the two packages from 121
+  to 213 W and kept them out of package C6, where they otherwise spent 80% of the time. Every
+  CPU in C1 drew 278 W, and every CPU polling 437 W.
+- **This host repeated #2710's row:** 61 to 72% of the one-client writes were slow over three
+  rounds with every idle state enabled, and 0 to 1% with one core in C1.
+
+So the clock falls once every core of the socket has idled for 200 to 400 µs in C1E or C6,
+against a request of 3.5 GHz, whether or not the package reaches a package C-state. These runs
+do not show which unit of the processor lowers it; none of the counters readable on this host
+names one.
+
 ## What these numbers do not show
 
 - **A real network.** netem delays packets on loopback by a fixed time, 3 and 8 µs above its
@@ -697,10 +764,10 @@ weighted by busy time over 20 s, where recorded.
   not tried.
 - **Flush waits at other loads.** The sweep ran 16 clients at one paced rate per delay; how the
   best wait moves with the write rate, and waits between 500 µs and 1 ms, were not measured.
-- **What lowers the clock, and what keeping a core out of C1E and C6 costs.** The slow writes
-  need every core of the socket able to idle in C1E or C6; which part of the processor then
-  lowers the clock, and how much power one core kept in C1 draws, was not measured. Nor was what
-  makes one write slow and the next fast within a run.
+- **Which part of the processor lowers the clock.** The clock falls once every core of the
+  socket has idled for 200 to 400 µs ([above](#the-clock-after-an-idle-gap)); no counter on
+  this host shows which unit decides it, or why, after the same idle time, one lone-write run
+  had 41% slow writes and the next 96%.
 - **Exact remainders for every part.** netem and the flush worker are subtracted per write; the
   other phases are percentiles of their own, so their p50s do not add up to the write's.
 - **The raw output.** The traces and histories are not committed; the grid's are 1.3 GB
@@ -771,6 +838,21 @@ The lone-write runs need `~/openraft` at `29f4a7b1` or later; `host-setup.sh` in
 TURBOSTAT=1 ./run-lone.sh /mnt/nvme3/lone 3      # every variant, three rounds
 python3 analyze_lone.py /mnt/nvme3/lone > tables-lone.md
 python3 analyze_lone.py --hops /mnt/nvme3/lone >> tables-lone.md
+```
+
+The clock probes of #2728 need `rustc` and `msr-tools`, and no other load on the host; the idle
+trace needs ftrace at `/sys/kernel/tracing`:
+
+```sh
+sudo apt-get install -y msr-tools && sudo modprobe msr
+rustc -O --edition 2021 wake_probe.rs -o ~/wake_probe
+./run-wake.sh /mnt/nvme3/wake/wake 2             # the variants and gaps, two rounds
+./run-wake-extra.sh /mnt/nvme3/wake              # time to the full clock, another core, power
+./run-idle-trace.sh /mnt/nvme3/wake/itrace 40 5000 1500
+VARIANTS="base c1-one" TURBOSTAT=1 ./run-lone.sh /mnt/nvme3/wake/lone 3
+python3 analyze_wake.py /mnt/nvme3/wake > tables-wake.md
+VARIANTS=base IDLE_TRACE=1 ./run-lone.sh /mnt/nvme3/lone-trace 2
+python3 analyze_lone_idle.py /mnt/nvme3/lone-trace base 1 2 > tables-lone-idle.md
 ```
 
 On the host, `post-2648.sh` waited for the grid to finish, and the C6 control was analyzed by hand

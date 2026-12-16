@@ -1,0 +1,32 @@
+== cpu
+CPU(s):                                  128
+Model name:                              Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz
+Socket(s):                               2
+CPU(s) scaling MHz:                      32%
+NUMA node0 CPU(s):                       0-31,64-95
+NUMA node1 CPU(s):                       32-63,96-127
+microcode	: 0xd000433
+== intel_idle
+N N 9 N N 0  N
+force_irq_on ibrs_off max_cstate no_acpi no_native states_off table use_acpi
+state0 POLL latency=0 residency=0 disable=0 desc=CPUIDLE CORE POLL IDLE
+state1 C1 latency=1 residency=1 disable=0 desc=MWAIT 0x00
+state2 C1E latency=4 residency=4 disable=0 desc=MWAIT 0x01
+state3 C6 latency=170 residency=600 disable=0 desc=MWAIT 0x20
+== cpufreq
+driver intel_pstate governor performance min 800000 max 3500000 cpuinfo_min 800000 cpuinfo_max 3500000
+performance
+active
+0
+== MSRs, cpu 0 and cpu 64
+0x1FC cpu0=0000001a00840058 cpu64=0000001a00840058
+0xE2 cpu0=0000000014008402 cpu64=0000000014008402
+0x770 cpu0=0000000000000001 cpu64=0000000000000001
+0x771 cpu0=0000000008081d23 cpu64=0000000008081d23
+0x774 cpu0=0000000000002323 cpu64=0000000000002323
+0x1B0 cpu0=0000000000000006 cpu64=0000000000000006
+0x1A0 cpu0=0000000000850089 cpu64=0000000000850089
+0x620 cpu0=0000000000000818 cpu64=0000000000000818
+0x621 cpu0=000000001fff0016 cpu64=000000001fff0016
+== RAPL
+intel-rapl intel-rapl:0 intel-rapl:0:0 intel-rapl:1 intel-rapl:1:0

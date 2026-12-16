@@ -22,8 +22,11 @@
 #   c1-one     C1E and C6 disabled on one core only, the last of the driver's
 #   max-freq   every CPU's lowest allowed frequency raised to its highest, idle states unchanged
 #   sched      base, with `perf sched record` over 5 s of the measured window
-# With TURBOSTAT=1, turbostat records each CPU's busy time, clock and idle-state residency for 20 s
-# of the measured window. The node binary is ~/openraft's; the driver runs on the other 10 cores
+# With TURBOSTAT=1, turbostat records each CPU's busy time, clock and idle-state residency, and each
+# package's power, for 20 s of the measured window. With IDLE_TRACE=1, ftrace records every idle
+# entry and exit and every task switch of NUMA node 0's CPUs over the whole run, on the monotonic
+# clock: <run>-idle.txt.zst holds the time, s, the state, 4294967295 for an exit, and the CPU of
+# each idle event; <run>-switch.txt.zst the time, the CPU and the name of the task switched in. The node binary is ~/openraft's; the driver runs on the other 10 cores
 # of NUMA node 0. Each run's report, write_trace.py summary and, for sched, `perf sched latency`
 # stay in <out-dir>. A finished run is skipped, so the script can be restarted; each round probes
 # netem again, so a restart replaces the earlier rounds' probes.
@@ -50,6 +53,17 @@ lscpu -p=CPU,CORE,NODE | grep -v '^#' | awk -F, '$3 == 0 {
         for (s = 0; s < 3; s++) {c = ""; for (i = s * 7; i < s * 7 + 7; i++) c = c (c == "" ? "" : ",") cpus[order[i]]; print c}}' \
     >"$out/cpu-sets.txt"
 { read -r node_cpus; read -r driver_cpus; read -r set1; read -r set2; read -r set3; } <"$out/cpu-sets.txt"
+# ftrace's tracing_cpumask for NUMA node 0, and for every CPU: 32-bit hex words, the highest first.
+cpu_mask() {
+    lscpu -p=CPU,NODE | grep -v '^#' | python3 -c '
+import sys
+cpus = [tuple(map(int, l.strip().split(","))) for l in sys.stdin]
+bits = sum(1 << c for c, node in cpus if sys.argv[1] == "all" or node == int(sys.argv[1]))
+words = [(bits >> (32 * i)) & 0xffffffff for i in range((max(c for c, _ in cpus) + 32) // 32)]
+print(",".join(f"{w:08x}" for w in reversed(words)))' "$1"
+}
+node0_mask=$(cpu_mask 0)
+all_mask=$(cpu_mask all)
 printf '#!/bin/sh\nexec taskset -c %s %s "$@"\n' "$node_cpus" "$B" >"$out/node-shared"
 cat >"$out/node-own" <<EOF
 #!/bin/sh
@@ -128,15 +142,37 @@ run() {
     [ "$variant" = max-freq ] && min_freq max
     if [ "${TURBOSTAT:-0}" = 1 ]; then
         (sleep $((warmup + 5)) && sudo turbostat --quiet --interval 1 --num_iterations 20 \
-            --show Package,CPU,Busy%,Bzy_MHz,C1%,C1E%,C6%,Pkg%pc2,Pkg%pc6,UncMHz --out "$out/$name-turbostat.txt" >/dev/null 2>&1) &
+            --show Package,CPU,Busy%,Bzy_MHz,C1%,C1E%,C6%,Pkg%pc2,Pkg%pc6,UncMHz,PkgWatt,RAMWatt --out "$out/$name-turbostat.txt" >/dev/null 2>&1) &
     fi
     if [ "$variant" = sched ]; then
         (sleep $((warmup + 10)) && sudo perf sched record -a -o "$out/$name.perf" -- sleep 5 >/dev/null 2>&1) &
+    fi
+    local T=/sys/kernel/tracing
+    if [ "${IDLE_TRACE:-0}" = 1 ]; then
+        sudo sh -c "echo 0 > $T/tracing_on; echo > $T/trace; echo mono > $T/trace_clock; echo 16384 > $T/buffer_size_kb"
+        sudo sh -c "echo $node0_mask > $T/tracing_cpumask; echo 1 > $T/events/power/cpu_idle/enable"
+        sudo sh -c "echo 1 > $T/events/sched/sched_switch/enable; echo 1 > $T/tracing_on"
     fi
     echo "$(date -u +%T) $name"
     taskset -c "$driver_cpus" "$PY" $P/process_profile.py --binary "$binary" "${opts[@]}" --output "$out/$name" \
         >"$out/$name.log" 2>&1 || echo "FAILED $name: $(tail -1 "$out/$name.log")"
     wait
+    if [ "${IDLE_TRACE:-0}" = 1 ]; then
+        sudo sh -c "echo 0 > $T/tracing_on; echo 0 > $T/events/power/cpu_idle/enable; echo 0 > $T/events/sched/sched_switch/enable"
+        sudo cat $T/trace >"$out/$name.trace"
+        awk '/cpu_idle:/ {
+            t = $0; sub(/.*\] [^ ]* +/, "", t); split(t, a, ":")
+            s = $0; sub(/.*state=/, "", s); split(s, b, " ")
+            c = $0; sub(/.*cpu_id=/, "", c)
+            print a[1], b[1], c}' "$out/$name.trace" | zstd -q -T0 >"$out/$name-idle.txt.zst"
+        awk '/sched_switch:/ {
+            c = $0; sub(/^[^[]*\[/, "", c); sub(/\].*/, "", c)
+            t = $0; sub(/.*\] [^ ]* +/, "", t); split(t, a, ":")
+            n = $0; sub(/.*next_comm=/, "", n); sub(/ next_pid=.*/, "", n); gsub(/ /, "_", n)
+            print a[1], c + 0, n}' "$out/$name.trace" | zstd -q -T0 >"$out/$name-switch.txt.zst"
+        rm -f "$out/$name.trace"
+        sudo sh -c "echo > $T/trace; echo 1408 > $T/buffer_size_kb; echo $all_mask > $T/tracing_cpumask"
+    fi
     [ -n "$states" ] && idle_states 0 "$states" "$state_cpus"
     [ "$variant" = max-freq ] && min_freq min
     for node in 1 2 3; do sudo rm -rf "${disks[$((node - 1))]:?}/$name-n$node"; done
