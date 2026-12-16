@@ -65,7 +65,10 @@
 - **The cluster itself saturates at 55,695 to 103,530 writes/s**, measured with
   `bench-durable-load` ([below](#the-clusters-own-throughput-limit), #2709). Without a flush
   wait streaming stops at about 89,500 in every profile, below one at a time at 100 µs; with the
-  1 ms wait and 256 clients it goes 1.4 and 1.7 times as far.
+  1 ms wait and 256 clients it goes 1.4 and 1.7 times as far. Neither 89,500 nor 103,000 is a
+  limit: there a WAL chunk close's stall first refused 5% of a step's writes
+  ([below](#where-the-search-stops), #2730). Without chunk closes, streaming kept up with
+  150,000 writes/s, and with the 1 ms wait the 256 clients stopped it at about 138,000.
 
 ## What was measured
 
@@ -664,13 +667,58 @@ The driver's cores there are `bench-durable-load`'s plus at most 0.01 of its own
   86,284 to 103,438 without a wait and from 55,695 to 90,750 with it. Streaming gained at most
   12%.
 - **Seven profiles of both transports stop between 102,888 and 103,530 writes/s**, with the
-  leader at 3.3 to 4.0 cores. These runs do not show what limits them there.
+  leader at 3.3 to 4.0 cores. The stall of a WAL chunk close stops them there, and the four
+  streamed profiles without a wait at 89,285 to 89,597 ([below](#where-the-search-stops)).
 - **`bench-durable-load` is not the limit.** Rerun with 16 workers, each 256-client profile's
   saturated step completed −5 to +8% as many writes. Its cores do not follow the load: 0.4 to
   1.2 below 20,000 writes/s, then 4.4 to 6.1 at 20,000.
 - **1,024 clients need more open files.** Each client holds a connection to the leader, so with
   the default limit of 1,024 the leader exited with "Too many open files" in every profile, at
   12,000 or 16,000 writes/s; `calibrate-limit.sh` raises the limit to 65,536.
+
+### Where the search stops
+
+For #2730, `calibrate-limit.sh` searched four of these profiles again, on a seventh c6id.metal,
+set up as above, at `0136ac73`: with `seq` and `stream`, steps of 1,000 or 2,000 writes/s, three
+rounds. [`results/run-profiled.sh`](results/run-profiled.sh) then offered more for 20 s, with the
+leader's threads sampled; and a node with 8 Mi records per chunk instead of 1 Mi, so that no
+chunk closes, ran the search and 20 s runs again. Every table is in
+[`results/tables-limit-fine.md`](results/tables-limit-fine.md).
+
+| profile | saturated writes/s, #2709 / finer steps | completed in 20 s past it, at offered | without chunk closes |
+| :-- | --: | --: | --: |
+| `seq`, no wait, 1,024 clients | 103,530 / 93,575–93,713 | 119,581 at 128,000 | |
+| `stream`, no wait, 256 clients | 89,289 / 83,846–84,108 | 104,700 at 112,000 | 150,001–150,010 at 150,000 |
+| `stream`, 1 ms wait, 256 clients | 103,125 / 91,998–92,006 | | 136,797–138,734 at 140,000–150,000 |
+| `stream`, no wait, 1,024 clients, 500 µs | 89,597 / 84,645–84,733 | | |
+
+100 µs of netem unless noted.
+
+- **Neither plateau is a limit of the cluster.** In #2709's search, the seven profiles near
+  103,000 writes/s first completed under 95% of an offer at the 112,000 step, and the four near
+  89,300 at the 96,000 step. With finer steps the same profiles stopped lower, at 83,846 to
+  93,713 writes/s, each within 0.3% over three rounds. Offered more for 20 s, the cluster
+  completed more, while the full queue refused 5.9 to 6.6% of every offer from 88,000 writes/s
+  with `stream` and from 100,000 with `seq`.
+- **The refused writes are the chunk-close stall of #2732.** Without chunk closes the streamed
+  profile without a wait refused none of 112,000 to 150,000 writes/s. With them a chunk closed every 8 to 10 s at these rates, and
+  writes then waited up to 270 to 390 ms over 0.6 to 0.8 s while the queue refused what
+  arrived. In runs of #2732's instrumented node at 96,000 to 128,000 writes/s, each close left
+  847,051 to 895,610 evictable payloads, which raft-log 0.4.8 evicted in 206 to 311 ms per node.
+  A search step offers writes for 8 s after a 3 s warmup, so a step that holds a close loses
+  more than the 5% it may.
+- **Without chunk closes the streamed cluster kept up with 150,000 writes/s without a wait**,
+  the highest offer: every step of both rounds completed it, at a p50 of 1,114 µs and a p99 of
+  3.1 to 3.7 ms, and 20 s runs refused no write. The leader used 5.3 cores there, none of its
+  threads over 0.34 of one.
+- **With the 1 ms wait the 256 clients stop it at about 138,000 writes/s.** It completed every
+  offer up to 130,000, then 136,797 to 138,734. Each client has one write in flight, and a write
+  took 1.84 ms at p50 from its dispatch, so 256 clients send about 139,000 writes/s at most; the
+  rest waited in the queue, 7.3 ms at p50. The leader used 4.7 cores, none of its threads over 0.30.
+- **The bounded eviction of drmingdrmer/raft-log#3 helps at 96,000 writes/s and hurts at
+  128,000.** In 20 s runs at main it refused 2.8 to 3.9% of 96,000 writes/s, against 5.9 to 6.0%
+  with 0.4.8, 5.3 to 5.5% of 112,000 against 6.1 to 6.2%, and 8.4 to 8.6% of 128,000 against 6.6
+  to 6.9%: after each close its inserts stayed slower for 1.5 to 2 s, at a p99 of about 22 ms.
 
 ## Why a lone write is slow
 
@@ -826,8 +874,9 @@ names one.
 
 - **A real network.** netem delays packets on loopback by a fixed time, 3 and 8 µs above its
   setting; there is no NIC, jitter or loss, and the three nodes share one host's CPUs.
-- **What limits the cluster near 103,000 writes/s**, and how much the saturated rates vary: the
-  search ran one round, with steps 16,000 writes/s apart at the top.
+- **The cluster's limit without chunk closes.** Without a wait it kept up with 150,000 writes/s,
+  the highest offer, and with the 1 ms wait its 256 clients limited it; more clients or a higher
+  offer were not run.
 - **Why closing a WAL chunk stalls writes.** The stall matched each node's chunk close within
   1 ms in one rerun; its steps were not traced.
 - **What `bench-durable-load`'s CPU goes to.** It used 417 to 508 µs per write at about 21,000
@@ -938,6 +987,44 @@ VARIANTS="base c1-one" TURBOSTAT=1 ./run-lone.sh /mnt/nvme3/wake/lone 3
 python3 analyze_wake.py /mnt/nvme3/wake > tables-wake.md
 VARIANTS=base IDLE_TRACE=1 ./run-lone.sh /mnt/nvme3/lone-trace 2
 python3 analyze_lone_idle.py /mnt/nvme3/lone-trace base 1 2 > tables-lone-idle.md
+```
+
+The finer search of #2730 needs `~/bin/seq` and `~/bin/stream` as above; the runs at main need a
+node built with drmingdrmer/raft-log#3 at `~/bin/fix`, and one at `~/bin/big` whose
+`benchmarks/durable/src/wal.rs` sets `log_config.wal.chunk_max_records` to `Some(8 << 20)` and
+`chunk_max_size` to `Some(8 << 30)`:
+
+```sh
+hi="90000 92000 94000 96000 98000 100000 102000 104000 106000 108000 110000 112000"
+lo="82000 83000 84000 85000 86000 87000 88000 89000 90000 91000 92000 93000 94000 96000"
+for r in 1 2 3; do
+    o=/mnt/nvme3/limit2/r$r
+    BINARIES="seq=$HOME/bin/seq" DELAYS=100 WAITS=0 CLIENTS=1024 OFFERED="$hi" ./calibrate-limit.sh $o
+    BINARIES="stream=$HOME/bin/stream" DELAYS=100 WAITS=0 CLIENTS=256 OFFERED="$lo" ./calibrate-limit.sh $o
+    BINARIES="stream=$HOME/bin/stream" DELAYS=100 WAITS=default CLIENTS=256 OFFERED="$hi" ./calibrate-limit.sh $o
+    BINARIES="stream=$HOME/bin/stream" DELAYS=500 WAITS=0 CLIENTS=1024 OFFERED="$lo" ./calibrate-limit.sh $o
+done
+for o in 88000 94000 100000 106000 112000 120000 128000; do
+    ./run-profiled.sh /mnt/nvme3/prof seq=$HOME/bin/seq 100 0 1024 $o 8 leader 1
+done
+for o in 80000 84000 88000 92000 96000 104000 112000; do
+    ./run-profiled.sh /mnt/nvme3/prof stream=$HOME/bin/stream 100 0 256 $o 8 leader 1
+done
+stock=$HOME/openraft/benchmarks/durable/target/release/bench-durable-node
+for r in 1 2; do for o in 96000 112000 128000; do for pair in stock=$stock fix=$HOME/bin/fix; do
+    EXTRA_OPTS="--history-every 8 --history-capacity 400000" KEEP_HISTORY=1 \
+        ./run-profiled.sh /mnt/nvme3/plateau/r$r $pair 100 0 256 $o 8 leader 0
+done; done; done
+o="90000 95000 100000 105000 110000 115000 120000 125000 130000 140000 150000"
+for r in 1 2; do for w in 0 default; do
+    BINARIES="big=$HOME/bin/big" DELAYS=100 WAITS=$w CLIENTS=256 OFFERED="$o" ./calibrate-limit.sh /mnt/nvme3/limit-big/r$r
+done; done
+for o in 112000 128000 150000; do ./run-profiled.sh /mnt/nvme3/prof-big big=$HOME/bin/big 100 0 256 $o 8 leader 1; done
+for o in 120000 150000; do for t in leader follower; do
+    ./run-profiled.sh /mnt/nvme3/prof-big big=$HOME/bin/big 100 default 256 $o 8 $t 1
+done; done
+python3 analyze_limit_fine.py /mnt/nvme3 > tables-limit-fine.md
+python3 plateau.py /mnt/nvme3/plateau/r*/d100-*-leader       # the last section of tables-limit-fine.md
 ```
 
 On the host, `post-2648.sh` waited for the grid to finish, and the C6 control was analyzed by hand
