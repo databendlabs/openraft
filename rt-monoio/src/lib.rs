@@ -25,10 +25,13 @@
 //!       which [`MpscSender::downgrade`](openraft_rt::MpscSender::downgrade) needs.
 //!
 //!    `Oneshot` uses the oneshot channel of `local_sync`.
-//! 4. Unlike `openraft-rt-compio`, this crate cannot spin for a window before blocking. Monoio's
-//!    `block_on` loop blocks in its driver as soon as no task is ready, and fires timers only
-//!    there, so a task kept ready to delay the blocking would also delay every timer, such as
-//!    Raft's heartbeats and election timeouts.
+//! 4. This adapter uses Monoio's normal parking behavior. When the ready queue empties, Monoio
+//!    parks in its driver. Keeping a task ready to spin would keep the loop on `submit()`, which
+//!    does not advance timers and would delay Raft's heartbeats and election timeouts.
+//!
+//!    An idle runtime uses no CPU to spin, but work that arrives after it parks pays the cost of
+//!    waking the thread. That cost depends on the host and can dominate short handoffs on some
+//!    VMs. For an opt-in spin window that still services timers, use `openraft-rt-compio`.
 //!
 //! [`Raft`]: https://docs.rs/openraft/latest/openraft/raft/struct.Raft.html
 
