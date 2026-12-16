@@ -409,6 +409,29 @@ class WriteTraceCapacityTest(unittest.TestCase):
                 self.parse(Path(directory), "--write-trace", "--write-trace-capacity", "0")
             self.assertIn("capacities and keys must be positive", self.error)
 
+    def test_a_trace_read_has_a_deadline_for_its_capacity(self):
+        def read(capacity, request_timeout=5):
+            with tempfile.TemporaryDirectory() as directory:
+                args = types.SimpleNamespace(write_trace=True, write_trace_capacity=capacity,
+                                             request_timeout=request_timeout)
+                deadlines = []
+
+                def api(node, path, deadline=None):
+                    deadlines.append(deadline - time.monotonic())
+                    return {"steps": [], "dropped": 0}
+
+                cluster = types.SimpleNamespace(args=args, nodes={1: {}}, api=api, output=Path(directory),
+                                                wait=lambda check, label: check())
+                report = {}
+                profile.write_traces(cluster, report)
+                self.assertAlmostEqual(report["write_trace"]["read_timeout_seconds"], deadlines[0], delta=1)
+                return deadlines[0]
+
+        self.assertAlmostEqual(600_472 * 16 * 10e-6, read(600_472), delta=1,
+                               msg="a 16-client run of run-lone.sh holds 600,472 writes")
+        self.assertAlmostEqual(5, read(16_384), delta=1, msg="a small trace keeps --request-timeout")
+        self.assertAlmostEqual(30, read(16_384, request_timeout=30), delta=1)
+
 
 class AppendMaxInFlightTest(unittest.TestCase):
     parse = NodeDataDirTest.parse

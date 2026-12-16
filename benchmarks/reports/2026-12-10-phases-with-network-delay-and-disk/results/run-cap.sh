@@ -67,8 +67,7 @@ run() {
     if [ "$traced" = 1 ]; then
         seconds=10
         local writes=$((rate * (warmup + seconds + drain) * 12 / 10 + 1000))
-        opts+=(--write-trace --write-trace-capacity "$writes" --history-every 1 --history-capacity "$writes"
-            --request-timeout 20)
+        opts+=(--write-trace --write-trace-capacity "$writes" --history-every 1 --history-capacity "$writes")
     fi
     if [ "$traced" = 0 ] && [ "${HISTORY:-0}" = 1 ]; then
         local writes=$((rate * (warmup + seconds + drain) * 12 / 10 + 1000))

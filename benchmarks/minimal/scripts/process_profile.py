@@ -37,6 +37,10 @@ BACKENDS = ("wal", "rocks")
 LOCAL_NODES = (1, 2, 3)
 DURABLE_NODE = ROOT / "benchmarks/durable/target/release/bench-durable-node"
 DURABLE_LOAD = ROOT / "benchmarks/durable/target/release/bench-durable-load"
+# `STEPS_PER_WRITE` of benchmarks/durable/src/write_trace.rs: the steps a node keeps per write of
+# `--write-trace-capacity`.
+WRITE_TRACE_STEPS_PER_WRITE = 16
+WRITE_TRACE_READ_SECONDS_PER_STEP = 10e-6
 
 
 class AvailabilityError(RuntimeError):
@@ -1485,12 +1489,30 @@ def write_traces(cluster, report):
     """Save each node's write steps, on the host's monotonic clock, to write-trace.json."""
     if not getattr(cluster.args, "write_trace", False):
         return
-    traces = {node: cluster.wait(lambda: cluster.api(node, "/benchmark/write_trace"), f"node {node} write trace")
-              for node in cluster.nodes}
+    timeout = write_trace_timeout(cluster.args)
+    traces, seconds = {}, {}
+    for node in cluster.nodes:
+        start = time.monotonic()
+        traces[node] = cluster.wait(lambda: cluster.api(node, "/benchmark/write_trace",
+                                                        deadline=time.monotonic() + timeout),
+                                    f"node {node} write trace")
+        seconds[node] = round(time.monotonic() - start, 3)
     (cluster.output / "write-trace.json").write_text(json.dumps(traces) + "\n")
     report["write_trace"] = {"file": "write-trace.json",
                              "steps": {node: len(trace["steps"]) for node, trace in traces.items()},
-                             "dropped": {node: trace["dropped"] for node, trace in traces.items()}}
+                             "dropped": {node: trace["dropped"] for node, trace in traces.items()},
+                             "read_timeout_seconds": timeout, "read_seconds": seconds}
+
+
+def write_trace_timeout(args):
+    """The deadline of one read of a node's write trace, which can outlast `--request-timeout`.
+
+    A node keeps at most `WRITE_TRACE_STEPS_PER_WRITE` steps per write of its capacity. Reading
+    and decoding a trace took 1.4 µs per step on an M1 Max and 2.9 µs on a c6id.metal; this
+    allows `WRITE_TRACE_READ_SECONDS_PER_STEP`, so that a slower host's full trace is read in time.
+    """
+    steps = args.write_trace_capacity * WRITE_TRACE_STEPS_PER_WRITE
+    return max(args.request_timeout, steps * WRITE_TRACE_READ_SECONDS_PER_STEP)
 
 
 def server_metadata(cluster, report):

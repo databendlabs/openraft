@@ -855,7 +855,9 @@ the reply's encoding, the transport and its decoding; and `apply_to_response` in
 machine and the `/write` handler's wake-up. Its docstring defines each part.
 
 With `--write-trace-capacity N`, 16,384 by default, each node keeps at most 16 × N steps and its
-runtime stats the newest N log ranges, warmup included.
+runtime stats the newest N log ranges, warmup included. The driver gives each node's trace read
+10 µs per step it can hold, and at least `--request-timeout`, so a large trace does not need a
+longer `--request-timeout`, which also bounds each write.
 `write_trace.py` refuses a run in which a node dropped steps, or kept no `persisted` range for
 the first measured write, and names the limit to raise; it counts the writes it could not
 match by the step they lack.

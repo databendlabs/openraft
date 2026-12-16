@@ -8,9 +8,7 @@
 # Each round runs each variant of $VARIANTS once, all of them by default, one client at 200
 # writes/s unless noted:
 #   base       as run-2648.sh: the three nodes share 22 cores of NUMA node 0, 16 Tokio workers each
-#   c16        16 clients at 12,489 writes/s, the paced rate of the grid; its requests may take 20 s,
-#              because reading its leader's trace of 600,000 writes can take longer than the 5 s
-#              default
+#   c16        16 clients at 12,489 writes/s, the paced rate of the grid
 #   w1         one Tokio worker per node, --server-workers 1
 #   own-cores  each node pinned to its own 7 of those 22 cores
 #   poll       every CPU idle state but POLL disabled, so that an idle CPU spins
@@ -117,7 +115,7 @@ run() {
     local clients=1 rate=200 binary=$out/node-shared
     local extra=()
     case $variant in
-        c16) clients=16 rate=12489 extra+=(--request-timeout 20) ;;
+        c16) clients=16 rate=12489 ;;
         w1) extra+=(--server-workers 1) ;;
         own-cores) binary=$out/node-own ;;
     esac
