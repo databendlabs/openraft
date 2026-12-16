@@ -25,7 +25,9 @@
   per write; a lone write gains little** ([below](#with-1-and-256-clients), #2708). With one
   client nothing waits for a request in flight, and the traced p50 changed by −5 to 0%. Without a
   flush wait the streamed 256-client runs stalled for up to 194 ms twice, each time when a node's
-  raft-log closed its first WAL chunk.
+  raft-log closed its first WAL chunk. raft-log then evicted the chunk's 540,000 to 570,000 cached
+  payloads in one call, holding the log ([below](#why-a-chunk-close-stalls-writes), #2732);
+  evicting at most 8 per insert, drmingdrmer/raft-log#3, removed the stall.
 - **Capping the requests in flight trades that latency back for CPU**
   ([below](#with-fewer-requests-in-flight), #2696). With 100 µs of netem and no flush wait, 2 in
   flight gave a p50 of 721 µs, against 688 with 64 and 885 one at a time, at the CPU per write of
@@ -449,8 +451,9 @@ Python driver's 266 in the grid.
   leader's held 319 MB, under the 1 GiB size limit. raft-log writes a record per entry and per
   commit update, and here the commit, which needs a follower's sync, advances in steps of 2.3 to
   2.5 entries. No other row of this run stalled: its traced runs last 20 s, and its other
-  untraced rows sync once per 10 to 50 entries or, with one client, write 6,000 entries. These
-  runs do not show which step of closing the chunk takes the time.
+  untraced rows sync once per 10 to 50 entries or, with one client, write 6,000 entries. The
+  stall is raft-log's next append evicting the closed chunk's cached payloads
+  ([below](#why-a-chunk-close-stalls-writes)).
 
 ## With fewer requests in flight
 
@@ -822,14 +825,51 @@ against a request of 3.5 GHz, whether or not the package reaches a package C-sta
 do not show which unit of the processor lowers it; none of the counters readable on this host
 names one.
 
+## Why a chunk close stalls writes
+
+For #2732, [`results/run-stall.sh`](results/run-stall.sh) reran #2708's streamed 256-client row
+with 100 µs of netem and no flush wait, untraced, on a seventh c6id.metal, set up as above, at
+`0136ac73`. The nodes ran
+copies of chunked-wal 0.2.5, raft-log 0.4.8 and `log-wal` that
+[`results/instrument_stall.py`](results/instrument_stall.py) changes to log the time of each step
+of a chunk close, of each slow flush batch, `append_and_apply()` call and eviction, and of each
+slow hold of `log-wal`'s write lock. [`results/sample_stall.py`](results/sample_stall.py) sampled
+every node's threads, their kernel stacks and the disks every 10 ms. Every table is in
+[`results/tables-stall.md`](results/tables-stall.md).
+
+- **Closing the chunk is fast.** In every round, each node closed its first chunk of 1,048,576
+  records, 320 to 334 MB, 29.4 to 31.0 s after the clients started, and
+  `try_close_full_chunk()` took 143 to 221 µs, most of it creating the next chunk's file and
+  syncing the directory.
+- **The next append evicts the closed chunk's payloads at once.** raft-log caches each payload
+  until its chunk is closed and synced, because a cache miss reads only closed chunks, so the cache
+  grew past its 100,000-entry limit to the whole chunk. Once the close was synced, the next
+  `append_and_apply()` evicted 541,849 to 569,872 entries in one call, in 137 to 178 ms, while
+  `log-wal` held its write lock: that node's appends and log reads waited. In three rounds its
+  longest `append_and_apply()` took 123 to 173 ms, the 100 ms window after the leader's close had a
+  p99 of 177 to 192 ms, and the full queue refused 4,290 to 5,106 of 651,840 writes. Meanwhile the flush worker idled and one Tokio
+  worker ran on its CPU the whole time.
+- **The stall grows with the chunk.** With 262,144 records per chunk, each node's four closes
+  stalled its appends for 20 to 32 ms, and no write was refused.
+- **Evicting at most 8 entries per insert removes it.** drmingdrmer/raft-log#3 bounds each
+  insert's eviction, so a backlog drains over the next inserts, 7 more than each adds. In three
+  interleaved rounds of uninstrumented nodes, raft-log 0.4.8 refused 3,858 to 4,761 writes and its
+  slowest write took 180 to 188 ms, 29.3 s after the start; with the fix no write was refused, and
+  the slowest 100 ms window was the first, while the clients connect. With 16 evictions per
+  insert the instrumented nodes' longest `append_and_apply()` took 5.4 ms.
+
+Past saturation the backlog is larger. In #2730's runs offered 96,000 to 128,000 writes/s, each
+close left 847,051 to 895,610 evictable entries, which 0.4.8 evicted in 206 to 311 ms; with the
+bound, the inserts stayed slower for 1.5 to 2 s, at a p99 of about 22 ms.
+
 ## What these numbers do not show
 
 - **A real network.** netem delays packets on loopback by a fixed time, 3 and 8 µs above its
   setting; there is no NIC, jitter or loss, and the three nodes share one host's CPUs.
 - **What limits the cluster near 103,000 writes/s**, and how much the saturated rates vary: the
   search ran one round, with steps 16,000 writes/s apart at the top.
-- **Why closing a WAL chunk stalls writes.** The stall matched each node's chunk close within
-  1 ms in one rerun; its steps were not traced.
+- **raft-log with the bounded eviction in a release.** The rows ran raft-log 0.4.8; the fix ran
+  from a local build of drmingdrmer/raft-log#3.
 - **What `bench-durable-load`'s CPU goes to.** It used 417 to 508 µs per write at about 21,000
   writes/s with its default worker count in the 1- and 256-client rows, and its cores jump at
   20,000 writes/s with 8 workers; the runs do not split it.
@@ -938,6 +978,26 @@ VARIANTS="base c1-one" TURBOSTAT=1 ./run-lone.sh /mnt/nvme3/wake/lone 3
 python3 analyze_wake.py /mnt/nvme3/wake > tables-wake.md
 VARIANTS=base IDLE_TRACE=1 ./run-lone.sh /mnt/nvme3/lone-trace 2
 python3 analyze_lone_idle.py /mnt/nvme3/lone-trace base 1 2 > tables-lone-idle.md
+```
+
+The chunk-close runs of #2732 need the instrumented node at `~/bin/inst`, and for the fix a node
+built with drmingdrmer/raft-log#3 at `~/bin/fix`, each patched into a worktree of `~/openraft`:
+
+```sh
+git -C ~/openraft worktree add --detach ~/w-stall
+python3 instrument_stall.py ~/.cargo/registry/src/index.crates.io-*/ ~/patched ~/w-stall
+cargo build --release --manifest-path ~/w-stall/benchmarks/durable/Cargo.toml --bin bench-durable-node
+cp ~/w-stall/benchmarks/durable/target/release/bench-durable-node ~/bin/inst
+for r in 1 2 3; do ./run-stall.sh /mnt/nvme3/stall base-r$r; done
+./run-stall.sh /mnt/nvme3/stall quarter-r1 262144
+./run-stall.sh /mnt/nvme3/stall evict-r1
+for r in 1 2 3; do EVICT=16 ./run-stall.sh /mnt/nvme3/stall bounded-r$r; done
+for r in 1 2 3; do
+    BIN=~/openraft/benchmarks/durable/target/release/bench-durable-node ./run-stall.sh /mnt/nvme3/stall2 stock-r$r
+    BIN=~/bin/fix ./run-stall.sh /mnt/nvme3/stall2 fix-r$r
+done
+cd /mnt/nvme3 && python3 ~/analyze_stall.py stall/*/ stall2/*/    # the first table of tables-stall.md
+python3 ~/stall_timeline.py stall/*/ stall2/*/
 ```
 
 On the host, `post-2648.sh` waited for the grid to finish, and the C6 control was analyzed by hand
