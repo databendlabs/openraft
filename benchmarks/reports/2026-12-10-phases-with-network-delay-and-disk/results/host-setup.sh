@@ -15,6 +15,9 @@ for try in 1 2 3 4 5; do
     [ $try = 5 ] && exit 1
     echo "apt failed, retry $try"; sleep 20
 done
+# process_profile.py's nodes listen on ports 41001 to 43003, inside the ephemeral range; an outgoing
+# connection that took one of them first made a node fail to start with AddrInUse.
+sudo sysctl -q -w net.ipv4.ip_local_reserved_ports=41000-43999
 sudo modprobe sch_netem
 lsmod | grep -q '^sch_netem' && echo "sch_netem loaded"
 
