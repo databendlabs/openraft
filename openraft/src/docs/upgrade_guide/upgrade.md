@@ -33,6 +33,10 @@ A commit message starting with these keywords needs attention:
 - `Raft::build()` returns an `UnstartedRaft`, and `Raft::run()` is no longer public: only
   `UnstartedRaft::run()` starts the node, and it returns the `Raft` handle. Before the start,
   reach the node through `UnstartedRaft::raft()`. `Raft::new()` is unchanged.
+- `StorageHelper::last_membership_in_log()` is deprecated. Call
+  `RaftLogStorageExt::last_membership_in_log()` on the log store instead: it takes the index
+  range to search, `[start, end)`, and returns the last membership entry in it. To find the
+  entry before that one, search again with its index as `end`.
 
 ## Upgrade from v0.10.1 to v0.10.2
 
