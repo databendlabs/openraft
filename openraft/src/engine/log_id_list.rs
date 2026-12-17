@@ -368,29 +368,15 @@ where CLID: RaftCommittedLeaderId
 
         let res = self.key_log_ids.binary_search_by(|log_id| log_id.index().cmp(&index));
 
-        // With last-per-leader, find the entry whose range contains the index
+        // The entry at `i` is the first at or after `index`, and its leader's run holds `index`:
+        // the entry before it ends below `index`, and the first run starts right after the purge
+        // boundary, which `index` is past.
         let i = match res {
-            Ok(i) => i, // Exact match
-            Err(i) => {
-                // i is the first entry where last_index > target
-                // This entry's leader contains the target index
-                if i >= self.key_log_ids.len() {
-                    return None; // Index beyond last log
-                }
-                i
-            }
+            Ok(i) => i,
+            Err(i) if i < self.key_log_ids.len() => i,
+            // Past the last log.
+            Err(_) => return None,
         };
-
-        // Validate: index must be within the range of entry i
-        let range_start = if i == 0 {
-            self.first_index()
-        } else {
-            self.key_log_ids[i - 1].index() + 1
-        };
-
-        if index < range_start {
-            return None;
-        }
 
         Some(RefLogId::new(self.key_log_ids[i].committed_leader_id(), index))
     }
