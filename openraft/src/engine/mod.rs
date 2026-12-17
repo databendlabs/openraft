@@ -92,6 +92,8 @@ mod tests {
     mod trigger_purge_log_test;
 }
 #[cfg(test)]
+mod log_id_list_model_prop_test;
+#[cfg(test)]
 mod log_id_list_prop_test;
 #[cfg(test)]
 mod log_id_list_test;
