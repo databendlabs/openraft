@@ -243,4 +243,6 @@ impl Cursor {
 }
 
 #[cfg(test)]
+mod chunked_entries_prop_test;
+#[cfg(test)]
 mod chunked_entries_test;

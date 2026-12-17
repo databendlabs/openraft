@@ -19,11 +19,11 @@ use crate::type_config::alias::VoteOf;
 const MAX: u64 = u64::MAX;
 
 /// A log of blank entries at `first..=last` that keeps only the default `entries_stream()`, and
-/// records the range of each read.
-struct ChunkLog {
+/// records the range of each read. `chunked_entries_prop_test` uses it too.
+pub(super) struct ChunkLog {
     first: u64,
     last: u64,
-    reads: Vec<RangeInclusive<u64>>,
+    pub(super) reads: Vec<RangeInclusive<u64>>,
     /// Fails the read with this number, counting from 0.
     fail_read: Option<usize>,
     /// Before the read with this number, purges the entries before the given index.
@@ -31,7 +31,7 @@ struct ChunkLog {
 }
 
 impl ChunkLog {
-    fn new(entries: RangeInclusive<u64>) -> Self {
+    pub(super) fn new(entries: RangeInclusive<u64>) -> Self {
         Self {
             first: *entries.start(),
             last: *entries.end(),
@@ -42,7 +42,7 @@ impl ChunkLog {
     }
 
     /// Reads `range` with `entries_stream()`: the index of each entry, or the error message.
-    fn stream<RB>(&mut self, range: RB) -> Vec<Result<u64, String>>
+    pub(super) fn stream<RB>(&mut self, range: RB) -> Vec<Result<u64, String>>
     where RB: RangeBounds<u64> + Clone + Debug + OptionalSend {
         UTConfig::<()>::run(async {
             let stream = self.entries_stream(range).await;
