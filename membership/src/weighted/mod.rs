@@ -6,6 +6,8 @@ mod weighted_quorum_set;
 #[cfg(test)]
 mod weighted_membership_test;
 #[cfg(test)]
+mod weighted_quorum_set_prop_test;
+#[cfg(test)]
 mod weighted_quorum_set_test;
 
 pub use invalid_weights::InvalidWeights;
