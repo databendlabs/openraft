@@ -256,5 +256,12 @@ mod tests {
         let v09 = json.replace(r#","last_timestamp":1000"#, "");
         let got = serde_json::from_str::<SnapshotMeta<TsConfig>>(&v09).unwrap();
         assert_eq!(0, got.last_timestamp);
+
+        // A config without timestamps skips it, as 0.10.2 did.
+        let got = serde_json::from_str::<SnapshotMeta<crate::testing::TestConfig>>(&json).unwrap();
+        assert_eq!(
+            (&meta.last_log_id, &meta.last_membership, &meta.snapshot_id),
+            (&got.last_log_id, &got.last_membership, &got.snapshot_id)
+        );
     }
 }

@@ -375,6 +375,46 @@ mod tests {
         }
     }
 
+    /// A config without timestamps reads the metadata of one with them in a human-readable format,
+    /// skipping `last_timestamp` as 0.10.2 did, so a rolling switch from `NoTimestamp` works there.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn test_snapshot_meta_without_timestamps_reads_one_with_a_timestamp() {
+        use maplit::btreeset;
+
+        use super::SnapshotMeta;
+        use crate::Membership;
+        use crate::StoredMembership;
+        use crate::engine::testing::UTConfig;
+        use crate::engine::testing::log_id;
+        use crate::type_config::alias::CommittedLeaderIdOf;
+        use crate::type_config::alias::MembershipOf;
+        use crate::type_config::alias::SnapshotMetaOf;
+
+        type WithTimestamp = SnapshotMeta<CommittedLeaderIdOf<UTConfig>, MembershipOf<UTConfig>, u64>;
+
+        let with = WithTimestamp {
+            last_log_id: Some(log_id(1, 2, 3)),
+            last_membership: StoredMembership::new(
+                Some(log_id(4, 5, 6)),
+                Membership::new_with_defaults(vec![btreeset! {1,2}], []),
+            ),
+            last_timestamp: 1_000,
+        };
+        let want = SnapshotMetaOf::<UTConfig> {
+            last_log_id: with.last_log_id,
+            last_membership: with.last_membership.clone(),
+            last_timestamp: Default::default(),
+        };
+
+        let json = serde_json::to_string(&with).unwrap();
+        assert!(json.ends_with(r#""last_timestamp":1000}"#), "{json}");
+        assert_eq!(want, serde_json::from_str::<SnapshotMetaOf<UTConfig>>(&json).unwrap());
+
+        let ron = ron::to_string(&with).unwrap();
+        assert_eq!(want, ron::from_str::<SnapshotMetaOf<UTConfig>>(&ron).unwrap(), "{ron}");
+    }
+
     /// Without its timestamp type, `SnapshotMeta` names the metadata of a config without
     /// timestamps, and `Snapshot` its snapshot.
     #[test]
