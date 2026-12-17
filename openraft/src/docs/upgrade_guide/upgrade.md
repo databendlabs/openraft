@@ -42,8 +42,9 @@ A commit message starting with these keywords needs attention:
   carry. `declare_raft_types!` defaults it to `NoTimestamp`, which holds no time, so a config
   declared with the macro needs no change. A `RaftTypeConfig` written by hand adds
   `type Timestamp = openraft::impls::NoTimestamp;`. Changing it from `NoTimestamp` on a running
-  cluster changes the serialized form of entries and `SnapshotMeta`; its docs describe what that
-  affects and a switch in two rolling upgrades.
+  cluster changes the serialized form of entries, in the log store's WAL and on the wire, and of
+  `SnapshotMeta`; [entry timestamps](crate::docs::data::entry_timestamp) describes what that
+  affects and how to switch.
 - `SnapshotMeta` has a new field, `last_timestamp`, the greatest timestamp of the entries a
   snapshot includes, and so does `openraft_legacy::network_v1::SnapshotMeta`. A struct literal of
   either adds `last_timestamp: Default::default()`, or, in a config whose entries carry

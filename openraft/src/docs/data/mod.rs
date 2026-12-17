@@ -28,6 +28,10 @@ pub mod leader_lease {
     #![doc = include_str!("leader-lease.md")]
 }
 
+pub mod entry_timestamp {
+    #![doc = include_str!("entry-timestamp.md")]
+}
+
 pub mod extended_membership {
     #![doc = include_str!("extended-membership.md")]
 }

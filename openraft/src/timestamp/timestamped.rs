@@ -13,7 +13,8 @@ use crate::timestamp::RaftTimestamp;
 /// [`RaftTypeConfig::Timestamp`] of the config.
 ///
 /// The timestamp is part of the entry, so store it wherever the entry is persisted or sent, as the
-/// log store and the network do.
+/// log store and the network do. Adding it to a payload that is already stored changes the
+/// payload's serialized form, in the log store's WAL and on the wire; see [entry timestamps].
 ///
 /// # Examples
 ///
@@ -56,6 +57,7 @@ use crate::timestamp::RaftTimestamp;
 /// [`TimestampSource`]: crate::timestamp::TimestampSource
 /// [`UnstartedRaft::with_timestamp_source()`]: crate::UnstartedRaft::with_timestamp_source
 /// [`RaftTypeConfig::Timestamp`]: crate::RaftTypeConfig::Timestamp
+/// [entry timestamps]: crate::docs::data::entry_timestamp
 #[since(version = "0.10.3")]
 pub trait Timestamped {
     /// The type of the stored timestamp.

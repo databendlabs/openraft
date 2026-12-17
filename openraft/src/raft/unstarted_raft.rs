@@ -92,8 +92,9 @@ where
     /// the time of the previous leader.
     ///
     /// A second call replaces the source. A node that [`Raft::new()`] starts has no source, and
-    /// its entries carry no timestamp. To start stamping on a running cluster, see
-    /// [`RaftTypeConfig::Timestamp`].
+    /// its entries carry no timestamp. To start stamping on a running cluster, whose log store,
+    /// snapshot store and network formats this changes, see [entry
+    /// timestamps](crate::docs::data::entry_timestamp).
     ///
     /// ```ignore
     /// // `WallClockMs` is the example source of `TimestampSource`.

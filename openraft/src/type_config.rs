@@ -176,11 +176,11 @@ pub trait RaftTypeConfig:
     ///
     /// Openraft does not convert between the two forms: while nodes of both kinds run, the
     /// application's codecs must read what the other kind writes. A format that names its fields,
-    /// such as JSON, reads a record without `last_timestamp` as the default; a positional one, such
-    /// as bincode, does not.
+    /// such as JSON, can; a positional one, such as bincode, cannot until its codecs are changed to
+    /// read both forms. [Entry timestamps] describes what changes and the codec change.
     ///
-    /// No behavior changes until a node installs a [`TimestampSource`], so the switch can be two
-    /// rolling upgrades:
+    /// No behavior changes until a node installs a [`TimestampSource`], so once the codecs read
+    /// both forms, the switch can be two rolling upgrades:
     ///
     /// 1. Upgrade every node to the new timestamp type and payload, without a source. Every entry
     ///    carries the default timestamp, so the state machine sees no timestamp.
@@ -190,6 +190,7 @@ pub trait RaftTypeConfig:
     ///    before it. A state machine that keeps the greatest timestamp it applied is not affected.
     ///
     /// [`SnapshotMeta`]: crate::storage::SnapshotMeta
+    /// [Entry timestamps]: crate::docs::data::entry_timestamp
     /// [`TimestampSource`]: crate::timestamp::TimestampSource
     /// [`SnapshotMeta::last_timestamp`]: crate::storage::SnapshotMeta::last_timestamp
     /// [`Timestamped`]: crate::timestamp::Timestamped

@@ -70,8 +70,9 @@ seconds. `Client::write()` does not resend after `LogEntryDiscarded`.
 
 This example keeps the session of every client forever. A production system also
 removes the sessions of clients that left, by a rule that every node applies
-alike, such as an expiry driven by timestamps in the log; see section 6.3 of the
-[Raft dissertation](https://github.com/ongardie/dissertation).
+alike, such as an expiry driven by the timestamps that Openraft can store in log
+entries; see [entry timestamps](../../openraft/src/docs/data/entry-timestamp.md)
+and section 6.3 of the [Raft dissertation](https://github.com/ongardie/dissertation).
 
 ## Run it
 
