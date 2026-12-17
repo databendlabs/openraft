@@ -14,19 +14,19 @@ use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::LogIdOf;
 
-/// Mock RaftLogReader for testing get_key_log_ids
+/// Mock RaftLogReader for testing get_key_log_ids; `log_id_list_prop_test` uses it too.
 ///
 /// It serves only the single-index reads `index..=index` that `get_log_id` makes, and panics on any
 /// other range. So it never computes an exclusive end, which `u64::MAX` does not have.
-struct MockLogReader {
+pub(super) struct MockLogReader {
     logs: HashMap<u64, LogIdOf<UTConfig>>,
 
     /// Every index a read asked for, in order.
-    reads: Vec<u64>,
+    pub(super) reads: Vec<u64>,
 }
 
 impl MockLogReader {
-    fn new(logs: Vec<LogIdOf<UTConfig>>) -> Self {
+    pub(super) fn new(logs: Vec<LogIdOf<UTConfig>>) -> Self {
         let mut map = HashMap::new();
         for log_id in logs {
             map.insert(log_id.index(), log_id);

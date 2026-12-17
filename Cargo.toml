@@ -33,6 +33,7 @@ maplit             = { version = "1.0.2" }
 peel-off           = { version = "0.1.0" }
 pretty_assertions  = { version = "1.0.0" }
 proc-macro2        = { version = "1.0" }
+proptest           = { version = "1.12", default-features = false, features = ["std"] }
 quorum-set         = { version = "0.6.0" }
 quote              = { version = "1.0" }
 rand               = { version = "0.10" }
