@@ -47,6 +47,7 @@ anyhow            = { workspace = true }
 bincode           = { workspace = true }
 criterion         = { workspace = true }
 openraft-rt-tokio = { path = "../rt-tokio", version = "0.10.2" }
+parse-size        = { workspace = true }
 pretty_assertions = { workspace = true }
 proptest          = { workspace = true }
 ron               = { workspace = true }

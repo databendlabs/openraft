@@ -229,6 +229,9 @@ pub(crate) mod option_serde {
 }
 
 #[cfg(test)]
+mod duration_prop_test;
+
+#[cfg(test)]
 mod tests {
     use std::time::Duration;
 

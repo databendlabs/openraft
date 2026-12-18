@@ -168,4 +168,6 @@ fn parse_with_multiple(src: &[u8], multiply: u64) -> Result<u64, ParseSizeError>
 }
 
 #[cfg(test)]
+mod byte_size_prop_test;
+#[cfg(test)]
 mod byte_size_test;
