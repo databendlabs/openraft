@@ -30,6 +30,8 @@ mod grid;
 mod hierarchical;
 mod node_change;
 pub mod quorum;
+#[cfg(all(test, feature = "serde"))]
+mod serde_prop_test;
 #[cfg(test)]
 mod testing;
 mod threshold;
