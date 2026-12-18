@@ -305,7 +305,7 @@ clippy-basic:
 	cargo clippy --no-deps --workspace --all-targets -- -D warnings
 
 clippy: clippy-basic
-	cargo clippy --no-deps --workspace --all-targets --features "bt,serde,bench,compat" -- -D warnings
+	cargo clippy --no-deps --workspace --all-targets --features "bt,serde,bench,compat,openraft-rt/proptest" -- -D warnings
 	cargo clippy --no-deps --workspace --all-targets --features "metrics-logids,serde" -- -D warnings
 	cargo clippy --no-deps --manifest-path multiraft/Cargo.toml                                       --all-targets -- -D warnings
 	cargo clippy --no-deps --manifest-path rt-compio/Cargo.toml                                       --all-targets -- -D warnings

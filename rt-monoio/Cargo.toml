@@ -21,3 +21,6 @@ local-sync   = { version = "0.1.1" }
 monoio       = { version = "0.2.3" }
 rand         = { version = "0.10" }
 tokio        = { version = "1.22", features = ["sync"] }
+
+[dev-dependencies]
+openraft-rt = { path = "../rt", version = "0.10.2", features = ["proptest"] }

@@ -27,3 +27,4 @@ see              = { version = "0.1.1" }
 
 [dev-dependencies]
 compio = { version = ">=0.19.0", features = ["macros"] }
+openraft-rt = { path = "../rt", version = "0.10.2", features = ["proptest"] }

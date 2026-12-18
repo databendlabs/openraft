@@ -44,6 +44,12 @@ const MPSC_PEEK_CAPACITY: usize = 2;
 
 mod batching_receiver;
 mod buffered_receiver;
+#[cfg(feature = "proptest")]
+mod mpsc_prop;
+#[cfg(feature = "proptest")]
+mod oneshot_prop;
+#[cfg(feature = "proptest")]
+mod watch_prop;
 
 async fn ready_if<T>(enabled: bool, value: T) -> T {
     if !enabled {
@@ -71,7 +77,18 @@ impl<Rt: AsyncRuntime> Suite<Rt> {
 
         let mut rt = Rt::new(1);
         Self::test_all_on(&mut rt);
+        #[cfg(feature = "proptest")]
+        Self::test_properties_on(&mut rt);
         DetsimSuite::<Rt>::test_all();
+    }
+
+    /// Runs property tests of the mpsc, watch and oneshot channels against models of them. Each
+    /// case runs to completion on `rt`, outside the `block_on()` of [`Self::test_all_on`].
+    #[cfg(feature = "proptest")]
+    fn test_properties_on(rt: &mut Rt) {
+        Self::test_mpsc_matches_the_model(rt);
+        Self::test_watch_matches_the_model(rt);
+        Self::test_oneshot_matches_the_model(rt);
     }
 
     /// Runs the conformance checks using the caller's runtime.
@@ -1767,6 +1784,34 @@ impl Wake for WakeFlag {
 
     fn wake_by_ref(self: &Arc<Self>) {
         self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Runs the property `case` on `rt`, one `block_on()` per input from `strategy`, and panics with
+/// the shrunk failing input. `PROPTEST_CASES` and `PROPTEST_RNG_SEED` apply; no failure is
+/// persisted to a file.
+#[cfg(feature = "proptest")]
+fn run_property<Rt, S, F, Fut>(rt: &mut Rt, name: &str, strategy: &S, case: F)
+where
+    Rt: AsyncRuntime,
+    S: proptest::strategy::Strategy,
+    F: Fn(S::Value) -> Fut,
+    Fut: Future<Output = Result<(), proptest::test_runner::TestCaseError>>,
+{
+    use std::cell::RefCell;
+
+    use proptest::test_runner::Config;
+    use proptest::test_runner::TestRunner;
+
+    let config = Config {
+        failure_persistence: None,
+        ..Config::default()
+    };
+    let mut runner = TestRunner::new(config);
+    let rt = RefCell::new(rt);
+    let result = runner.run(strategy, |input| rt.borrow_mut().block_on(case(input)));
+    if let Err(e) = result {
+        panic!("{name}: {e}");
     }
 }
 

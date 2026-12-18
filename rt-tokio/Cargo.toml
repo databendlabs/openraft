@@ -22,6 +22,9 @@ rand         = { version = "0.10", default-features = false, features = ["std", 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 tokio        = { version = "1.39", default-features = false, features = ["rt-multi-thread"] }
 
+[dev-dependencies]
+openraft-rt = { path = "../rt", version = "0.10.2", features = ["proptest"] }
+
 [features]
 default = []
 single-threaded = ["openraft-rt/single-threaded"]

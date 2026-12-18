@@ -17,9 +17,14 @@ repository    = { workspace = true }
 default = []
 single-threaded = ["openraft-macros/single-threaded"]
 
+# Adds property tests of the channels to `testing::Suite::test_all()`. Each runtime crate enables
+# it for its own tests.
+proptest = ["dep:proptest"]
+
 [dependencies]
 futures-channel = { workspace = true }
 futures-util    = { workspace = true }
 openraft-macros    = { version = "0.10.2", path = "../macros" }
 pin-project-lite   = { version = "0.2" }
+proptest           = { workspace = true, optional = true }
 rand               = { workspace = true }
