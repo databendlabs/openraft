@@ -49,6 +49,8 @@ mod runtime_config;
 mod step_down_policy;
 
 #[cfg(test)]
+mod config_prop_test;
+#[cfg(test)]
 mod config_test;
 
 #[cfg(all(test, feature = "clap"))]
