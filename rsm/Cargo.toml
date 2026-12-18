@@ -1,0 +1,30 @@
+[package]
+name = "openraft-rsm"
+description = "Deterministic helpers for state machines built on OpenRaft"
+documentation = "https://docs.rs/openraft-rsm"
+readme = "README.md"
+# Unpublished until its API is accepted.
+publish = false
+
+version = { workspace = true }
+edition = { workspace = true }
+rust-version = { workspace = true }
+authors = { workspace = true }
+categories = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+
+[dependencies]
+openraft = { path = "../openraft", version = "0.10.2", default-features = false }
+openraft-macros = { path = "../macros", version = "0.10.2" }
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+bincode = { workspace = true }
+serde_json = { workspace = true }
+
+[features]
+default = ["serde"]
+serde = ["dep:serde", "openraft/serde"]
+single-threaded = ["openraft/single-threaded"]

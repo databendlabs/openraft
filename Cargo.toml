@@ -75,6 +75,7 @@ members = [
     "rt",
     "openraft",
     "membership",
+    "rsm",
     "legacy",
     "macros",
     "tests",

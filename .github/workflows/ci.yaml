@@ -60,6 +60,12 @@ jobs:
           RUST_LOG: debug
           RUST_BACKTRACE: full
 
+      - name: Test crate `rsm/`
+        run: make test-rsm
+        env:
+          RUST_LOG: debug
+          RUST_BACKTRACE: full
+
       - name: Test crate `openraft/`
         run: cargo test --features "${{ matrix.features }}" --manifest-path openraft/Cargo.toml
         env:

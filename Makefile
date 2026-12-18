@@ -14,7 +14,7 @@ verify: fmt_check clippy-basic
 
 # Complete, read-only check: adds isolated features, full lint coverage,
 # documentation, integrations, benchmarks, and runtime tests.
-verify-full: verify feature-check clippy docs-check test-membership test-bench-minimal verify-bench-durable verify-bench-grpc-groups verify-bench-idle-groups verify-bench-compio-idle-spin test-runtime
+verify-full: verify feature-check clippy docs-check test-membership test-rsm test-bench-minimal verify-bench-durable verify-bench-grpc-groups verify-bench-idle-groups verify-bench-compio-idle-spin test-runtime
 	cargo test --test '*'
 	# cargo test --features single-threaded --lib
 
@@ -40,6 +40,9 @@ feature-check:
 	cargo check --manifest-path membership/Cargo.toml --lib --no-default-features
 	cargo check --manifest-path membership/Cargo.toml --all-targets --no-default-features
 	cargo check --manifest-path membership/Cargo.toml --all-targets --features serde,single-threaded
+	cargo check --manifest-path rsm/Cargo.toml --lib --no-default-features
+	cargo check --manifest-path rsm/Cargo.toml --all-targets --no-default-features
+	cargo check --manifest-path rsm/Cargo.toml --all-targets --features serde,single-threaded
 
 defensive_test:
 	OPENRAFT_STORE_DEFENSIVE=on cargo test
@@ -105,6 +108,7 @@ wasm-check:
 	cargo check --target wasm32-wasip1 --manifest-path openraft/Cargo.toml --lib --features serde,single-threaded
 	cargo check --target wasm32-wasip1 --manifest-path legacy/Cargo.toml --lib
 	cargo check --target wasm32-wasip1 --manifest-path membership/Cargo.toml --lib
+	cargo check --target wasm32-wasip1 --manifest-path rsm/Cargo.toml --lib
 
 # Run openraft-rt-tokio's tests on wasm32-wasip1. Needs the target and `wasmtime`.
 .PHONY: test-wasm
@@ -117,6 +121,12 @@ test-membership:
 	cargo test --manifest-path membership/Cargo.toml
 	cargo test --manifest-path membership/Cargo.toml --no-default-features
 	cargo test --manifest-path membership/Cargo.toml --features single-threaded
+
+# Exercise serialization, serialization-free builds, and single-threaded builds.
+test-rsm:
+	cargo test --manifest-path rsm/Cargo.toml
+	cargo test --manifest-path rsm/Cargo.toml --no-default-features
+	cargo test --manifest-path rsm/Cargo.toml --features single-threaded
 
 # Test one example, e.g. `make test-example-raft-kv-rocksdb`.
 test-example-%:
@@ -379,7 +389,7 @@ unused_dep:
 
 typos:
 	# cargo install typos-cli
-	typos --write-changes openraft/ tests/ stores/memstore/ stores/memstore-custom-node-id/ examples/log-wal/ examples/raft-kv-log-wal-sm-mem/ examples/raft-kv-memstore/ examples/raft-kv-rocksdb/
+	typos --write-changes openraft/ rsm/ tests/ stores/memstore/ stores/memstore-custom-node-id/ examples/log-wal/ examples/raft-kv-log-wal-sm-mem/ examples/raft-kv-memstore/ examples/raft-kv-rocksdb/
 	#typos --write-changes --exclude change-log/ --exclude change-log.md --exclude derived-from-async-raft.md
 	# typos
 
