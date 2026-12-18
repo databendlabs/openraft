@@ -81,6 +81,8 @@ pub mod batch;
 pub mod bench_internals;
 #[cfg(test)]
 mod feature_serde_test;
+#[cfg(all(test, feature = "serde"))]
+mod serde_prop_test;
 
 use std::fmt;
 
