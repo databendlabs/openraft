@@ -972,8 +972,8 @@ bound, the inserts stayed slower for 1.5 to 2 s, at a p99 of about 22 ms.
 - **The cluster's limit without chunk closes.** Without a wait it kept up with 150,000 writes/s,
   the highest offer, and with the 1 ms wait its 256 clients limited it; more clients or a higher
   offer were not run.
-- **raft-log with the bounded eviction in a release.** The rows ran raft-log 0.4.8; the fix ran
-  from a local build of drmingdrmer/raft-log#3.
+- **A run of the published raft-log 0.4.9.** The rows ran raft-log 0.4.8, and the bounded eviction
+  ran from a local build of drmingdrmer/raft-log#3, whose code 0.4.9 released unchanged.
 - **`bench-durable-load` without the queue contention.** Its client tasks contend for one
   channel's lock from 18,000 to 20,000 writes/s ([above](#bench-durable-loads-cpu)); a generator
   without that lock was not built.
