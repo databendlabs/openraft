@@ -1,13 +1,14 @@
 //! Arrivals on one thread per kind of operation, operations from Tokio tasks:
 //! `process_profile.py`'s `Runner`.
 //!
-//! Writes and reads each have their own arrivals, queue and workers. Arrival `k` of a kind is due
-//! `k / rate` seconds after the driver's origin. Its generator thread sleeps until the arrival is
-//! due and offers it to a queue of `queue_capacity` waiting operations, or counts it `rejected`
-//! when the queue is full and `missed` when the window has ended. A worker takes the next operation
-//! and sends it: a write to the leader's `/write`, a read to the leader's `/linearizable_read`, or
-//! to `/follower_read` of the `--read-on-follower` node. After a failed attempt it looks for the
-//! leader, then retries within 10 ms, until the operation's deadline, as the Python driver does.
+//! Writes and reads each have their own arrivals, backlog and workers. Arrival `k` of a kind is
+//! due `k / rate` seconds after the driver's origin. Its generator thread sleeps until the arrival
+//! is due and offers it to an idle worker, or to a backlog of `queue_capacity` waiting operations
+//! when none is idle ([`Dispatcher`]). It counts the arrival `rejected` when the backlog is full
+//! and `missed` when the window has ended. A worker takes the next operation and sends it: a write
+//! to the leader's `/write`, a read to the leader's `/linearizable_read`, or to `/follower_read` of
+//! the `--read-on-follower` node. After a failed attempt it looks for the leader, then retries
+//! within 10 ms, until the operation's deadline, as the Python driver does.
 //!
 //! A read must return its key's newest write acknowledged before the read was first sent, or a
 //! newer one, so each writer records an acknowledgement in [`Acknowledged`] as soon as it arrives.
@@ -24,6 +25,8 @@ use serde_json::json;
 use crate::acknowledged::Acknowledged;
 use crate::acknowledged::Acknowledgement;
 use crate::clock;
+use crate::dispatch::Arrivals;
+use crate::dispatch::Dispatcher;
 use crate::kind::Kind;
 use crate::leader::Leader;
 use crate::plan::Plan;
@@ -51,7 +54,7 @@ pub(crate) struct Workload {
     /// The node whose `/follower_read` serves the reads, and its API address; without it, reads
     /// go to the leader's `/linearizable_read`.
     pub(crate) read_on_follower: Option<(u64, String)>,
-    /// The capacity of each kind's queue.
+    /// The capacity of each kind's backlog.
     pub(crate) queue_capacity: usize,
     pub(crate) request_timeout_ns: u64,
     /// The node the writes, and reads without `read_on_follower`, go to; each history event names
@@ -64,7 +67,8 @@ pub(crate) struct Workload {
 #[derive(Debug, Default)]
 pub(crate) struct Produced {
     pub(crate) stats: Stats,
-    /// The most operations that waited in the queue at once.
+    /// The most operations that waited in the backlog at once. An arrival handed straight to an
+    /// idle worker does not count.
     pub(crate) peak_queue: usize,
 }
 
@@ -111,20 +115,20 @@ impl Workload {
         }
     }
 
-    /// Send every operation of `kind` from its own queue and workers; `None` when its rate is 0.
+    /// Send every operation of `kind` from its own backlog and workers; `None` when its rate is 0.
     async fn send_all(self: Arc<Self>, kind: Kind, client: reqwest::Client) -> io::Result<Option<Generated>> {
         let load = self.load(kind);
         if load.rate == 0.0 {
             return Ok(None);
         }
-        let (arrivals, queue) = flume::bounded(self.queue_capacity);
+        let (dispatcher, arrivals) = Dispatcher::new(self.queue_capacity);
         let workers: Vec<_> = (0..load.clients)
-            .map(|_| tokio::spawn(self.clone().worker(kind, queue.clone(), client.clone())))
+            .map(|_| tokio::spawn(self.clone().worker(kind, arrivals.clone(), client.clone())))
             .collect();
-        drop(queue);
+        drop(arrivals);
 
         let generator = self.clone();
-        let mut generated = tokio::task::spawn_blocking(move || generator.generate(load.rate, arrivals))
+        let mut generated = tokio::task::spawn_blocking(move || generator.generate(load.rate, dispatcher))
             .await
             .map_err(io::Error::other)?;
         for worker in workers {
@@ -138,9 +142,9 @@ impl Workload {
         clock::monotonic_ns().saturating_sub(self.origin_ns)
     }
 
-    /// Offer every arrival of the window, at `rate` per second, to `arrivals`. Dropping `arrivals`
-    /// at the end lets the workers finish.
-    fn generate(&self, rate: f64, arrivals: flume::Sender<(u64, u64)>) -> Generated {
+    /// Offer every arrival of the window, at `rate` per second, to `dispatcher`. Finishing it at
+    /// the end hands out its backlog and lets the workers finish.
+    fn generate(&self, rate: f64, mut dispatcher: Dispatcher<(u64, u64)>) -> Generated {
         let started_ns = self.now();
         let mut produced = Produced::default();
         let mut operation = 0;
@@ -154,19 +158,17 @@ impl Workload {
                 produced.stats.outcome(&self.window, due, None, now, "missed");
             } else {
                 if due > now {
-                    std::thread::sleep(Duration::from_nanos(due - now));
+                    dispatcher.wait_for(Duration::from_nanos(due - now));
                 }
-                match arrivals.try_send((operation, due)) {
-                    Ok(()) => produced.peak_queue = produced.peak_queue.max(arrivals.len()),
-                    Err(flume::TrySendError::Full(_)) => {
-                        produced.stats.outcome(&self.window, due, None, self.now(), "rejected")
-                    }
-                    Err(flume::TrySendError::Disconnected(_)) => break,
+                match dispatcher.offer((operation, due)) {
+                    Ok(()) => produced.peak_queue = produced.peak_queue.max(dispatcher.backlog()),
+                    Err(_) => produced.stats.outcome(&self.window, due, None, self.now(), "rejected"),
                 }
             }
             operation += 1;
         }
         let late = self.now() > self.window.deadline;
+        dispatcher.finish();
         Generated {
             produced,
             started_ns,
@@ -174,9 +176,9 @@ impl Workload {
         }
     }
 
-    async fn worker(self: Arc<Self>, kind: Kind, queue: flume::Receiver<(u64, u64)>, client: reqwest::Client) -> Stats {
+    async fn worker(self: Arc<Self>, kind: Kind, arrivals: Arrivals<(u64, u64)>, client: reqwest::Client) -> Stats {
         let mut stats = Stats::default();
-        while let Ok((operation, due)) = queue.recv_async().await {
+        while let Some((operation, due)) = arrivals.next().await {
             let now = self.now();
             if now >= self.window.deadline {
                 stats.outcome(&self.window, due, None, now, "pending_at_drain_deadline");

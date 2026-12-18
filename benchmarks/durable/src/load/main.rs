@@ -13,6 +13,7 @@ mod acknowledged;
 #[path = "../clock.rs"]
 mod clock;
 mod cpu;
+mod dispatch;
 mod histogram;
 mod kind;
 mod leader;
