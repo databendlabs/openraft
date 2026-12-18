@@ -8,6 +8,8 @@ use openraft::errors::Operation;
 use openraft::membership::NodeRole;
 use openraft_macros::since;
 
+#[cfg(feature = "serde")]
+use crate::quorum::QuorumIntersection;
 use crate::quorum::QuorumSet;
 
 mod joint_config;
@@ -25,18 +27,34 @@ mod joint_config;
 /// [`GridMembership`], [`HierarchicalMembership`] and [`WeightedMembership`] are such joints, each
 /// with its own quorum rule. [`Joint::configs()`] returns the configs of a membership.
 ///
+/// Decoding a config checks what every config of these memberships keeps: every voter has a node,
+/// each rule accepts some set, and the read rule is proven to meet the write rule, as
+/// [`QuorumIntersection::intersects_with()`] returning `Some(true)` shows. Their constructors and
+/// changes build only configs that pass these checks.
+///
 /// [`Joint`]: crate::quorum::Joint
 /// [`Joint::configs()`]: crate::quorum::Joint::configs
 /// [`ExplicitMembership`]: crate::ExplicitMembership
 /// [`GridMembership`]: crate::GridMembership
 /// [`HierarchicalMembership`]: crate::HierarchicalMembership
 /// [`WeightedMembership`]: crate::WeightedMembership
+/// [`QuorumIntersection::intersects_with()`]: quorum_set::QuorumIntersection::intersects_with
+#[since(
+    version = "0.10.3",
+    change = "deserialization rejects a voter without a node, a rule that accepts no set, and rules not proven to intersect"
+)]
 #[since(version = "0.10.0")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(
     feature = "serde",
     derive(serde::Deserialize, serde::Serialize),
-    serde(bound(serialize = "Q: serde::Serialize", deserialize = "Q: serde::Deserialize<'de>"))
+    serde(
+        bound(
+            serialize = "Q: serde::Serialize",
+            deserialize = "Q: QuorumIntersection<Q> + Clone + serde::Deserialize<'de>"
+        ),
+        try_from = "ConfigFields<N, Q>"
+    )
 )]
 pub struct Config<N, Q>
 where
@@ -168,6 +186,65 @@ where
     }
 }
 
+/// The fields of an encoded [`Config`], which decoding checks before it builds one.
+///
+/// It has the name and the fields, in order, that a `Config` is encoded with, so it decodes every
+/// encoded `Config`. It ignores unknown fields.
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize)]
+#[serde(bound(deserialize = "Q: serde::Deserialize<'de>"), rename = "Config")]
+struct ConfigFields<N, Q>
+where
+    N: Node,
+    Q: QuorumSet,
+    Q::Id: NodeId,
+{
+    read: Q,
+    write: Q,
+    nodes: BTreeMap<Q::Id, (N, Option<NodeRole>)>,
+}
+
+/// Builds the decoded config after the checks that every config of the memberships of this crate
+/// passes: each rule accepts some set, the read rule is proven to meet the write rule, and every
+/// voter has a node.
+#[cfg(feature = "serde")]
+impl<N, Q> TryFrom<ConfigFields<N, Q>> for Config<N, Q>
+where
+    N: Node,
+    Q: QuorumSet + QuorumIntersection<Q> + Clone,
+    Q::Id: NodeId,
+{
+    type Error = String;
+
+    fn try_from(fields: ConfigFields<N, Q>) -> Result<Self, String> {
+        let ConfigFields { read, write, nodes } = fields;
+
+        for (name, rule) in [("read", &read), ("write", &write)] {
+            if !accepts_some_set(rule) {
+                return Err(format!("the {name} rule accepts no set"));
+            }
+        }
+
+        let proven = read.intersects_with(&write) == Some(true);
+        if !proven {
+            return Err("the read rule is not proven to meet the write rule".to_string());
+        }
+
+        let config = Self { read, write, nodes };
+        config.ensure_voters_have_nodes().map_err(|e| e.to_string())?;
+        Ok(config)
+    }
+}
+
+/// Returns whether `rule` accepts some set. A rule accepts every superset of a set it accepts,
+/// so it accepts some set exactly when it accepts the set of all its IDs.
+#[cfg(feature = "serde")]
+fn accepts_some_set<Q>(rule: &Q) -> bool
+where Q: QuorumSet {
+    let ids = rule.ids().collect::<Vec<_>>();
+    rule.is_quorum(ids.iter())
+}
+
 /// Returns whether `node_id` is an ID of `rule`.
 fn has_id<Q>(rule: &Q, node_id: &Q::Id) -> bool
 where
@@ -187,5 +264,7 @@ pub(crate) fn default_role(is_voter: bool) -> NodeRole {
     }
 }
 
+#[cfg(all(test, feature = "serde"))]
+mod config_serde_test;
 #[cfg(test)]
 mod config_test;
