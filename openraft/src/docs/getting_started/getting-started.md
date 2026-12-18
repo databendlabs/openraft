@@ -252,7 +252,9 @@ Most of the APIs are quite straightforward, except three indirect APIs:
     After applying an entry, pass its [`AppDataResponse`] to [`ApplyResponder::send()`], which
     returns it from the [`Raft::client_write()`] call that waits for the entry. The responder is
     `None` when no client waits, such as on a follower. Without `send()`, the client gets no
-    response; see [missing response][`ApplyResponder` missing response].
+    response; see [missing response][`ApplyResponder` missing response]. A state machine that
+    persists in the background can move the responder there and send the response after
+    `apply()` returns; see [deferred acknowledgement][`ApplyResponder` deferred acknowledgement].
 
     The response carries the application's result, including an application-level failure such
     as a rejected request. Return `Err` from `apply()` only when the state machine cannot apply
@@ -868,6 +870,7 @@ library suite does not verify application storage or network adapters.
 [`ApplyResponder`]:                     `crate::storage::ApplyResponder`
 [`ApplyResponder::send()`]:             `crate::storage::ApplyResponder::send`
 [`ApplyResponder` missing response]:    `crate::storage::ApplyResponder#missing-response`
+[`ApplyResponder` deferred acknowledgement]: `crate::storage::ApplyResponder#deferred-acknowledgement`
 [`Raft::client_write()`]:               `crate::Raft::client_write`
 [`Fatal::StorageError`]:                `crate::errors::Fatal::StorageError`
 [`get_current_snapshot()`]:             `crate::storage::RaftStateMachine::get_current_snapshot`

@@ -145,6 +145,10 @@ where C: RaftTypeConfig
     ///    durability requirements above, and only after every earlier task has sent its own, so the
     ///    acknowledged entries are always a prefix of the log.
     ///
+    /// The [deferred acknowledgement](crate::storage::ApplyResponder#deferred-acknowledgement)
+    /// example of [`ApplyResponder`](crate::storage::ApplyResponder) follows these steps, with one
+    /// task that sends the responses of every batch in log order.
+    ///
     /// Returning from `apply()` advances Openraft's applied progress: a read that waits for an
     /// applied index reads the state machine then, and Openraft may build a snapshot of it. It does
     /// not tell Openraft that the entries are durable. Keep waiting inside `apply()` when an
