@@ -41,6 +41,9 @@ impl<T> FromIterator<T> for InlineBatch<T> {
 }
 
 #[cfg(test)]
+mod inline_batch_prop_test;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
