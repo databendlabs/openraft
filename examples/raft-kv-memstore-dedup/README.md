@@ -71,8 +71,14 @@ seconds. `Client::write()` does not resend after `LogEntryDiscarded`.
 This example keeps the session of every client forever. A production system also
 removes the sessions of clients that left, by a rule that every node applies
 alike, such as an expiry driven by the timestamps that Openraft can store in log
-entries; see [entry timestamps](../../openraft/src/docs/data/entry-timestamp.md)
-and section 6.3 of the [Raft dissertation](https://github.com/ongardie/dissertation).
+entries; see [entry timestamps](../../openraft/src/docs/data/entry-timestamp.md).
+
+Expiry is safe only with client IDs that the cluster assigns, not with the IDs
+that clients choose here. A client that resends its write after its session
+expired would look like a new client, and the write would apply twice. Section
+6.3 of the [Raft dissertation](https://github.com/ongardie/dissertation)
+registers each client with a log entry whose index becomes its ID, and rejects
+a request from an unknown or expired ID without applying it.
 
 ## Run it
 
