@@ -16,7 +16,7 @@ openraft-multi        = { path = "../../multiraft" }
 raft-kv-memstore-grpc = { path = "../../examples/raft-kv-memstore-grpc" }
 
 anyhow             = { version = "1.0.63" }
-base2histogram     = { version = "0.2.3" }
+base2histogram     = { version = "0.2.4" }
 clap               = { version = "4.2", features = ["derive"] }
 futures            = { version = "0.3" }
 libc               = { version = "0.2" }
