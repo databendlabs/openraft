@@ -7,4 +7,6 @@ pub(crate) use pending_read::PendingRead;
 pub(crate) use pending_read_queue::PendingReadQueue;
 
 #[cfg(test)]
+mod pending_read_queue_prop_test;
+#[cfg(test)]
 mod pending_read_queue_test;
