@@ -402,4 +402,6 @@ where C: RaftTypeConfig
 }
 
 #[cfg(test)]
+mod next_send_prop_test;
+#[cfg(test)]
 mod tests;
