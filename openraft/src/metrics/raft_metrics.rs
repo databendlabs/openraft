@@ -359,7 +359,10 @@ where C: RaftTypeConfig
 }
 
 /// Subset of RaftMetrics, only include data-related metrics
-#[since]
+#[since(
+    version = "0.10.3",
+    change = "added `last_leader_contact`, moved from `RaftServerMetrics`"
+)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
 pub struct RaftDataMetrics<C: RaftTypeConfig> {
@@ -446,6 +449,14 @@ pub struct RaftDataMetrics<C: RaftTypeConfig> {
     #[since(version = "0.10.0")]
     pub last_quorum_acked: Option<SerdeInstant<InstantOf<C>>>,
 
+    /// The timestamp of the last contact with the remote leader.
+    /// See [`RaftMetrics::last_leader_contact`].
+    ///
+    /// A follower refreshes it on every accepted `AppendEntries`, as it moves
+    /// [`last_log`](Self::last_log).
+    #[since(version = "0.10.3", change = "moved from `RaftServerMetrics`")]
+    pub last_leader_contact: Option<SerdeInstantOf<C>>,
+
     /// Replication metrics for each node, available only on the leader.
     pub replication: Option<ReplicationMetrics<C>>,
 
@@ -502,7 +513,14 @@ where C: RaftTypeConfig
 }
 
 /// Subset of RaftMetrics, only include server-related metrics
-#[since]
+///
+/// It changes only on server state transitions, such as a new vote, server state or membership
+/// config, so that a subscriber is not woken on every append. A field that changes with every
+/// append belongs to [`RaftDataMetrics`].
+#[since(
+    version = "0.10.3",
+    change = "removed `last_leader_contact`, moved to `RaftDataMetrics`"
+)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
 pub struct RaftServerMetrics<C: RaftTypeConfig> {
@@ -528,11 +546,6 @@ pub struct RaftServerMetrics<C: RaftTypeConfig> {
     pub state: ServerState,
     /// The ID of the current leader, if known.
     pub current_leader: Option<C::NodeId>,
-
-    /// The timestamp of the last contact with the remote leader.
-    /// See [`RaftMetrics::last_leader_contact`].
-    #[since(version = "0.10.1")]
-    pub last_leader_contact: Option<SerdeInstantOf<C>>,
 
     /// The current membership configuration.
     pub membership_config: Arc<StoredMembershipOf<C>>,
@@ -583,7 +596,6 @@ where C: RaftTypeConfig
             vote,
             state: Default::default(),
             current_leader: None,
-            last_leader_contact: None,
             membership_config: Arc::new(Default::default()),
             committed_membership_config: Arc::new(Default::default()),
         }

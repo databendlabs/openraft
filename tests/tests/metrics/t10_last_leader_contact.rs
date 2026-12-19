@@ -58,7 +58,7 @@ async fn last_leader_contact() -> Result<()> {
         let metrics =
             router.wait(&0).metrics(|m| m.last_leader_contact.is_some(), "conflicting append recorded").await?;
         assert_eq!(
-            node.server_metrics().borrow_watched().last_leader_contact,
+            node.data_metrics().borrow_watched().last_leader_contact,
             metrics.last_leader_contact
         );
         let contact = metrics.last_leader_contact.unwrap().into_inner();

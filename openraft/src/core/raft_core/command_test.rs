@@ -511,3 +511,52 @@ fn observe_last_timestamp_reads_the_snapshot_and_the_last_entry() {
         }
     });
 }
+
+/// A follower refreshes `last_leader_contact` on every accepted AppendEntries. The field lives in
+/// the data metrics, so the server metrics, which the step-down watcher waits on, do not change.
+#[test]
+fn report_metrics_keeps_leader_contact_out_of_the_server_metrics() {
+    use futures_util::FutureExt;
+
+    C::run(async {
+        let (mut core, _control) = core(0);
+        let mut rx_data = core.metrics.data.subscribe();
+        let mut rx_server = core.metrics.server.subscribe();
+
+        tracing::info!("--- publish the initial metrics and mark them seen");
+        {
+            core.report_metrics(None, None);
+            rx_data.borrow_and_update();
+            rx_server.borrow_and_update();
+        }
+
+        tracing::info!("--- a contact with the leader changes the data metrics only");
+        {
+            let contact = C::now();
+            core.engine.state.last_leader_contact = Some(contact);
+            core.report_metrics(None, None);
+
+            assert!(rx_data.changed().now_or_never().is_some(), "the data metrics change");
+            assert_eq!(
+                Some(contact),
+                rx_data.borrow_watched().last_leader_contact.map(|t| t.into_inner())
+            );
+            assert!(
+                rx_server.changed().now_or_never().is_none(),
+                "the server metrics do not change"
+            );
+        }
+
+        tracing::info!("--- a server state transition changes the server metrics");
+        {
+            core.engine.state.server_state = ServerState::Candidate;
+            core.report_metrics(None, None);
+
+            assert!(
+                rx_server.changed().now_or_never().is_some(),
+                "the server metrics change"
+            );
+            assert_eq!(ServerState::Candidate, rx_server.borrow_watched().state);
+        }
+    });
+}
