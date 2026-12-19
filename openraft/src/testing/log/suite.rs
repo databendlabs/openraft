@@ -40,6 +40,9 @@ use crate::vote::RaftLeaderIdExt;
 use crate::vote::RaftVote;
 use crate::vote::raft_vote::RaftVoteExt;
 
+#[cfg(feature = "proptest")]
+mod log_store_prop;
+
 const NODE_ID: u64 = 0;
 
 /// Helper to construct a `BTreeSet` of `C::NodeId` from numbers.
@@ -195,6 +198,9 @@ where
         run_test(builder, Self::apply_multiple).await?;
 
         Self::transfer_snapshot(builder).await.map_err(|e| StorageError::read(C::err_from_error(&e)))?;
+
+        #[cfg(feature = "proptest")]
+        Self::test_log_store_matches_the_model(builder).await;
 
         Ok(())
     }

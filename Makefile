@@ -32,7 +32,7 @@ feature-check:
 	cargo check --manifest-path openraft/Cargo.toml --lib --no-default-features
 	@set -eu; \
 	for feature in tokio-rt clap bench bt serde type-alias compat single-threaded \
-		tracing-log runtime-stats metrics-logids anyhow serde_json; do \
+		tracing-log runtime-stats metrics-logids anyhow serde_json proptest; do \
 		cargo check --manifest-path openraft/Cargo.toml --lib --no-default-features --features "$$feature"; \
 	done
 	cargo check --manifest-path openraft/Cargo.toml --no-default-features --all-targets

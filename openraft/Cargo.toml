@@ -39,6 +39,7 @@ thiserror       = { workspace = true }
 tracing         = { workspace = true }
 validit         = { workspace = true }
 peel-off        = { workspace = true }
+proptest        = { workspace = true, optional = true }
 quorum-set      = { workspace = true }
 
 
@@ -84,6 +85,11 @@ clap = ["dep:clap"]
 #
 # Run the benchmarks with: `cargo bench --features bench -p openraft`
 bench = ["tokio-rt"]
+
+# Make `testing::log::Suite` also run a model test of the log store: random
+# sequences of log store calls, each checked against a model of the store.
+# Enable it in the dev-dependencies of a storage implementation.
+proptest = ["dep:proptest"]
 
 # Enable backtrace when generating an error.
 # Stable rust does not support backtrace.

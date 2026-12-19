@@ -79,6 +79,27 @@ to avoid overhead in production builds.
 [`RaftDataMetrics`]: crate::metrics::RaftDataMetrics
 
 
+## feature-flag `proptest`
+
+Makes [`Suite::test_all()`] also run a model test of the log store. The test
+makes random sequences of the log store calls that openraft makes, each on a
+fresh store, and after each call checks that `get_log_state()`,
+`try_get_log_entries()`, `entries_stream()`, `read_vote()` and
+`read_committed()` return what a model of the store holds. A failure reports
+the shrunk sequence and the `PROPTEST_RNG_SEED` that reproduces it.
+`PROPTEST_CASES` sets the number of sequences, 64 by default.
+
+Pulls in `proptest`. Enable it in the dev-dependencies of a storage
+implementation:
+
+```toml
+[dev-dependencies]
+openraft = { version = "0.10", features = ["proptest"] }
+```
+
+[`Suite::test_all()`]: crate::testing::log::Suite::test_all
+
+
 ## feature-flag `runtime-stats`
 
 **Unstable**: This feature is experimental and the API may change in future versions.

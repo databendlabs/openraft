@@ -22,6 +22,7 @@ serde_json = { version = "1.0.57" }
 tracing    = { version = "0.1.40" }
 
 [dev-dependencies]
+openraft = { path = "../../openraft", version = "0.10.2", default-features = false, features = ["proptest"] }
 openraft-memstore = { path = "../../stores/memstore", version = "0.10.2" }
 tempfile          = { version = "3.4.0" }
 

@@ -27,6 +27,7 @@ tokio       = { workspace = true }
 tracing     = { workspace = true }
 
 [dev-dependencies]
+openraft = { path = "../../openraft", version = "0.10.2", features = ["proptest"] }
 
 [features]
 bt = ["openraft/bt"]

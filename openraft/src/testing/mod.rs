@@ -163,12 +163,18 @@
 //! returns a guard that keeps them until the case ends, such as the temporary directory in the
 //! template of the [getting started guide][guide].
 //!
+//! With the [`proptest`][proptest-feature] feature, [`Suite::test_all()`] also runs a model test
+//! of the log store: random sequences of the log store calls that Openraft makes, each on a fresh
+//! store from the builder, checked after each call against a model of the store. Enable the
+//! feature in the dev-dependencies of the storage crate.
+//!
 //! [`RaftLogStorage`]: crate::storage::RaftLogStorage
 //! [`RaftStateMachine`]: crate::storage::RaftStateMachine
 //! [`AsyncRuntime`]: crate::AsyncRuntime
 //! [`StoreBuilder`]: log::StoreBuilder
 //! [`Suite::test_all()`]: log::Suite::test_all
 //! [guide]: crate::docs::getting_started#ensure-the-storage-implementation-is-correct
+//! [proptest-feature]: crate::docs::feature_flags#feature-flag-proptest
 
 pub mod common;
 pub mod log;

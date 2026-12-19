@@ -23,6 +23,7 @@ tokio      = { version = "1.35.0", features = ["sync"] }
 tracing    = { version = "0.1.40" }
 
 [dev-dependencies]
+openraft = { path = "../../openraft", version = "0.10.2", default-features = false, features = ["proptest"] }
 openraft-memstore = { path = "../../stores/memstore", version = "0.10.2" }
 serde             = { version = "1.0.114", features = ["derive"] }
 tempfile          = { version = "3.4.0" }

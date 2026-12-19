@@ -32,6 +32,7 @@ tracing-flame       = { version = "0.2", optional = true }
 tracing-subscriber  = { version = "0.3", optional = true }
 
 [dev-dependencies]
+openraft = { path = "../../openraft", version = "0.10.2", default-features = false, features = ["proptest"] }
 
 [features]
 default = ["runtime-stats"]

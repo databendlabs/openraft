@@ -5,6 +5,7 @@
 - [feature-flag `compat`](#feature-flag-compat)
 - [feature-flag `loosen-follower-log-revert` (removed)](#feature-flag-loosen-follower-log-revert-removed)
 - [feature-flag `metrics-logids`](#feature-flag-metrics-logids)
+- [feature-flag `proptest`](#feature-flag-proptest)
 - [feature-flag `runtime-stats`](#feature-flag-runtime-stats)
 - [feature-flag `serde`](#feature-flag-serde)
 - [feature-flag `singlethreaded` (removed)](#feature-flag-singlethreaded-removed)
