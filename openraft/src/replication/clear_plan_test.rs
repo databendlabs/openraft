@@ -563,7 +563,7 @@ fn clear_is_confirmed_once_a_read_that_outlived_its_session_returns() {
 /// probe, whose stream reads at once instead of waiting for new logs.
 #[test]
 fn stream_reads_nothing_once_the_clear_is_confirmed() {
-    C::run(async {
+    run_paused(async {
         let (mut h, _channels) = spawn_replication(true, false, Session::Fail);
         let plan = InflightId::new(1);
         let clear = InflightId::new(2);
@@ -599,7 +599,7 @@ fn stream_reads_nothing_once_the_clear_is_confirmed() {
 /// here a clear that the task already confirmed.
 #[test]
 fn unfinished_commit_probe_is_resumed() {
-    C::run(async {
+    run_paused(async {
         let (mut h, _channels) = spawn_replication(true, true, Session::Answer);
         let clear = InflightId::new(1);
 
@@ -635,7 +635,7 @@ fn unfinished_commit_probe_is_resumed() {
 /// read once it has returned.
 #[test]
 fn closed_task_returns_once_a_running_read_returns() {
-    C::run(async {
+    run_paused(async {
         let (mut h, _channels) = spawn_replication(false, true, Session::FailAfterRead);
         let plan = InflightId::new(1);
 
@@ -674,7 +674,7 @@ fn closed_task_returns_once_a_running_read_returns() {
 /// dropped open.
 #[test]
 fn closed_task_releases_the_log_while_a_stream_is_being_opened() {
-    C::run(async {
+    run_paused(async {
         let (mut h, _channels) = spawn_replication(true, false, Session::Hang);
         let plan = InflightId::new(1);
 
@@ -708,7 +708,7 @@ fn closed_task_releases_the_log_while_a_stream_is_being_opened() {
 /// transport started has returned, without waiting for the responses, and it reports none of them.
 #[test]
 fn closed_task_lets_the_transport_finish_its_requests() {
-    C::run(async {
+    run_paused(async {
         let (sessions, mut captures) = C::mpsc(2);
         let (mut h, _channels) = spawn_replication(true, false, Session::Capture {
             sessions,
@@ -789,7 +789,7 @@ fn closed_task_lets_the_transport_finish_its_requests() {
 /// Response EOF releases an upload that is already waiting for more logs.
 #[test]
 fn response_eof_releases_idle_upload() {
-    C::run(async {
+    run_paused(async {
         let (sessions, mut captures) = C::mpsc(2);
         let (h, _channels) = spawn_replication(true, false, Session::Capture {
             sessions,
@@ -814,7 +814,7 @@ fn response_eof_releases_idle_upload() {
 /// An upload retained after an open error must end while its replacement holds the log reader.
 #[test]
 fn failed_open_releases_upload_while_replacement_reads() {
-    C::run(async {
+    run_paused(async {
         let (sessions, mut captures) = C::mpsc(2);
         let (mut h, _channels) = spawn_replication(false, false, Session::Capture {
             sessions,
@@ -860,7 +860,7 @@ fn failed_open_releases_upload_while_replacement_reads() {
 /// entries, and the old stream, polled at last, ends without a request.
 #[test]
 fn kept_upload_of_an_ended_session_does_not_block_the_next_one() {
-    C::run(async {
+    run_paused(async {
         let (sessions, mut captures) = C::mpsc(2);
         let (h, _channels) = spawn_replication(true, false, Session::Capture {
             sessions,
@@ -908,7 +908,7 @@ fn kept_upload_of_an_ended_session_does_not_block_the_next_one() {
 /// plan.
 #[test]
 fn failed_session_discards_a_running_read_result() {
-    C::run(async {
+    run_paused(async {
         let (mut h, _channels) = spawn_replication(false, true, Session::FailAfterRead);
         let plan = InflightId::new(1);
         h.replicate_tx.send(Some(Replicate::new_logs_since(Some(log_id(1, 1, 5)), plan))).unwrap();
@@ -934,7 +934,7 @@ fn failed_session_discards_a_running_read_result() {
 /// falling back to `heartbeat_interval` when `append_entries_timeout` is unset.
 #[test]
 fn stream_append_uses_append_entries_timeout() {
-    C::run(async {
+    run_paused(async {
         for (append_entries_timeout, expected) in [
             (None, Duration::from_millis(50)),
             (Some(Duration::from_millis(2500)), Duration::from_millis(2500)),
