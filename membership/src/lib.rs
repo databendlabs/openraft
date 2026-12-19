@@ -35,6 +35,8 @@ mod serde_prop_test;
 #[cfg(test)]
 mod testing;
 mod threshold;
+#[cfg(test)]
+mod transition_prop_test;
 mod weighted;
 
 pub use config::Config;
