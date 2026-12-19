@@ -99,4 +99,6 @@ where C: RaftTypeConfig
 }
 
 #[cfg(test)]
+mod conflict_hint_prop_test;
+#[cfg(test)]
 mod conflict_hint_test;
