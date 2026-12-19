@@ -139,4 +139,6 @@ where C: RaftTypeConfig
 }
 
 #[cfg(test)]
+mod inflight_append_queue_prop_test;
+#[cfg(test)]
 mod inflight_append_queue_test;
