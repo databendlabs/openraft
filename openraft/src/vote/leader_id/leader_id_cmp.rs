@@ -119,4 +119,30 @@ mod tests {
         // Equal term, node_id
         assert_eq!(Cmp::adv(&lid(2, 2), &lid(2, 2)), Some(Equal));
     }
+
+    /// `std()` and `adv()` follow their definitions for every pair of leader IDs over terms and
+    /// node IDs 0 to 2. Comparison only tests terms and node IDs for equality and order, so three
+    /// values of each reach every branch.
+    #[test]
+    fn test_std_and_adv_follow_their_definitions() {
+        use super::LeaderIdCompare as Cmp;
+
+        let all = || (0..3).flat_map(|term| (0..3).map(move |node_id| LeaderId(term, node_id)));
+
+        for a in all() {
+            for b in all() {
+                let by_term = a.0.cmp(&b.0);
+
+                // One leader per term: within a term, a leader ID compares only with itself.
+                let std = match by_term {
+                    Ordering::Equal => (a.1 == b.1).then_some(Ordering::Equal),
+                    _ => Some(by_term),
+                };
+                assert_eq!(Cmp::std(&a, &b), std, "std: {a} vs {b}");
+
+                // Several leaders per term: node IDs order the leaders of one term.
+                assert_eq!(Cmp::adv(&a, &b), Some(by_term.then(a.1.cmp(&b.1))), "adv: {a} vs {b}");
+            }
+        }
+    }
 }

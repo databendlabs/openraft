@@ -392,6 +392,38 @@ mod tests {
         Ok(())
     }
 
+    /// A leader ID and a committed leader ID compare as the uncommitted vote of the leader ID and
+    /// the committed vote of any node in the committed term, in both directions, and are never
+    /// equal. Terms and node IDs range over 0 to 2, which reaches every branch.
+    #[test]
+    fn test_leader_id_vs_committed_follows_the_vote_order() {
+        use std::cmp::Ordering;
+
+        use super::CommittedLeaderId;
+        use crate::Vote;
+
+        for term in 0..3 {
+            for node_id in 0..3 {
+                let lid = LeaderId::<u64, u64>::new(term, node_id);
+
+                for committed_term in 0..3 {
+                    let clid = CommittedLeaderId::<u64>::new(committed_term);
+                    let got = lid.partial_cmp(&clid);
+
+                    assert_ne!(lid, clid);
+                    assert_ne!(clid, lid);
+                    assert_eq!(clid.partial_cmp(&lid), got.map(Ordering::reverse), "{lid} vs {clid}");
+
+                    for committed_node_id in 0..3 {
+                        let vote = Vote::<LeaderId<u64, u64>>::new(term, node_id);
+                        let committed = Vote::new_committed(committed_term, committed_node_id);
+                        assert_eq!(vote.partial_cmp(&committed), got, "{vote} vs {committed}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn test_committed_leader_id_deref() -> anyhow::Result<()> {
         use super::CommittedLeaderId;
