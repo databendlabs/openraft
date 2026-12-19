@@ -532,7 +532,19 @@ fn consecutive_follower_reads_reuse_a_connection_and_are_authorized_separately()
             newer.log_id
         );
         {
-            let state = follower.ensure_follower_read_ready(TIMEOUT).await.unwrap();
+            // reqwest can return the connection of round 1 to its pool from another task, after
+            // round 1 returns. A read that starts earlier opens a new connection, which the closed
+            // listener refuses, so retry until the pooled connection is back.
+            let deadline = tokio::time::Instant::now() + TIMEOUT;
+            let state = loop {
+                match follower.ensure_follower_read_ready(TIMEOUT).await {
+                    Err(FollowerReadError::NoAnswer { reason, .. }) if tokio::time::Instant::now() < deadline => {
+                        tracing::info!("The connection of round 1 is not back in the pool yet, retry: {reason}");
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    read => break read.unwrap(),
+                }
+            };
             assert_eq!(&newer.log_id, state.read_log_id().log_id());
         }
         shutdown(nodes).await;
