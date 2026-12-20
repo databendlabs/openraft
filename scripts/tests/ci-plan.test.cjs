@@ -5,6 +5,7 @@ const test = require('node:test');
 
 const fastWorkflow = fs.readFileSync(path.join(__dirname, '../../.github/workflows/ci.yaml'), 'utf8');
 const workflow = fs.readFileSync(path.join(__dirname, '../../.github/workflows/ci-full.yaml'), 'utf8');
+const jepsenWorkflow = fs.readFileSync(path.join(__dirname, '../../.github/workflows/jepsen.yml'), 'utf8');
 // Exercise the actual github-script body, not a separate copy of the policy.
 const script = workflow.match(/          script: \|\n((?: {12}.*\n|\n)+)/)[1];
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -177,6 +178,12 @@ for (const [name, body] of fastJobs) {
 
 test('the plan skips a pull request without the full-ci label before it takes a runner', () => {
   assert.match(fullJobs.get('plan'), /^    if: github.event_name != 'pull_request' \|\| contains\(github.event.pull_request.labels.\*.name, 'full-ci'\)$/m);
+});
+
+test('a pull request runs the Jepsen matrix only with the full-ci label', () => {
+  assert.match(jepsenWorkflow, /^  pull_request:\n(?:    #.*\n)*    types: \[opened, synchronize, reopened, labeled\]$/m);
+  const jepsen = jobBlocks(jepsenWorkflow).get('jepsen');
+  assert.match(jepsen, /^    if: github.event_name != 'pull_request' \|\| contains\(github.event.pull_request.labels.\*.name, 'full-ci'\)$/m);
 });
 
 for (const [name, body] of fullJobs) {
