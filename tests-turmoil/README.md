@@ -100,7 +100,7 @@ The checker is **stateful**: `InvariantChecker` retains per-index committed hist
 
 Host panics, all-clients-exited, and simulation-duration overrun also fail the run: `sim.step()` errors are converted into violations, and each iteration runs under `catch_unwind`.
 
-Unit tests under `src/invariants/tests.rs`, `src/oracle.rs`, and `src/liveness.rs` exercise each check with synthetic snapshots, `src/entry_history/entry_history_test.rs` the log id record, and `src/store.rs` the storage model. Scenario tests in `src/scenarios.rs` and `src/scenarios/` replay fixed event sequences that arm known bugs. `make test-turmoil` runs all of them (`cargo test --lib`) with each membership type, and both CI detsim jobs run them.
+Unit tests under `src/invariants/tests.rs`, `src/oracle.rs`, and `src/liveness.rs` exercise each check with synthetic snapshots, `src/entry_history/entry_history_test.rs` the log id record, and `src/store.rs` the storage model. Scenario tests in `src/scenarios.rs` and `src/scenarios/` replay fixed event sequences that arm known bugs. `src/scenarios/snapshot_install_crash_test.rs` stops a follower inside `install_snapshot()`, before or after its state machine takes the snapshot, crashes it there with or without a power loss, and requires it to recover every acknowledged write; `StateMachine::stop_at()` arms such a stop. `make test-turmoil` runs all of them (`cargo test --lib`) with each membership type, and both CI detsim jobs run them.
 
 ## State Access via RaftMetrics
 

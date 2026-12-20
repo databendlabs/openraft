@@ -5,6 +5,7 @@
 //! simulation runs under a fixed seed, so a failure is always reproducible.
 
 mod leader_restore_test;
+mod snapshot_install_crash_test;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

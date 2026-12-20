@@ -16,6 +16,10 @@ use std::io::Cursor;
 use std::ops::RangeBounds;
 use std::sync::Arc;
 use std::sync::Mutex;
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
+#[cfg(test)]
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use futures::Stream;
@@ -410,6 +414,19 @@ impl RaftLogStorage<TypeConfig> for Arc<LogStore> {
     }
 }
 
+/// A point in [`StateMachine::install_snapshot`] where a scenario test stops the node, to crash
+/// it there.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StopPoint {
+    /// After the snapshot is received and checked, before the state machine takes its data: the
+    /// new snapshot is not durable.
+    BeforeInstall,
+    /// After the state machine took the snapshot's data, before `install_snapshot` returns: the
+    /// new snapshot is durable, and openraft has not purged the logs that it covers.
+    AfterInstall,
+}
+
 /// In-memory state machine, durable when `apply` returns.
 pub struct StateMachine {
     data: Mutex<StateMachineData>,
@@ -417,6 +434,9 @@ pub struct StateMachine {
     /// Upper bound of the delay before each apply batch, in ms.
     apply_delay_ms: u64,
     rng: Mutex<StdRng>,
+    /// The point at which the next install stops, and the flag that it sets there.
+    #[cfg(test)]
+    stop: Mutex<Option<(StopPoint, Arc<AtomicBool>)>>,
 }
 
 impl StateMachine {
@@ -426,6 +446,28 @@ impl StateMachine {
             snapshot: Mutex::new(None),
             apply_delay_ms: model.apply_delay_ms,
             rng: Mutex::new(StdRng::seed_from_u64(seed)),
+            #[cfg(test)]
+            stop: Mutex::new(None),
+        }
+    }
+
+    /// Stop the next install at `point`: the install sets the returned flag there and never
+    /// returns, so that the scenario crashes the node at that point. It stops only once.
+    #[cfg(test)]
+    pub(crate) fn stop_at(&self, point: StopPoint) -> Arc<AtomicBool> {
+        let reached = Arc::new(AtomicBool::new(false));
+        *self.stop.lock().unwrap() = Some((point, reached.clone()));
+        reached
+    }
+
+    /// Stop here if the scenario stops at `point`.
+    #[cfg(test)]
+    async fn reach(&self, point: StopPoint) {
+        let armed = self.stop.lock().unwrap().take_if(|(armed, _)| *armed == point);
+        if let Some((_, reached)) = armed {
+            tracing::info!(?point, "stop the snapshot install for a crash");
+            reached.store(true, Ordering::SeqCst);
+            std::future::pending::<()>().await;
         }
     }
 
@@ -541,11 +583,19 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachine> {
             return Err(io::Error::new(io::ErrorKind::InvalidData, message));
         }
 
-        // Match build_snapshot's lock order and hold both locks across publication.
-        let mut data = self.data.lock().unwrap();
-        let mut current_snapshot = self.snapshot.lock().unwrap();
-        *data = new_data;
-        *current_snapshot = Some((meta.clone(), snapshot.into_inner()));
+        #[cfg(test)]
+        self.reach(StopPoint::BeforeInstall).await;
+
+        {
+            // Match build_snapshot's lock order and hold both locks across publication.
+            let mut data = self.data.lock().unwrap();
+            let mut current_snapshot = self.snapshot.lock().unwrap();
+            *data = new_data;
+            *current_snapshot = Some((meta.clone(), snapshot.into_inner()));
+        }
+
+        #[cfg(test)]
+        self.reach(StopPoint::AfterInstall).await;
 
         Ok(())
     }
