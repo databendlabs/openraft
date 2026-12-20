@@ -172,6 +172,13 @@ jobs:
             nemesis: partition
             read_path: lease
             clock_drift: 200
+          # TEMPORARY, dropped before landing: a drift far beyond what `LeaseRead` assumes.
+          - name: lease-read-large-drift
+            target: safety
+            nemesis: partition
+            read_path: lease
+            clock_drift: 500000
+            time_limit: 180
           - name: liveness
             target: liveness
 
