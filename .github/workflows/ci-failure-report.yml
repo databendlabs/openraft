@@ -1,0 +1,43 @@
+name: ci-failure-report
+
+# No pull request waits for the runs of `full-ci` and `jepsen` on `main`, so their failures went
+# unseen. For each job that fails in such a run, open an issue with the `ci-failure` label, or
+# add the failure to the job's open issue; see scripts/ci-failure-report.cjs. A person closes it.
+# A cancelled run, such as a pending run that a newer push replaced, reports nothing.
+on:
+  workflow_run:
+    workflows: [full-ci, jepsen]
+    types: [completed]
+  # Report a past run by its ID, such as a failure from before this workflow existed.
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: The ID of a failed run of full-ci or jepsen
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+  issues: write
+
+jobs:
+  report:
+    name: Report failed jobs
+    # Pull request runs report to their pull request already.
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || (github.event.workflow_run.conclusion == 'failure'
+          && github.event.workflow_run.head_branch == 'main'
+          && contains(fromJSON('["schedule", "push", "workflow_dispatch"]'), github.event.workflow_run.event))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Setup | Checkout
+        uses: actions/checkout@v4
+
+      - name: Report | Failed jobs
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const report = require('./scripts/ci-failure-report.cjs');
+            await report({ github, context, core });

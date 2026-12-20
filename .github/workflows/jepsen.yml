@@ -11,6 +11,9 @@ on:
   push:
     branches:
       - main
+  # A newer push replaces a pending run, so a busy day can leave few complete runs; the daily
+  # run tests the head of `main` with every configuration, after the daily full CI.
+  schedule: [cron: '30 2 * * *']
   workflow_dispatch:
 
 concurrency:

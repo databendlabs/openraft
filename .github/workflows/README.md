@@ -37,9 +37,20 @@ replaced by a pending main-push run. Detection is normally within one schedule
 interval plus CI runtime; GitHub schedules may be delayed.
 
 Routine CI runs 25 test/check jobs, with no planning job. Full runs run 79 jobs,
-those 25 included, plus one small planning job. Other workflows are unchanged:
-`jepsen.yml` still runs its full scenarios on pushes to `main`, and checks
+those 25 included, plus one small planning job. `jepsen.yml` runs its full
+scenarios on pushes to `main` and daily at 02:30 UTC, and checks
 Jepsen-specific PR changes before merging.
+
+### Failure reports
+
+No pull request waits for the runs of `full-ci` and `jepsen` on `main`, so
+`ci-failure-report.yml` reports their failures. For each job that fails in a
+scheduled, pushed or dispatched run on `main`, it opens an issue titled
+`CI failure: <workflow> / <job>` with the `ci-failure` label, which quotes the
+job's error lines. A later failure of the same job, while that issue is open, is
+added to it as a comment, so a flaky job collects its failures in one place.
+A person closes the issue once the cause is fixed. Run it by hand with a
+`run_id` to report a past run. `make ci-check` tests the script.
 
 ### Required checks
 
