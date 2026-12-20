@@ -172,6 +172,60 @@
           (is (= test-key (key (:value result))))
           (is (= "value" (val (:value result)))))))))
 
+(deftest reads-on-the-read-path-of-the-test
+  (let [calls (atom [])
+        record (fn [read-path]
+                 (fn [endpoint k]
+                   (swap! calls conj [read-path endpoint k])
+                   {:value "value" :version 1}))
+        subject (workload/->KVClient "n2"
+                                     (atom "n1:21001")
+                                     ["n1:21001" "n2:21001"]
+                                     (atom {}))
+        op {:type :invoke :f :read :value (keyed nil)}]
+    (with-redefs [http/linearizable-read! (record :read-index)
+                  http/lease-read! (record :lease)
+                  http/follower-read! (record :follower)]
+      (testing "ReadIndex and LeaseRead reads go to the cached leader"
+        (doseq [read-path [:read-index :lease]]
+          (reset! calls [])
+          (is (= :ok (:type (client/invoke! subject {:read-path read-path} op))))
+          (is (= [[read-path "n1:21001" test-key]] @calls))))
+
+      (testing "a follower read starts on the client's node"
+        (reset! calls [])
+        (is (= :ok (:type (client/invoke! subject {:read-path :follower} op))))
+        (is (= [[:follower "n2:21001" test-key]] @calls))))))
+
+(deftest follower-read-tries-another-node-after-a-refusal
+  (let [refused (ex-info "refused"
+                         {:kind :openraft-error
+                          :error {:FollowerRead "NoLeader"}})
+        attempts (atom [])
+        leader (atom "n1:21001")
+        subject (workload/->KVClient "n2"
+                                     leader
+                                     ["n1:21001" "n2:21001" "n3:21001"]
+                                     (atom {}))
+        op {:type :invoke :f :read :value (keyed nil)}]
+    (testing "a refusal moves the read to another node"
+      (with-redefs [http/follower-read! (fn [endpoint _k]
+                                          (swap! attempts conj endpoint)
+                                          (if (= "n2:21001" endpoint)
+                                            (throw refused)
+                                            {:value "value" :version 1}))]
+        (is (= :ok (:type (client/invoke! subject {:read-path :follower} op))))
+        (is (= ["n2:21001" "n1:21001"] @attempts))
+        (is (= "n1:21001" @leader)
+            "a follower read leaves the cached leader alone")))
+
+    (testing "a read that every node refuses is a definite failure"
+      (with-redefs [http/follower-read! (fn [& _] (throw refused))]
+        (let [result (client/invoke! subject {:read-path :follower} op)]
+          (is (= :fail (:type result)))
+          (is (= :follower-read-refused (:error result)))
+          (is (not (contains? result :unexpected-sut-response?))))))))
+
 (deftest tracks-latest-values-independently
   (let [latest-values (atom {})
         newer {:value "newer" :version 2}

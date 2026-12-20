@@ -153,6 +153,14 @@ jobs:
           - name: chaos
             target: safety
             nemesis: chaos
+          - name: lease-read
+            target: safety
+            nemesis: chaos
+            read_path: lease
+          - name: follower-read
+            target: safety
+            nemesis: chaos
+            read_path: follower
           - name: liveness
             target: liveness
 
@@ -167,7 +175,7 @@ jobs:
         run: |
           make -C jepsen up
           docker compose -f jepsen/docker/docker-compose.yml exec control lein test
-          make -C jepsen ${{ matrix.target }} NEMESIS=${{ matrix.nemesis }} PACKET_MODE=${{ matrix.packet_mode }} TIME_LIMIT=${{ matrix.time_limit }}
+          make -C jepsen ${{ matrix.target }} NEMESIS=${{ matrix.nemesis }} PACKET_MODE=${{ matrix.packet_mode }} TIME_LIMIT=${{ matrix.time_limit }} READ_PATH=${{ matrix.read_path }}
 
       - name: Debug | Docker logs
         if: failure()

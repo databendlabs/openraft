@@ -165,6 +165,9 @@
             (contains? error :QuorumNotEnough)
             (complete-with-error op :fail :quorum-not-enough false)
 
+            (contains? error :FollowerRead)
+            (complete-with-error op :fail :follower-read-refused false)
+
             ;; The entry was appended, then discarded on a leader change, so
             ;; it may still commit. with-leader! never retries it: the test
             ;; app has no request deduplication.
@@ -228,6 +231,30 @@
          :missing-ok missing-ok
          :counts counts}))))
 
+(defn- read!
+  "Reads k on the read path of the test. ReadIndex and LeaseRead reads go to the
+  cached leader. A follower read starts on this client's node, so the clients
+  read on every node, and tries the other nodes after a failure."
+  [test node leader-endpoint endpoints k]
+  (case (:read-path test :read-index)
+    :read-index
+    (http/with-leader! leader-endpoint
+      endpoints
+      #(http/linearizable-read! % k)
+      http/retryable-read-error?)
+
+    :lease
+    (http/with-leader! leader-endpoint
+      endpoints
+      #(http/lease-read! % k)
+      http/retryable-read-error?)
+
+    :follower
+    (http/with-leader! (atom (http/api-endpoint test node))
+      endpoints
+      #(http/follower-read! % k)
+      http/retryable-read-error?)))
+
 ;; KVClient is the Jepsen client. Jepsen workers call invoke! with logical
 ;; operations from the generator, and this record translates them into OpenRaft
 ;; KV HTTP requests through jepsen.openraft.client.
@@ -243,7 +270,7 @@
   (setup! [this _test]
     this)
 
-  (invoke! [_ _test op]
+  (invoke! [_ test op]
     (try
       (let [k (key (:value op))
             op-value (val (:value op))]
@@ -257,11 +284,7 @@
             (assoc op :type :ok))
 
           :read
-          (let [value (http/with-leader!
-                        leader-endpoint
-                        endpoints
-                        #(http/linearizable-read! % k)
-                        http/retryable-read-error?)]
+          (let [value (read! test node leader-endpoint endpoints k)]
             (remember-latest! latest-values k value)
             (assoc op
                    :type :ok

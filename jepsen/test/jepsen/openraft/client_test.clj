@@ -150,6 +150,18 @@
     (is (= ["n1:21001" "n2:21001"] @attempts))
     (is (= "n2:21001" @leader))))
 
+(deftest retries-refused-follower-read-on-another-node
+  (let [refused (ex-info "refused"
+                         {:kind :openraft-error
+                          :error {:FollowerRead {:NoAnswer {:leader_id "n1"
+                                                            :reason "timeout"}}}})]
+    (is (client/follower-read-refused? refused))
+    (is (client/retryable-read-error? refused))
+    (is (not (client/follower-read-refused?
+              (ex-info "no quorum"
+                       {:kind :openraft-error
+                        :error {:QuorumNotEnough {}}}))))))
+
 (deftest does-not-cache-an-unverified-leader
   (let [leader (atom "n1:21001")
         attempts (atom [])

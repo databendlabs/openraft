@@ -151,12 +151,42 @@
       (doseq [[flag argv] [["--nemesis" ["--nemesis" "packet"]]
                            ["--nemesis" ["--nemesis=chaos"]]
                            ["--packet-mode" ["--packet-mode" "slow"]]
+                           ["--read-path" ["--read-path" "lease"]]
                            ["--time-limit" ["--time-limit" "10"]]
                            ["--time-limit" ["--time-limit=60"]]]]
         (let [errors (:errors (prepare (into ["--liveness=bridge-partition"] argv) {}))]
           (is (some #(and (str/includes? % flag)
                           (str/includes? % "--liveness")) errors))
           (is (not-any? #(str/includes? % "required for Packet") errors)))))))
+
+(deftest selects-the-read-path
+  (testing "ReadIndex is the default"
+    (is (= :read-index
+           (get-in (tools-cli/parse-opts [] cli/cli-opts)
+                   [:options :read-path]))))
+
+  (testing "lease and follower reads are accepted"
+    (doseq [read-path ["read-index" "lease" "follower"]]
+      (let [parsed (tools-cli/parse-opts ["--read-path" read-path] cli/cli-opts)]
+        (is (empty? (:errors parsed)))
+        (is (= (keyword read-path) (get-in parsed [:options :read-path]))))))
+
+  (testing "unknown read paths are rejected"
+    (is (some #(re-find #"Must be read-index, lease, or follower" %)
+              (:errors (tools-cli/parse-opts ["--read-path" "stale"]
+                                             cli/cli-opts)))))
+
+  (testing "the test name shows a read path other than ReadIndex"
+    (is (= "openraft linearizable registers partition lease reads"
+           (:name (cli/openraft-test {:nemesis :partition
+                                      :nodes ["n1" "n2" "n3"]
+                                      :time-limit 10
+                                      :read-path :lease}))))
+    (is (= "openraft linearizable registers partition"
+           (:name (cli/openraft-test {:nemesis :partition
+                                      :nodes ["n1" "n2" "n3"]
+                                      :time-limit 10
+                                      :read-path :read-index}))))))
 
 (deftest selects-composable-nemeses
   (testing "chaos is the default"
