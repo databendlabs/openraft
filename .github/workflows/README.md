@@ -11,7 +11,8 @@ Two workflows separate required checks from delayed coverage:
   definitions.
 - **`ci-full.yaml`:** runs daily at 01:40 UTC. It calls `ci.yaml` from the same
   commit and adds all examples on stable and nightly (including demo scripts),
-  release and benchmark builds, Monoio/Compio runtimes, WASM, metrics integration,
+  release and benchmark builds, Monoio/Compio runtimes, the integration tests on
+  the simulated runtime under 32 random schedules, WASM, metrics integration,
   and the Jepsen app check. Only this workflow has the history-check plan.
 - **Manual (`workflow_dispatch` on `ci-full.yaml`):** always run the full suite
   on the selected branch, even if that commit has already passed. Use the
@@ -37,7 +38,7 @@ Thus full runs cannot deadlock on their own nested checks or have those checks
 replaced by a pending main-push run. Detection is normally within one schedule
 interval plus CI runtime; GitHub schedules may be delayed.
 
-Routine CI runs 25 test/check jobs, with no planning job. Full runs run 79 jobs,
+Routine CI runs 25 test/check jobs, with no planning job. Full runs run 83 jobs,
 those 25 included, plus one small planning job. `jepsen.yml` runs its full
 scenarios on pushes to `main`, daily at 02:30 UTC, and on a pull request with
 the `full-ci` label, and checks Jepsen-specific PR changes before merging.
@@ -78,12 +79,12 @@ A person closes the issue once the cause is fixed. Run it by hand with a
 
 Keep only the fast suite's checks required for merging. The daily-only jobs
 (`test-release-build` / `Build`, `openraft-test-bench`, `bench-minimal`,
-`bench-durable-rocks`, `rt-monoio`, `rt-compio`, `wasm`, `metrics-otel`,
-`examples`, and `jepsen-app` / `jepsen app`, including matrix variants) must
-not be required by branch protection or rulesets. They run on a pull request
-only when it carries the `full-ci` label, so they are not pre-merge coverage of
-every PR. The fast job `Examples and benchmarks build` runs on every pull
-request, so it can be required.
+`bench-durable-rocks`, `rt-monoio`, `rt-compio`, `tests-rt-sim-random`, `wasm`,
+`metrics-otel`, `examples`, and `jepsen-app` / `jepsen app`, including matrix
+variants) must not be required by branch protection or rulesets. They run on a
+pull request only when it carries the `full-ci` label, so they are not pre-merge
+coverage of every PR. The fast job `Examples and benchmarks build` runs on every
+pull request, so it can be required.
 Neither `Full CI plan` nor the former `CI plan` should be required: fast checks
 no longer depend on a plan. The fast job names are unchanged for PRs; full-run
 checks called through `fast` have a caller prefix and should not be required.

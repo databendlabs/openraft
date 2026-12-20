@@ -4,6 +4,7 @@ mod executor;
 mod instant;
 mod join;
 mod runtime;
+mod schedule;
 #[cfg(feature = "sim-log")]
 mod sim_log;
 mod sleep;
@@ -13,9 +14,11 @@ mod watch;
 pub use instant::SimInstant;
 pub use join::SimJoinError;
 pub use join::SimJoinHandle;
+pub use runtime::SCHEDULE_ENV;
 pub use runtime::SEED_ENV;
 pub use runtime::SimRuntime;
 pub use runtime::TRACE_ENV;
+pub use schedule::Schedule;
 #[cfg(feature = "sim-log")]
 pub use sim_log::SIM_LOG_ENV;
 pub use sleep::SimSleep;

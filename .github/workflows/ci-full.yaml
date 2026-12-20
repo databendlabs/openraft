@@ -238,6 +238,59 @@ jobs:
           RUST_LOG: debug
           RUST_BACKTRACE: full
 
+  # Run crate `tests/` on rt-sim under random schedules: the seed draws the next task to poll, and
+  # the order of timers that share a deadline. Seeds derive from the run ID, so each run and shard
+  # tries interleavings of its own. A failed seed prints the command that replays it.
+  tests-rt-sim-random:
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    name: Tests on rt-sim, random schedules (shard ${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+
+    steps:
+      - name: Setup | Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup | Toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+
+      - name: Build
+        run: cargo test --manifest-path tests/Cargo.toml --features rt-sim --no-run
+
+      - name: Run 8 seeds
+        shell: bash
+        run: |
+          # Run IDs grow by more than one per run, so no two runs or shards share a seed.
+          first=$(( ${{ github.run_id }} * 32 + ${{ matrix.shard }} * 8 ))
+          for seed in $(seq "$first" $(( first + 7 ))); do
+            # Keep only the logs of the seed that fails.
+            rm -rf tests/_log
+            echo "::group::seed $seed"
+            if ! OPENRAFT_RT_SIM_SEED=$seed cargo test --manifest-path tests/Cargo.toml --features rt-sim; then
+              echo "::endgroup::"
+              echo "::error::seed $seed failed; replay it with: OPENRAFT_RT_SIM_SCHEDULE=random OPENRAFT_RT_SIM_SEED=$seed cargo test --manifest-path tests/Cargo.toml --features rt-sim"
+              exit 1
+            fi
+            echo "::endgroup::"
+          done
+        env:
+          OPENRAFT_RT_SIM_SCHEDULE: random
+          RUST_BACKTRACE: full
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: tests-rt-sim-random-${{ matrix.shard }}
+          path: |
+            tests/_log/
+
   # tokio's `rt-multi-thread` does not compile for wasm. Build the library
   # crates for wasm32-wasip1 and run openraft-rt-tokio's tests there, so a
   # crate or dependency that turns it back on fails here.

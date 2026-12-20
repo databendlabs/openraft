@@ -5,6 +5,9 @@ A deterministic, simulated [`AsyncRuntime`][rt_link] for testing Openraft.
 - One thread, FIFO scheduling: tasks are polled in the order they became runnable.
 - Virtual time: when nothing is runnable, the clock jumps to the earliest pending timer.
   Timers with equal deadlines fire in creation order.
+- A random schedule, with `Schedule::Random` or `OPENRAFT_RT_SIM_SCHEDULE=random`: the next task
+  to poll, and the order of timers with equal deadlines, are drawn from the seed. Each seed tries
+  another interleaving, and running it again replays the same one.
 - Seeded `thread_rng()`: every call draws from a stream derived from the runtime seed.
 - If nothing is runnable and no timer is pending, `block_on` panics instead of hanging.
 

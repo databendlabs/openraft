@@ -6,6 +6,7 @@ use std::sync::MutexGuard;
 
 use openraft_rt::BoxFuture;
 
+use crate::Schedule;
 use crate::executor::TaskId;
 use crate::executor::enter::Enter;
 use crate::executor::state::State;
@@ -33,6 +34,10 @@ impl Shared {
 
     pub(crate) fn set_seed(&self, seed: u64) {
         self.lock().seed = seed;
+    }
+
+    pub(crate) fn set_schedule(&self, schedule: Schedule) {
+        self.lock().schedule = schedule;
     }
 
     pub(crate) fn set_record(&self, record: bool) {

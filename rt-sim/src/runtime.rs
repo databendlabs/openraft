@@ -16,6 +16,7 @@ use rand::SeedableRng;
 use rand::rngs::SmallRng;
 
 use crate::Elapsed;
+use crate::Schedule;
 use crate::SimInstant;
 use crate::SimJoinError;
 use crate::SimJoinHandle;
@@ -32,12 +33,17 @@ pub const TRACE_ENV: &str = "OPENRAFT_RT_SIM_TRACE";
 /// The seed [`AsyncRuntime::new`] uses, as a decimal `u64`. Defaults to 0.
 pub const SEED_ENV: &str = "OPENRAFT_RT_SIM_SEED";
 
+/// The [`Schedule`] that [`AsyncRuntime::new`] uses: `fifo` or `random`. Defaults to `fifo`.
+pub const SCHEDULE_ENV: &str = "OPENRAFT_RT_SIM_SCHEDULE";
+
 /// A deterministic, single-threaded [`AsyncRuntime`] on a virtual clock.
 ///
-/// - Tasks are polled FIFO, in the order they became runnable, on the thread that calls
-///   [`block_on`](AsyncRuntime::block_on).
+/// - Tasks are polled on the thread that calls [`block_on`](AsyncRuntime::block_on): by default
+///   FIFO, in the order they became runnable, or under [`Schedule::Random`], in an order drawn from
+///   the seed.
 /// - When nothing is runnable, virtual time jumps to the earliest pending timer. Timers sharing a
-///   deadline fire in creation order.
+///   deadline fire in creation order, or under [`Schedule::Random`], in an order drawn from the
+///   seed.
 /// - [`thread_rng`](AsyncRuntime::thread_rng) draws from a stream derived from the seed.
 /// - If the main future is pending, nothing is runnable and no timer is pending, `block_on` panics.
 ///
@@ -61,9 +67,15 @@ impl SimRuntime {
         self.shared.set_record(record);
     }
 
-    /// Changes the seed for later `thread_rng()` calls.
+    /// Changes the seed for later `thread_rng()` calls and scheduling draws.
     pub fn set_seed(&mut self, seed: u64) {
         self.shared.set_seed(seed);
+    }
+
+    /// Sets the order in which ready tasks are polled, and timers sharing a deadline fire, from
+    /// now on.
+    pub fn set_schedule(&mut self, schedule: Schedule) {
+        self.shared.set_schedule(schedule);
     }
 
     /// Returns the events recorded so far and clears them: spawns, polls, wakes, timer
@@ -163,13 +175,18 @@ impl AsyncRuntime for SimRuntime {
     type Mutex<T: OptionalSend + 'static> = TokioMutex<T>;
 
     /// `threads` is ignored: the runtime always runs on the calling thread. The seed comes from
-    /// [`SEED_ENV`] if it is set.
+    /// [`SEED_ENV`] and the schedule from [`SCHEDULE_ENV`], if they are set.
     fn new(_threads: usize) -> Self {
         let seed = match std::env::var(SEED_ENV) {
             Ok(value) => value.parse().unwrap_or_else(|_| panic!("rt-sim: {SEED_ENV}={value:?} is not a u64")),
             Err(_) => 0,
         };
-        Self::with_seed(seed)
+        let mut runtime = Self::with_seed(seed);
+        if let Ok(value) = std::env::var(SCHEDULE_ENV) {
+            let schedule = value.parse().unwrap_or_else(|err| panic!("rt-sim: {SCHEDULE_ENV}: {err}"));
+            runtime.set_schedule(schedule);
+        }
+        runtime
     }
 
     fn block_on<F, T>(&mut self, future: F) -> T

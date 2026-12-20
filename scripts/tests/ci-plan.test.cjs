@@ -160,8 +160,8 @@ test('required checks and deferred coverage stay in their respective workflows',
   ].sort());
   assert.deepEqual([...fullJobs.keys()].sort(), [
     'plan', 'fast', 'test-release-build', 'openraft-test-bench', 'bench-minimal',
-    'bench-durable-rocks', 'rt-monoio', 'rt-compio', 'wasm', 'metrics-otel', 'examples',
-    'jepsen-app',
+    'bench-durable-rocks', 'rt-monoio', 'rt-compio', 'tests-rt-sim-random', 'wasm',
+    'metrics-otel', 'examples', 'jepsen-app',
   ].sort());
 });
 

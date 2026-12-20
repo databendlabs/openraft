@@ -40,13 +40,14 @@ fn report_failure<F>() {
     let logs = env::current_dir().expect("test working directory");
     let logs = logs.join("_log");
     let seed = env::var_os("OPENRAFT_RT_SIM_SEED");
+    let schedule = env::var_os("OPENRAFT_RT_SIM_SCHEDULE");
     let delays: BTreeSet<_> = NETWORK_DELAYS.with(|delays| {
         let delays = delays.borrow();
         let values = delays.iter().map(|delay| delay.load(Ordering::Relaxed));
         values.collect()
     });
     eprintln!(
-        "test: {test}\nlogs: {}/ut.*\nsimulation seed: {seed:?} (default 0)\nnetwork delays (ms): {delays:?}",
+        "test: {test}\nlogs: {}/ut.*\nsimulation seed: {seed:?} (default 0)\nsimulation schedule: {schedule:?} (default \"fifo\")\nnetwork delays (ms): {delays:?}",
         logs.display()
     );
 }

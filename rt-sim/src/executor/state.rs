@@ -7,12 +7,17 @@ use std::task::Waker;
 
 use openraft_rt::BoxFuture;
 
+use crate::Schedule;
 use crate::executor::EPOCH_NANOS;
 use crate::executor::MAIN_TASK;
 use crate::executor::TaskId;
 
 /// Polls allowed while virtual time stands still before the executor reports a busy loop.
 const MAX_POLLS_PER_INSTANT: u64 = 100_000;
+
+/// Sets the draw numbers of [`Schedule::Random`] apart from those of `thread_rng()`, which stay
+/// below it.
+const SCHEDULE_STREAM: u64 = 1 << 63;
 
 pub(crate) struct State {
     /// Virtual time in nanoseconds.
@@ -23,7 +28,7 @@ pub(crate) struct State {
     next_timer_seq: u64,
 
     run_queue: VecDeque<TaskId>,
-    /// Exactly the IDs in `run_queue`. Never iterated: only the FIFO determines poll order.
+    /// Exactly the IDs in `run_queue`. Never iterated: only `pop_runnable` determines poll order.
     queued: HashSet<TaskId>,
 
     /// `None` while the task is out of the map being polled.
@@ -33,6 +38,10 @@ pub(crate) struct State {
 
     pub(super) seed: u64,
     rng_draws: u64,
+
+    pub(super) schedule: Schedule,
+    /// Draws made for [`Schedule::Random`].
+    schedule_draws: u64,
 
     /// Polls since the clock last advanced or the current `block_on` started, whichever is later.
     pub(super) polls_at_instant: u64,
@@ -54,6 +63,8 @@ impl State {
             timers: BTreeMap::new(),
             seed,
             rng_draws: 0,
+            schedule: Schedule::Fifo,
+            schedule_draws: 0,
             polls_at_instant: 0,
             record: false,
             trace: Vec::new(),
@@ -97,10 +108,43 @@ impl State {
         }
     }
 
+    /// Takes the next task to poll: the first in the run queue, or under [`Schedule::Random`], one
+    /// drawn from it.
     pub(super) fn pop_runnable(&mut self) -> Option<TaskId> {
-        let id = self.run_queue.pop_front()?;
+        let index = match self.schedule {
+            Schedule::Fifo => 0,
+            Schedule::Random => self.draw_index(self.run_queue.len())?,
+        };
+        let id = self.run_queue.remove(index)?;
         self.queued.remove(&id);
         Some(id)
+    }
+
+    /// Orders timers that fire at the same instant: under [`Schedule::Random`], in an order drawn
+    /// from the seed, and otherwise as they are.
+    pub(super) fn order_due_timers<T>(&mut self, due: &mut [T]) {
+        if self.schedule != Schedule::Random {
+            return;
+        }
+        // Fisher-Yates: each position takes one of the items not placed yet.
+        for last in (1..due.len()).rev() {
+            if let Some(pick) = self.draw_index(last + 1) {
+                due.swap(last, pick);
+            }
+        }
+    }
+
+    /// Draws an index below `len` for [`Schedule::Random`]; `None` if `len` is 0. A single choice
+    /// consumes no draw.
+    fn draw_index(&mut self, len: usize) -> Option<usize> {
+        if len <= 1 {
+            return (len == 1).then_some(0);
+        }
+        let draw = self.schedule_draws;
+        self.schedule_draws += 1;
+        let value = splitmix64(self.seed ^ splitmix64(draw | SCHEDULE_STREAM));
+        // The high bits of `value * len` spread the draws evenly over `0..len`.
+        Some(((u128::from(value) * len as u128) >> 64) as usize)
     }
 
     pub(super) fn clear_runnable(&mut self) {

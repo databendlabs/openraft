@@ -4,10 +4,12 @@
 //! executor is reached through a thread-local that [`block_on`] installs for the duration of a run.
 //! Task teardown temporarily installs the owning runtime, then restores the prior runtime.
 //!
-//! Scheduling is FIFO: a task is polled in the order it became runnable. When nothing is runnable,
-//! virtual time jumps to the earliest pending timer; timers sharing a deadline fire in creation
-//! order, keyed by `(deadline, seq)`. Every scheduling decision and timer fire is appended to a
-//! trace, so two runs can be compared line by line.
+//! Scheduling is FIFO by default: a task is polled in the order it became runnable. When nothing is
+//! runnable, virtual time jumps to the earliest pending timer; timers sharing a deadline fire in
+//! creation order, keyed by `(deadline, seq)`. Under [`Schedule::Random`](crate::Schedule::Random),
+//! the next task and the order of timers sharing a deadline are drawn from the seed instead. Every
+//! scheduling decision and timer fire is appended to a trace, so two runs can be compared line by
+//! line.
 
 mod enter;
 mod shared;
@@ -128,7 +130,8 @@ fn poll_task(shared: &Arc<Shared>, id: TaskId) {
 }
 
 /// Jumps virtual time to the earliest pending timer and wakes every timer due at that instant, in
-/// `(deadline, seq)` order. Returns `false` if there is no timer.
+/// `(deadline, seq)` order, or in a drawn order under [`Schedule::Random`](crate::Schedule::Random).
+/// Returns `false` if there is no timer.
 fn fire_next_timers(shared: &Arc<Shared>) -> bool {
     let wakers = {
         let mut st = shared.lock();
@@ -142,13 +145,17 @@ fn fire_next_timers(shared: &Arc<Shared>) -> bool {
             st.polls_at_instant = 0;
         }
         let now = st.now;
-        let mut wakers = Vec::new();
+        let mut due = Vec::new();
         while let Some(entry) = st.timers.first_entry() {
             let (deadline, _) = *entry.key();
             if deadline > now {
                 break;
             }
-            let (key, waker) = entry.remove_entry();
+            due.push(entry.remove_entry());
+        }
+        st.order_due_timers(&mut due);
+        let mut wakers = Vec::with_capacity(due.len());
+        for (key, waker) in due {
             st.trace(|_| format!("fire ({},{})", key.0 - EPOCH_NANOS, key.1));
             wakers.push(waker);
         }
