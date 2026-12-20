@@ -276,6 +276,8 @@ pub struct ClientHistory {
     absent_below: BTreeMap<String, LogId>,
     /// Per key: highest acked (log_id, serial).
     max_acked: BTreeMap<String, (LogId, u64)>,
+    /// The key of the write acknowledged last.
+    last_acked_key: Option<String>,
     /// Per key: log id observed by the latest completed read.
     last_read: BTreeMap<String, LogId>,
     violations: Vec<OracleViolation>,
@@ -307,6 +309,7 @@ impl ClientHistory {
         attempt.outcome = WriteOutcome::Acked(log_id);
 
         let key = attempt.key.clone();
+        self.last_acked_key = Some(key.clone());
         self.resolve(&key, serial, log_id);
         let is_newer = self.max_acked.get(&key).is_none_or(|(acked, _)| log_id > *acked);
         if is_newer {
@@ -331,12 +334,17 @@ impl ClientHistory {
         self.max_acked.get(key).map(|(log_id, _)| *log_id)
     }
 
+    /// The key of the write acknowledged last, if any write is acknowledged.
+    pub fn last_acked_key(&self) -> Option<&str> {
+        self.last_acked_key.as_deref()
+    }
+
     /// Record a read abandoned before it started: no leader was visible.
     pub fn record_read_no_leader(&mut self) {
         self.stats.reads_no_leader += 1;
     }
 
-    /// Record a read whose `ReadIndex` barrier failed or timed out.
+    /// Record a read whose barrier, or whose wait on a follower, failed or timed out.
     pub fn record_read_failed(&mut self) {
         self.stats.reads_failed += 1;
     }
@@ -702,6 +710,26 @@ mod tests {
         let violations = h.drain_violations();
         assert_eq!(violations.len(), 1);
         assert!(matches!(&violations[0], OracleViolation::StaleRead { .. }));
+    }
+
+    #[test]
+    fn last_acked_key_follows_the_latest_ack() {
+        let mut h = ClientHistory::default();
+        assert_eq!(h.last_acked_key(), None);
+
+        h.record_write_attempt(1, "a".to_string(), "v1".to_string());
+        h.record_write_attempt(2, "b".to_string(), "v2".to_string());
+        h.record_write_attempt(3, "c".to_string(), "v3".to_string());
+        h.record_write_acked(2, log_id(1, 1, 9), None);
+        assert_eq!(h.last_acked_key(), Some("b"));
+
+        // The ack that arrives last names the key, though its log id is lower.
+        h.record_write_acked(1, log_id(1, 1, 5), None);
+        assert_eq!(h.last_acked_key(), Some("a"));
+
+        h.record_write_failed(3);
+        assert_eq!(h.last_acked_key(), Some("a"));
+        assert!(h.drain_violations().is_empty());
     }
 
     #[test]

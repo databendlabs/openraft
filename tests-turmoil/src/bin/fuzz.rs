@@ -20,6 +20,7 @@ use openraft::alias::MembershipEditOf;
 use openraft::async_runtime::WatchReceiver;
 #[cfg(not(feature = "threshold-membership"))]
 use openraft::impls::ChangeMembers;
+use openraft::raft::linearizable_read::ReadLogId;
 #[cfg(feature = "threshold-membership")]
 use openraft_membership::ThresholdChange;
 use rand::RngExt;
@@ -108,6 +109,21 @@ struct DerivedConfig {
     /// only with `storage.async_flush`: these exist to lose unflushed writes,
     /// often enough that a 10k-tick run sees several.
     storage_crash_interval: u64,
+    /// Which read paths the read client takes.
+    reads: ReadsMode,
+}
+
+/// Which read paths an iteration takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+enum ReadsMode {
+    /// Every read is `ReadIndex` on the leader: every seed reads as it did before the other paths
+    /// existed.
+    Index,
+    /// Each read takes `ReadIndex` or `LeaseRead` on the leader, or reads on a follower after
+    /// waiting for the leader's read log id, and each read and write goes to any node that reports
+    /// itself leader, drawn from streams of their own.
+    Mixed,
 }
 
 /// Which storage faults an iteration runs with.
@@ -123,7 +139,7 @@ enum StorageMode {
 }
 
 impl DerivedConfig {
-    fn from_seed(seed: u64, max_steps: u64, storage_mode: StorageMode) -> Self {
+    fn from_seed(seed: u64, max_steps: u64, storage_mode: StorageMode, reads: ReadsMode) -> Self {
         let mut rng = StdRng::seed_from_u64(seed);
         let heartbeat_interval = 50 + rng.random_range(0..100);
         let election_timeout_min = heartbeat_interval * rng.random_range(2..4);
@@ -178,6 +194,7 @@ impl DerivedConfig {
             },
             storage: StorageModel::baseline(),
             storage_crash_interval: 0,
+            reads,
         }
         .with_storage(seed, storage_mode)
     }
@@ -275,7 +292,8 @@ impl std::fmt::Display for DerivedConfig {
         writeln!(f, "  quiet_window_chance: {:.4}", self.quiet_window_chance)?;
         writeln!(f, "  pre_liveness_quiet_ticks: {}", self.pre_liveness_quiet_ticks)?;
         writeln!(f, "  storage: {}", self.storage)?;
-        write!(f, "  storage_crash_interval: {}", self.storage_crash_interval)
+        writeln!(f, "  storage_crash_interval: {}", self.storage_crash_interval)?;
+        write!(f, "  reads: {:?}", self.reads)
     }
 }
 
@@ -307,6 +325,11 @@ struct FuzzConfig {
     /// existed), or always lossy
     #[arg(long, value_enum, default_value = "durable")]
     storage: StorageMode,
+
+    /// Read paths: `ReadIndex` on the leader only, as before the others existed, or also
+    /// `LeaseRead` and follower reads
+    #[arg(long, value_enum, default_value = "index")]
+    reads: ReadsMode,
 }
 
 /// Quiet default so fuzz throughput is not bounded by log formatting.
@@ -329,7 +352,7 @@ fn main() {
         println!("Seed: {seed}, Max steps: {}", config.max_steps);
         println!(
             "\n{}\n======================================\n",
-            DerivedConfig::from_seed(seed, config.max_steps, config.storage)
+            DerivedConfig::from_seed(seed, config.max_steps, config.storage, config.reads)
         );
         (seed, 1)
     } else {
@@ -351,6 +374,7 @@ fn main() {
         iterations,
         config.crash_file,
         config.storage,
+        config.reads,
     );
 }
 
@@ -388,6 +412,14 @@ const FEATURE_ARGS: &str = "";
 #[cfg(feature = "threshold-membership")]
 const FEATURE_ARGS: &str = " --features threshold-membership";
 
+/// The `--reads` argument that reproduces a run.
+fn reads_arg(mode: ReadsMode) -> &'static str {
+    match mode {
+        ReadsMode::Index => "",
+        ReadsMode::Mixed => " --reads mixed",
+    }
+}
+
 /// The `--storage` argument that reproduces a run.
 fn storage_arg(mode: StorageMode) -> &'static str {
     match mode {
@@ -407,8 +439,9 @@ fn report_failure(
     println!("\n{derived}\n\n{result}");
     println!("REPRODUCE WITH:");
     println!(
-        "  cargo run --bin fuzz{FEATURE_ARGS} -- --reproduce {iteration_seed} --max-steps {max_steps}{}",
-        storage_arg(storage_mode)
+        "  cargo run --bin fuzz{FEATURE_ARGS} -- --reproduce {iteration_seed} --max-steps {max_steps}{}{}",
+        storage_arg(storage_mode),
+        reads_arg(derived.reads)
     );
 }
 
@@ -433,11 +466,12 @@ fn write_crash_file(
         "config": serde_json::to_value(config).unwrap(),
         "reproduce": {
             "command": format!(
-                "cargo run --bin fuzz{} -- --reproduce {} --max-steps {}{} --crash-file {}",
+                "cargo run --bin fuzz{} -- --reproduce {} --max-steps {}{}{} --crash-file {}",
                 FEATURE_ARGS,
                 iteration_seed,
                 max_steps,
                 storage_arg(storage_mode),
+                reads_arg(config.reads),
                 path
             ),
             "iteration_seed": iteration_seed,
@@ -455,6 +489,7 @@ fn run_fuzz_loop(
     iterations: u64,
     crash_file: Option<String>,
     storage_mode: StorageMode,
+    reads_mode: ReadsMode,
 ) {
     let running = setup_ctrlc();
     let mut iteration = 0u64;
@@ -467,7 +502,7 @@ fn run_fuzz_loop(
         }
 
         let iteration_seed = base_seed.wrapping_add(iteration);
-        let derived = DerivedConfig::from_seed(iteration_seed, max_steps, storage_mode);
+        let derived = DerivedConfig::from_seed(iteration_seed, max_steps, storage_mode, reads_mode);
 
         println!(
             "--- Iteration {} (seed: {}, nodes: {}, fail_rate: {:.2}%, chaos: {}, leader_restore: {}, storage: {}) ---",
@@ -603,7 +638,45 @@ enum TriggerKind {
 }
 
 type DriverQueue = Arc<Mutex<VecDeque<DriverOp>>>;
-type ReadQueue = Arc<Mutex<VecDeque<String>>>;
+type ReadQueue = Arc<Mutex<VecDeque<ReadRequest>>>;
+
+/// How the read client reads a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadPath {
+    /// `ensure_linearizable(ReadIndex)` on the leader, then a read of the leader's state machine.
+    ReadIndex,
+    /// `ensure_linearizable(LeaseRead)` on the leader, then a read of the leader's state machine.
+    LeaseRead,
+    /// The leader's `get_read_linearizer(ReadIndex)`, a wait on a follower until it applies the
+    /// read log id, then a read of the follower's state machine.
+    Follower,
+}
+
+/// A read of `key` on `path`.
+#[derive(Debug)]
+struct ReadRequest {
+    key: String,
+    path: ReadPath,
+    /// Chooses the leader that the read goes to among the nodes that report themselves leader, and
+    /// the node of a follower read. `None` asks the first node that reports itself leader, as
+    /// every read did before the other paths existed.
+    pick: Option<u64>,
+    /// Reads the key of the write acknowledged last when the read starts, instead of `key`, once
+    /// a write is acknowledged. A read of a random key rarely detects a stale read: the key must
+    /// have been written after the node that serves the read fell behind.
+    last_acked: bool,
+}
+
+impl ReadRequest {
+    fn read_index(key: String) -> Self {
+        Self {
+            key,
+            path: ReadPath::ReadIndex,
+            pick: None,
+            last_acked: false,
+        }
+    }
+}
 
 struct WorkloadSchedule {
     rng: StdRng,
@@ -615,6 +688,9 @@ struct WorkloadSchedule {
     /// No scheduled writes at or after this step (pre-liveness tail-off).
     hard_quiet_from: u64,
     attempts: Arc<AtomicU64>,
+    /// Draws the leader of each write under `ReadsMode::Mixed`, so that `rng` draws the same
+    /// values in both modes.
+    leader_rng: Option<StdRng>,
 }
 
 struct MembershipTask {
@@ -660,9 +736,17 @@ impl std::fmt::Display for MembershipStats {
 }
 
 impl WorkloadSchedule {
-    fn new(seed: u64, key_space: u64, quiet_chance: f64, hard_quiet_from: u64, attempts: Arc<AtomicU64>) -> Self {
+    fn new(
+        seed: u64,
+        key_space: u64,
+        quiet_chance: f64,
+        hard_quiet_from: u64,
+        attempts: Arc<AtomicU64>,
+        reads: ReadsMode,
+    ) -> Self {
         let mut rng = StdRng::seed_from_u64(seed);
         let next_step = rng.random_range(10..50);
+        let leader_rng = (reads == ReadsMode::Mixed).then(|| StdRng::seed_from_u64(seed.wrapping_add(500)));
         Self {
             rng,
             next_step,
@@ -672,6 +756,7 @@ impl WorkloadSchedule {
             quiet_until: 0,
             hard_quiet_from,
             attempts,
+            leader_rng,
         }
     }
 
@@ -712,7 +797,8 @@ impl WorkloadSchedule {
             return;
         }
 
-        if let Some(raft) = cluster_state.lock().unwrap().find_leader() {
+        let pick = self.leader_rng.as_mut().map(|rng| rng.random());
+        if let Some((_, raft)) = pick_leader(cluster_state, pick) {
             let req = self.build_request();
             enqueue_write(queue, history, raft, req);
         }
@@ -731,18 +817,41 @@ fn enqueue_write(queue: &DriverQueue, history: &Arc<Mutex<ClientHistory>>, raft:
 /// Schedules linearizable reads of random keys.
 struct ReadSchedule {
     rng: StdRng,
+    /// Draws the path of each read under `ReadsMode::Mixed`, so that `rng` draws the same values
+    /// in both modes.
+    path_rng: Option<StdRng>,
     next_step: u64,
     key_space: u64,
 }
 
 impl ReadSchedule {
-    fn new(seed: u64, key_space: u64) -> Self {
+    fn new(seed: u64, key_space: u64, reads: ReadsMode) -> Self {
         let mut rng = StdRng::seed_from_u64(seed);
         let next_step = rng.random_range(20..80);
+        let path_rng = (reads == ReadsMode::Mixed).then(|| StdRng::seed_from_u64(seed.wrapping_add(500)));
         Self {
             rng,
+            path_rng,
             next_step,
             key_space,
+        }
+    }
+
+    /// A read of `key`, on a path drawn under `ReadsMode::Mixed`, and with `ReadIndex` otherwise.
+    fn request(&mut self, key: String) -> ReadRequest {
+        let Some(rng) = self.path_rng.as_mut() else {
+            return ReadRequest::read_index(key);
+        };
+        let path = match rng.random_range(0..3) {
+            0 => ReadPath::ReadIndex,
+            1 => ReadPath::LeaseRead,
+            _ => ReadPath::Follower,
+        };
+        ReadRequest {
+            key,
+            path,
+            pick: Some(rng.random()),
+            last_acked: rng.random_bool(0.5),
         }
     }
 
@@ -757,7 +866,8 @@ impl ReadSchedule {
             return;
         }
         let key = self.pick_key();
-        queue.lock().unwrap().push_back(key);
+        let request = self.request(key);
+        queue.lock().unwrap().push_back(request);
         self.next_step = steps + self.rng.random_range(20..80);
     }
 }
@@ -1286,8 +1396,10 @@ async fn driver_loop(queue: DriverQueue, history: Arc<Mutex<ClientHistory>>) -> 
     }
 }
 
-/// Executes linearizable reads sequentially: `ReadIndex` barrier on the
-/// current leader, then a local state-machine read on that same node.
+/// Executes linearizable reads sequentially, each on the path of its request: a barrier on the
+/// current leader with `ReadIndex` or `LeaseRead`, then a read of the leader's state machine; or
+/// the leader's read log id, a wait until a follower applies it, then a read of that follower's
+/// state machine.
 ///
 /// Sequential execution is what makes the per-key monotonic-read check sound.
 async fn read_client_loop(
@@ -1296,47 +1408,146 @@ async fn read_client_loop(
     history: Arc<Mutex<ClientHistory>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     loop {
-        let key = queue.lock().unwrap().pop_front();
-        let Some(key) = key else {
+        let request = queue.lock().unwrap().pop_front();
+        let Some(ReadRequest {
+            key,
+            path,
+            pick,
+            last_acked,
+        }) = request
+        else {
             tokio::time::sleep(Duration::from_millis(1)).await;
             continue;
         };
 
-        let leader = cluster_state.lock().unwrap().find_leader_entry();
+        let leader = pick_leader(&cluster_state, pick);
         let Some((leader_id, raft)) = leader else {
             history.lock().unwrap().record_read_no_leader();
             continue;
         };
-        let sm = cluster_state.lock().unwrap().get_state_machine(leader_id).expect("sm must be registered");
 
         // The read-your-writes floor must be captured before the read starts:
         // any ack recorded by now strictly precedes this read in real time.
-        let floor = history.lock().unwrap().acked_floor(&key);
+        let (key, floor) = {
+            let history = history.lock().unwrap();
+            let key = match history.last_acked_key() {
+                Some(acked) if last_acked => acked.to_string(),
+                _ => key,
+            };
+            let floor = history.acked_floor(&key);
+            (key, floor)
+        };
 
-        match tokio::time::timeout(
-            Duration::from_millis(2000),
-            raft.ensure_linearizable(openraft::ReadPolicy::ReadIndex),
-        )
-        .await
-        {
-            Ok(Ok(barrier)) => {
+        let read = match path {
+            ReadPath::ReadIndex | ReadPath::LeaseRead => {
+                leader_read(&raft, path).await.map(|barrier| (leader_id, barrier))
+            }
+            ReadPath::Follower => {
+                let follower = pick_follower(&cluster_state, leader_id, pick.unwrap_or(0) >> 32);
+                follower_read(&raft, follower).await
+            }
+        };
+
+        match read {
+            Some((node_id, barrier)) => {
+                let sm = cluster_state.lock().unwrap().get_state_machine(node_id).expect("sm must be registered");
                 let observed = sm.get_key(&key);
                 if dbg_ops() {
+                    let route = match path {
+                        ReadPath::ReadIndex => String::new(),
+                        _ => format!(" path={path:?} node=n{node_id}"),
+                    };
                     println!(
-                        "DBG read key={key} observed={:?} barrier={:?}",
+                        "DBG read key={key} observed={:?} barrier={:?}{route}",
                         observed.as_ref().map(|m| m.log_id),
                         barrier
                     );
                 }
                 history.lock().unwrap().record_read(&key, observed.as_ref(), floor, Some(*barrier.log_id()));
             }
-            _ => {
+            None => {
                 if dbg_ops() {
-                    println!("DBG rfail key={key} leader=n{leader_id}");
+                    let route = match path {
+                        ReadPath::ReadIndex => String::new(),
+                        _ => format!(" path={path:?}"),
+                    };
+                    println!("DBG rfail key={key} leader=n{leader_id}{route}");
                 }
                 history.lock().unwrap().record_read_failed()
             }
         }
+    }
+}
+
+/// How long one step of a read may take before the read counts as failed.
+const READ_TIMEOUT: Duration = Duration::from_millis(2000);
+
+/// Confirm on the leader that it may serve a read, with the policy of `path`: `ReadIndex`, or
+/// `LeaseRead`.
+async fn leader_read(raft: &Raft, path: ReadPath) -> Option<ReadLogId<TypeConfig>> {
+    let policy = match path {
+        ReadPath::LeaseRead => openraft::ReadPolicy::LeaseRead,
+        _ => openraft::ReadPolicy::ReadIndex,
+    };
+    match tokio::time::timeout(READ_TIMEOUT, raft.ensure_linearizable(policy)).await {
+        Ok(Ok(barrier)) => Some(barrier),
+        _ => None,
+    }
+}
+
+/// The leader that a read or a write goes to: without `pick`, the first node that reports itself
+/// leader; otherwise any such node, chosen by the low half of `pick`.
+///
+/// A deposed leader reports itself leader until it learns of its successor. A write that only the
+/// successor acknowledges, followed by a read on the deposed leader, checks that each read path
+/// refuses a leader that a newer one has replaced, such as a lease read after the lease ran out.
+fn pick_leader(cluster_state: &Mutex<ClusterState>, pick: Option<u64>) -> Option<(NodeId, Arc<Raft>)> {
+    let cluster_state = cluster_state.lock().unwrap();
+    let Some(pick) = pick else {
+        return cluster_state.find_leader_entry();
+    };
+    let leaders: Vec<_> = cluster_state
+        .rafts
+        .iter()
+        .filter(|(_, raft)| raft.metrics().borrow_watched().state.is_leader())
+        .map(|(id, raft)| (*id, raft.clone()))
+        .collect();
+    let n = leaders.len() as u64;
+    (n > 0).then(|| leaders[((pick & u64::from(u32::MAX)) % n) as usize].clone())
+}
+
+/// The node of a follower read: a running node, other than the leader, that names `leader_id`
+/// as its leader, chosen by `pick`, or the leader itself if no such node runs.
+fn pick_follower(cluster_state: &Mutex<ClusterState>, leader_id: NodeId, pick: u64) -> (NodeId, Arc<Raft>) {
+    let cluster_state = cluster_state.lock().unwrap();
+    let followers: Vec<_> = cluster_state
+        .rafts
+        .iter()
+        .filter(|(id, raft)| **id != leader_id && raft.metrics().borrow_watched().current_leader == Some(leader_id))
+        .map(|(id, raft)| (*id, raft.clone()))
+        .collect();
+    match followers.len() {
+        0 => (leader_id, cluster_state.get_raft(leader_id).expect("the leader runs")),
+        n => followers[(pick % n as u64) as usize].clone(),
+    }
+}
+
+/// Get the read log id from the leader, and wait until the follower applies it, as a follower read
+/// over RPC does. Returns the follower's id and the read log id.
+async fn follower_read(leader: &Raft, follower: (NodeId, Arc<Raft>)) -> Option<(NodeId, ReadLogId<TypeConfig>)> {
+    let linearizer = match tokio::time::timeout(
+        READ_TIMEOUT,
+        leader.get_read_linearizer(openraft::ReadPolicy::ReadIndex),
+    )
+    .await
+    {
+        Ok(Ok(linearizer)) => linearizer,
+        _ => return None,
+    };
+    let (follower_id, follower_raft) = follower;
+    match linearizer.try_await_ready(&follower_raft, Some(READ_TIMEOUT)).await {
+        Ok(Ok(state)) => Some((follower_id, state.read_log_id())),
+        _ => None,
     }
 }
 
@@ -1623,7 +1834,7 @@ fn run_liveness_phase(
             }
             if !reads_done {
                 let key = workload.reads.pick_key();
-                workload.read_queue.lock().unwrap().push_back(key);
+                workload.read_queue.lock().unwrap().push_back(ReadRequest::read_index(key));
             }
         }
         if !st.step_and_check(sim, cluster_state, &workload.history) {
@@ -1762,8 +1973,9 @@ fn run_single_iteration(
             derived.quiet_window_chance,
             max_steps.saturating_sub(derived.pre_liveness_quiet_ticks).max(1),
             workload_attempts.clone(),
+            derived.reads,
         ),
-        reads: ReadSchedule::new(iteration_seed.wrapping_add(4000), derived.key_space),
+        reads: ReadSchedule::new(iteration_seed.wrapping_add(4000), derived.key_space, derived.reads),
         driver_queue,
         read_queue,
         history: history.clone(),
@@ -2011,7 +2223,7 @@ mod tests {
     fn cancelled_iteration_is_not_a_completed_pass() {
         let seed = 812;
         let max_steps = 10_000;
-        let derived = DerivedConfig::from_seed(seed, max_steps, StorageMode::Durable);
+        let derived = DerivedConfig::from_seed(seed, max_steps, StorageMode::Durable, ReadsMode::Index);
 
         tracing::info!(seed, "Stop before the first simulation tick");
         {
@@ -2028,7 +2240,7 @@ mod tests {
     fn healing_removes_latency_that_exceeds_the_rpc_deadline() -> turmoil::Result {
         const PORT: u16 = 9000;
         let seed = 1793981583026315633;
-        let mut derived = DerivedConfig::from_seed(seed, 10000, StorageMode::Lossy);
+        let mut derived = DerivedConfig::from_seed(seed, 10000, StorageMode::Lossy, ReadsMode::Index);
         derived.min_message_latency_ms = derived.heartbeat_interval;
         derived.max_message_latency_ms = derived.heartbeat_interval;
         let latency = Duration::from_millis(derived.heartbeat_interval);
