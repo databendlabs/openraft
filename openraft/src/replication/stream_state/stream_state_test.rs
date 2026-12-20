@@ -56,6 +56,8 @@ struct PrefixStore {
     /// which is greater once a purge has removed entries.
     during_read: Option<Box<dyn FnOnce(u64) -> u64 + Send + Sync>>,
     read_error: Option<io::Error>,
+    /// If set, the next read returns blank entries at these indexes, whatever range it asks for.
+    returned: Option<Vec<u64>>,
 }
 
 impl RaftLogReader<UTConfig> for PrefixStore {
@@ -63,6 +65,9 @@ impl RaftLogReader<UTConfig> for PrefixStore {
         self.reads.push((start, end));
         if let Some(error) = self.read_error.take() {
             return Err(error);
+        }
+        if let Some(indexes) = self.returned.take() {
+            return Ok(indexes.into_iter().map(|i| EntryOf::<UTConfig>::new_blank(log_id(1, 1, i))).collect());
         }
         if std::mem::take(&mut self.empty_first) {
             return Ok(vec![]);
@@ -193,6 +198,7 @@ fn probe_stops_after_storage_limited_prefix() {
                         reads: vec![],
                         during_read: None,
                         read_error: None,
+                        returned: None,
                     })),
                     payload: Some(Payload::Probe { log_id_range: range }),
                     inflight_id: Some(inflight_id),
@@ -289,6 +295,7 @@ fn stale_stream_does_not_mix_votes_and_later_commits() {
                         reads: vec![],
                         during_read: None,
                         read_error: None,
+                        returned: None,
                     })),
                     payload: Some(Payload::Probe { log_id_range: range }),
                     inflight_id: Some(inflight_id),
@@ -416,6 +423,7 @@ fn new_stream(
             reads: vec![],
             during_read: None,
             read_error: None,
+            returned: None,
         })),
         payload: Some(payload),
         inflight_id,
@@ -703,6 +711,47 @@ fn read_log_entries_caps_the_end_without_overflow() {
             assert!(state.reads().await.is_empty());
             assert!(entries.is_empty());
             assert_eq!(LogIdRange::new(prev, prev), read);
+        }
+    });
+}
+
+/// A read whose entries are not the contiguous run from the range's start fails, in release builds
+/// too: paired with `prev`, they would leave a gap or an overlap in the follower's log (#1795).
+#[test]
+fn read_log_entries_rejects_entries_not_contiguous_from_start() {
+    UTConfig::<()>::run(async {
+        let id = InflightId::new(1);
+        let prev = Some(log_id(1, 1, 5));
+        let range = LogIdRange::new(prev, Some(log_id(1, 1, 8)));
+
+        for returned in [vec![7, 8], vec![6, 8], vec![6, 7, 8, 9], vec![6, 6]] {
+            tracing::info!(?returned, "--- read the range (5, 8], which expects entries from 6");
+            {
+                let (mut state, _replicate_tx, _cancel_tx, _channels) =
+                    new_stream(Payload::LogsSince { prev }, Some(id), Some(id));
+                let (_session_tx, session_rx) = UTConfig::<()>::watch_channel(false);
+                state.session_rx = session_rx;
+                state.log_reader.lock().await.returned = Some(returned.clone());
+
+                let res = state.read_log_entries(range).await;
+
+                assert!(res.is_err(), "expect an error for {:?}, got {:?}", returned, res);
+                assert_eq!(vec![(6, 9)], state.reads().await);
+            }
+        }
+
+        tracing::info!("--- a contiguous prefix from 6 is sent");
+        {
+            let (mut state, _replicate_tx, _cancel_tx, _channels) =
+                new_stream(Payload::LogsSince { prev }, Some(id), Some(id));
+            let (_session_tx, session_rx) = UTConfig::<()>::watch_channel(false);
+            state.session_rx = session_rx;
+            state.log_reader.lock().await.returned = Some(vec![6, 7]);
+
+            let (entries, read) = state.read_log_entries(range).await.unwrap().unwrap();
+
+            assert_eq!(2, entries.len());
+            assert_eq!(LogIdRange::new(prev, Some(log_id(1, 1, 7))), read);
         }
     });
 }
