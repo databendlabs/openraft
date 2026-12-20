@@ -254,12 +254,19 @@
 (defn- unreachable? [e]
   (= :unreachable (:kind (ex-data e))))
 
+(defn follower-read-refused?
+  "Returns true when a node did not serve a follower read: the leader did not
+  authorize it, or the node did not apply the read log id in time."
+  [e]
+  (contains? (:error (ex-data e)) :FollowerRead))
+
 (defn retryable-read-error?
   "Returns true when a read can safely try another node after this error."
   [e]
   (let [kind (:kind (ex-data e))]
     (or (#{:request-timeout :transport-error} kind)
-        (quorum-not-enough? e))))
+        (quorum-not-enough? e)
+        (follower-read-refused? e))))
 
 (defn- reroute-next-operation? [e]
   (retryable-read-error? e))
@@ -379,7 +386,24 @@
                                versioned-value
                                expected-version)))
 
-(defn linearizable-read! [endpoint key]
-  (let [response (post! endpoint "/linearizable_read" key)
+(defn- read-value! [endpoint path key]
+  (let [response (post! endpoint path key)
         payload (ok-value response)]
     (response-value response payload [:value] true)))
+
+(defn linearizable-read!
+  "Reads key on the leader with ReadIndex."
+  [endpoint key]
+  (read-value! endpoint "/linearizable_read" key))
+
+(defn lease-read!
+  "Reads key on the leader with LeaseRead, which skips the heartbeat round while
+  the leader lease holds."
+  [endpoint key]
+  (read-value! endpoint "/lease_read" key))
+
+(defn follower-read!
+  "Reads key on the node at endpoint, which may be a follower, once it applies
+  the read log id that the leader authorizes."
+  [endpoint key]
+  (read-value! endpoint "/follower_read" key))

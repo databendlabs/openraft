@@ -131,6 +131,10 @@ $ make -C jepsen safety NEMESIS=partition,process,pause
 # Reuse a recorded seed for Jepsen random choices.
 $ make -C jepsen safety NEMESIS=partition SEED=123456
 
+# Read with LeaseRead on the leader, or on the client's node as a follower read.
+$ make -C jepsen safety READ_PATH=lease
+$ make -C jepsen safety READ_PATH=follower
+
 # Override the committed-log threshold that triggers snapshots.
 $ make -C jepsen test SNAPSHOT_THRESHOLD=250
 
@@ -163,7 +167,7 @@ Unknown scenarios are rejected before any liveness run starts.
 `make -C jepsen safety` runs the default chaos safety test; use `NEMESIS=...`
 to select faults. `make -C jepsen test` runs safety followed by liveness,
 sequentially even with `make -j`. It attempts both categories and fails if
-either fails. `NEMESIS`, `PACKET_MODE`, and `TIME_LIMIT` apply only to safety,
+either fails. `NEMESIS`, `PACKET_MODE`, `TIME_LIMIT`, and `READ_PATH` apply only to safety,
 including when it is run through `test` or `jepsen`. `TIME_LIMIT` is in seconds;
 when unset, Jepsen defaults to 60 seconds. Liveness scenarios keep their fixed
 observation windows. `SEED`, `SNAPSHOT_THRESHOLD`, and `SNAPSHOT_LOGS_TO_KEEP`
@@ -191,6 +195,25 @@ runs also enforce their fault-specific progress and coverage requirements;
 all runs require cleanup and final recovery. The separate Liveness scenario
 below retains these common safety checks while testing progress under a fixed
 network topology.
+
+### Read paths
+
+`--read-path` (`READ_PATH`) selects how the workload reads; Knossos checks every
+path the same way:
+
+- `read-index`, the default: `/linearizable_read`, `ReadIndex` on the leader.
+- `lease`: `/lease_read`, `LeaseRead` on the leader. While its lease holds, the
+  leader serves the read without a heartbeat round; after it expires, the read
+  fails with `QuorumNotEnough` and the client tries another node.
+- `follower`: `/follower_read` on the client's own node. The leader authorizes
+  the read with `ReadIndex`, and the node waits until it applies the read log
+  id, at most 3 seconds. A refusal, `{"FollowerRead": ...}`, fails the read,
+  and the client tries another node.
+
+The `Jepsen (lease-read)` and `Jepsen (follower-read)` CI entries run these
+paths under the Chaos composition. The Clock Nemesis changes only the wall
+clock, and a lease is measured on the monotonic clock, so these runs do not
+test the bounded clock drift that `LeaseRead` assumes.
 
 ### Nemesis Design
 

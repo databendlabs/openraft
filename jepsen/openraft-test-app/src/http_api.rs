@@ -2,7 +2,10 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 
+use app_http::FollowerReadError;
+use openraft::ReadPolicy;
 use openraft::alias::ErrorSourceOf;
 use openraft::async_runtime::WatchReceiver;
 use openraft::errors::MembershipError;
@@ -19,15 +22,54 @@ pub async fn read(app: Arc<App>, key: String) -> Result<types_kv::Response, Raft
     Ok(types_kv::Response { value })
 }
 
+/// How long a follower read may wait for the leader's answer and for this node to apply the read
+/// log ID. It is shorter than the 5-second request timeout of the Jepsen client, `client.clj`, so
+/// the client receives this node's error instead of its own timeout.
+const FOLLOWER_READ_TIMEOUT: Duration = Duration::from_secs(3);
+
 pub async fn linearizable_read(app: Arc<App>, key: String) -> Result<types_kv::Response, RaftError<ReadError>> {
-    app.ensure_linearizable().await.map_err(|error| match error {
-        RaftError::APIError(error) => RaftError::APIError(ReadError::LinearizableRead(error)),
-        RaftError::Fatal(fatal) => RaftError::Fatal(fatal),
-    })?;
+    app.ensure_linearizable().await.map_err(linearizable_read_error)?;
 
     let value = get(&app, key).await?;
 
     Ok(types_kv::Response { value })
+}
+
+/// Read on the leader with [`ReadPolicy::LeaseRead`]: while its lease holds, the leader serves the
+/// read without a heartbeat round. An expired lease fails the read with `QuorumNotEnough`.
+pub async fn lease_read(app: Arc<App>, key: String) -> Result<types_kv::Response, RaftError<ReadError>> {
+    app.raft.ensure_linearizable(ReadPolicy::LeaseRead).await.map_err(linearizable_read_error)?;
+
+    let value = get(&app, key).await?;
+
+    Ok(types_kv::Response { value })
+}
+
+/// Read on this node, which may be a follower: the leader authorizes the read with `ReadIndex`,
+/// and this node waits until it applies the read log ID; see
+/// [`App::ensure_follower_read_ready`](app_http::App::ensure_follower_read_ready).
+pub async fn follower_read(app: Arc<App>, key: String) -> Result<types_kv::Response, RaftError<ReadError>> {
+    app.ensure_follower_read_ready(FOLLOWER_READ_TIMEOUT).await.map_err(follower_read_error)?;
+
+    let value = get(&app, key).await?;
+
+    Ok(types_kv::Response { value })
+}
+
+fn linearizable_read_error(error: RaftError<LinearizableReadError>) -> RaftError<ReadError> {
+    match error {
+        RaftError::APIError(error) => RaftError::APIError(ReadError::LinearizableRead(error)),
+        RaftError::Fatal(fatal) => RaftError::Fatal(fatal),
+    }
+}
+
+/// A stopped Raft is the [`Fatal`] error of every read endpoint; any other reason is
+/// [`ReadError::FollowerRead`].
+fn follower_read_error(error: FollowerReadError<TypeConfig>) -> RaftError<ReadError> {
+    match error {
+        FollowerReadError::Fatal(fatal) => RaftError::Fatal(fatal),
+        error => RaftError::APIError(ReadError::FollowerRead(error)),
+    }
 }
 
 /// Read through the worker so snapshot installation cannot leave a stale database handle.
@@ -77,6 +119,9 @@ pub(crate) async fn append_membership(
 mod tests {
     use std::io;
 
+    use app_http::FollowerReadError;
+
+    use super::follower_read_error;
     use super::read_reply;
     use crate::read_error::ReadError;
     use crate::typ::*;
@@ -101,5 +146,19 @@ mod tests {
             panic!("expected a state machine read error, got {error:?}");
         };
         assert_eq!("disk failed", message);
+    }
+
+    #[test]
+    fn stopped_raft_fails_a_follower_read_as_fatal() {
+        let error = follower_read_error(FollowerReadError::Fatal(Fatal::Stopped));
+        assert_eq!(Some(&Fatal::Stopped), error.fatal());
+    }
+
+    #[test]
+    fn refused_follower_read_is_an_api_error() {
+        let error = follower_read_error(FollowerReadError::NoLeader);
+        let Some(ReadError::FollowerRead(FollowerReadError::NoLeader)) = error.api_error() else {
+            panic!("expected a follower read error, got {error:?}");
+        };
     }
 }

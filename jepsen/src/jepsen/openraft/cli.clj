@@ -61,6 +61,9 @@
                         [selection]))
                  :chaos)))
 
+(def read-paths
+  #{:read-index :lease :follower})
+
 (defn- supplied-option? [argv option]
   (some #(or (= option %) (str/starts-with? % (str option "="))) argv))
 
@@ -101,6 +104,12 @@
     :parse-fn keyword
     :validate [packet/packet-modes "Must be slow or flaky."]]
 
+   [nil "--read-path PATH"
+    "How the workload reads: read-index (ReadIndex on the leader), lease (LeaseRead on the leader), or follower (on the client's node, once it applies the read log id that the leader authorizes). Rejected with --liveness."
+    :default :read-index
+    :parse-fn keyword
+    :validate [read-paths "Must be read-index, lease, or follower."]]
+
    [nil "--seed SEED" "Seed for Jepsen random choices."
     :parse-fn parse-long
     :validate [some? "Must be an integer."]]])
@@ -133,6 +142,9 @@
 
             (supplied-option? (:argv options) "--packet-mode")
             (conj "--packet-mode cannot be used with --liveness.")
+
+            (supplied-option? (:argv options) "--read-path")
+            (conj "--read-path cannot be used with --liveness.")
 
             (supplied-option? (:argv options) "--time-limit")
             (conj "--time-limit cannot be used with --liveness; each scenario has a fixed observation window.")))
@@ -261,8 +273,10 @@
                                        {:nemesis nemesis-types})))
                              (packet/packet-package database packet-mode))))
                        nemesis-types))]
-            {:name (str "openraft linearizable registers "
-                        (str/join "," (map name nemesis-types)))
+            {:name (cond-> (str "openraft linearizable registers "
+                                (str/join "," (map name nemesis-types)))
+                     (#{:lease :follower} (:read-path opts))
+                     (str " " (name (:read-path opts)) " reads"))
              :nemesis-package nemesis-package
              :client (:client workload)
              :generator (lifecycle-generator failure-state
