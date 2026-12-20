@@ -323,6 +323,7 @@ jobs:
           - 'log-rocks'
           - 'log-wal'
           - 'sm-fjall'
+          - 'sm-mem'
           - 'sm-rocks'
           - 'types-kv'
           - 'network-v1-http'
