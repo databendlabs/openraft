@@ -49,8 +49,13 @@ RUN attempt=1; \
 
 # No default toolchain: cargo runs under /openraft, so the root rust-toolchain
 # pin drives which toolchain rustup installs on first use.
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-      | sh -s -- -y --profile minimal --default-toolchain none
+# Download the installer to a file, retrying network errors: piped into `sh`,
+# a failed download ran an empty script and left no cargo, as an SSL error on
+# sh.rustup.rs did on 2026-12-19.
+RUN curl --proto '=https' --tlsv1.2 -sSf --retry 5 --retry-all-errors --retry-delay 5 \
+      -o /tmp/rustup-init.sh https://sh.rustup.rs \
+ && sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain none \
+ && rm /tmp/rustup-init.sh
 ENV PATH=/root/.cargo/bin:$PATH
 
 ENV ROCKSDB_LIB_DIR=/usr/lib/x86_64-linux-gnu \
