@@ -15,10 +15,12 @@ use raft_kv_log_wal_sm_mem::start_example_raft_node;
 use tempfile::TempDir;
 use tracing_subscriber::EnvFilter;
 
-/// Node `n` serves the app API on `33000 + n` and Raft on `34000 + n`. No other
-/// example test binds this range.
-const API_PORT_BASE: u16 = 33000;
-const RAFT_PORT_BASE: u16 = 34000;
+/// Node `n` serves the app API on `31100 + n` and Raft on `32100 + n`. No other
+/// example test binds these ports. Keep them below 32768, where Linux's default
+/// ephemeral range starts: an outgoing connection may hold a port inside that
+/// range, and binding it then fails with `EADDRINUSE`.
+const API_PORT_BASE: u16 = 31100;
+const RAFT_PORT_BASE: u16 = 32100;
 
 fn api_addr(node_id: u64) -> String {
     format!("127.0.0.1:{}", API_PORT_BASE + node_id as u16)

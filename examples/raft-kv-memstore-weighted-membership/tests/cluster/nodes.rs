@@ -15,8 +15,10 @@ use serde::de::DeserializeOwned;
 use tokio::time::Instant;
 
 /// API ports are `PORT_BASE + id` and Raft ports `PORT_BASE + 1000 + id`, apart from the ports
-/// that the tests of the other examples use.
-const PORT_BASE: u16 = 36000;
+/// that the tests of the other examples use. Keep them below 32768, where Linux's default
+/// ephemeral range starts: an outgoing connection may hold a port inside that range, and binding
+/// it then fails with `EADDRINUSE`.
+const PORT_BASE: u16 = 31200;
 
 /// How long a test waits for a node to start or to reach an expected state.
 const TIMEOUT: Duration = Duration::from_secs(10);
