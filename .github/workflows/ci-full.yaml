@@ -192,7 +192,7 @@ jobs:
           cache-workspaces: benchmarks/durable
 
       - name: Install system RocksDB
-        run: sudo apt-get update && sudo apt-get install -y librocksdb-dev
+        run: scripts/install-system-rocksdb.sh
 
       - name: Test and Clippy with all features
         run: make verify-bench-durable-rocks
@@ -357,7 +357,7 @@ jobs:
 
       - name: Install system RocksDB
         if: matrix.example == 'log-rocks' || matrix.example == 'raft-kv-rocksdb' || matrix.example == 'sm-rocks'
-        run: sudo apt-get update && sudo apt-get install -y librocksdb-dev
+        run: scripts/install-system-rocksdb.sh
 
       # Run the following steps in the exmple dir in order to reuse the `./target` dir.
 
@@ -428,7 +428,7 @@ jobs:
           cache-workspaces: jepsen/openraft-test-app
 
       - name: Install system RocksDB
-        run: sudo apt-get update && sudo apt-get install -y librocksdb-dev
+        run: scripts/install-system-rocksdb.sh
 
       - name: Format
         run: cargo fmt --manifest-path jepsen/openraft-test-app/Cargo.toml -- --check
