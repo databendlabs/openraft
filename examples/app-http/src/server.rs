@@ -163,9 +163,17 @@ where D: Send + Sync + 'static
         change = "answer 413 to a request body larger than `max_body_size()`"
     )]
     pub async fn run(self, addr: impl Into<String>) -> std::io::Result<()> {
-        let addr = addr.into();
-        let listener = TcpListener::bind(&addr).await?;
+        let listener = TcpListener::bind(addr.into()).await?;
+        self.serve(listener).await
+    }
 
+    /// Serve the routes on `listener`, which the caller has bound. It returns only when accepting
+    /// a connection fails. [`Self::run`] binds the listener itself.
+    ///
+    /// A test that must not use a fixed port binds port 0, and reads the port that the OS chose
+    /// with [`TcpListener::local_addr()`] before it serves.
+    #[since(version = "0.10.3")]
+    pub async fn serve(self, listener: TcpListener) -> std::io::Result<()> {
         loop {
             let (stream, _) = listener.accept().await?;
             let io = TokioIo::new(stream);

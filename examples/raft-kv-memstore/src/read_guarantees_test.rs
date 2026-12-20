@@ -121,7 +121,9 @@ async fn observed_get_linearizer(
     linearizer
 }
 
-async fn node(id: u64, base: u16) -> TestNode {
+/// Start node `id` with listeners on ports that the OS picks, so that no other socket can hold a
+/// fixed port first.
+async fn node(id: u64) -> TestNode {
     let config = Config {
         enable_tick: false,
         enable_heartbeat: false,
@@ -132,8 +134,10 @@ async fn node(id: u64, base: u16) -> TestNode {
         ..example_config()
     };
     let (raft, data) = new_raft_node(id, config).await.unwrap();
-    let api_addr = format!("127.0.0.1:{}", base + id as u16);
-    let raft_addr = format!("127.0.0.1:{}", base + 100 + id as u16);
+    let api_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let raft_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_addr = api_listener.local_addr().unwrap().to_string();
+    let raft_addr = raft_listener.local_addr().unwrap().to_string();
     let app = Arc::new(App::new(id, api_addr.clone(), raft_addr.clone(), raft, data));
     let blocked = Arc::new(AtomicBool::new(false));
     let append_gate = blocked.clone();
@@ -163,7 +167,7 @@ async fn node(id: u64, base: u16) -> TestNode {
                 }
             },
         );
-    let rpc = tokio::spawn(server.run(raft_addr.clone()));
+    let rpc = tokio::spawn(server.serve(raft_listener));
     let probes = Arc::new(Probes::default());
     let read_probes = probes.clone();
     let linearizer_probes = probes.clone();
@@ -174,23 +178,15 @@ async fn node(id: u64, base: u16) -> TestNode {
         .get_raft("/get_linearizer", move |app: Arc<App>| {
             observed_get_linearizer(app, linearizer_probes.clone())
         });
-    let http = tokio::spawn(api.run(api_addr.clone()));
-    for addr in [api_addr, raft_addr] {
-        let ready = async {
-            while tokio::net::TcpStream::connect(&addr).await.is_err() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        };
-        tokio::time::timeout(TIMEOUT, ready).await.unwrap();
-    }
+    let http = tokio::spawn(api.serve(api_listener));
     (app, rpc, http, blocked, probes)
 }
 
 /// Start voters 1, 2 and 3 led by node 1, and return them once every node has applied `key=old`.
-async fn cluster(base: u16) -> (Vec<TestNode>, typ::ClientWriteResponse) {
+async fn cluster() -> (Vec<TestNode>, typ::ClientWriteResponse) {
     let mut nodes = Vec::new();
     for id in 1..=3 {
-        nodes.push(node(id, base).await);
+        nodes.push(node(id).await);
     }
     let leader = &nodes[0].0;
     let info = Node::new(&leader.raft_addr, &leader.api_addr);
@@ -237,9 +233,9 @@ async fn shutdown(nodes: Vec<TestNode>) {
 #[test]
 fn isolated_former_leader_serves_only_stale_local_reads() {
     TypeConfig::run(async {
-        let (old, rpc_old, http_old, block_old, _) = node(1, 48000).await;
-        let (next, rpc_next, http_next, ..) = node(2, 48000).await;
-        let (third, rpc_third, http_third, ..) = node(3, 48000).await;
+        let (old, rpc_old, http_old, block_old, _) = node(1).await;
+        let (next, rpc_next, http_next, ..) = node(2).await;
+        let (third, rpc_third, http_third, ..) = node(3).await;
         let info = Node::new(&old.raft_addr, &old.api_addr);
         old.raft.initialize(BTreeMap::from([(1, info)])).await.unwrap();
         old.raft.wait(Some(TIMEOUT)).applied_index(Some(1), "initial leader applies").await.unwrap();
@@ -314,7 +310,7 @@ fn isolated_former_leader_serves_only_stale_local_reads() {
 #[test]
 fn linearizable_endpoint_waits_for_committed_application_effects() {
     TypeConfig::run(async {
-        let (app, rpc, http, _, probes) = node(1, 49000).await;
+        let (app, rpc, http, _, probes) = node(1).await;
         let info = Node::new(&app.raft_addr, &app.api_addr);
         app.raft.initialize(BTreeMap::from([(1, info)])).await.unwrap();
         app.raft.wait(Some(TIMEOUT)).applied_index(Some(1), "initial leader applies").await.unwrap();
@@ -367,7 +363,7 @@ fn linearizable_endpoint_waits_for_committed_application_effects() {
 #[test]
 fn readiness_reports_an_elected_leader_before_it_applies_its_noop() {
     TypeConfig::run(async {
-        let (app, rpc, http, _, probes) = node(1, 46000).await;
+        let (app, rpc, http, _, probes) = node(1).await;
         let client = Client::<TypeConfig>::new(1, app.api_addr.clone());
         let key = "key".to_string();
 
@@ -414,7 +410,7 @@ fn readiness_reports_an_elected_leader_before_it_applies_its_noop() {
 #[test]
 fn follower_read_does_not_wait_for_the_leader_to_apply() {
     TypeConfig::run(async {
-        let (nodes, old) = cluster(45000).await;
+        let (nodes, old) = cluster().await;
         let (leader, follower) = (&nodes[0].0, &nodes[1].0);
         let key = "key".to_string();
 
@@ -448,7 +444,7 @@ fn follower_read_does_not_wait_for_the_leader_to_apply() {
 #[test]
 fn follower_read_waits_for_the_follower_to_apply() {
     TypeConfig::run(async {
-        let (nodes, old) = cluster(44000).await;
+        let (nodes, old) = cluster().await;
         let (leader, follower) = (&nodes[0].0, &nodes[1].0);
         let key = "key".to_string();
 
@@ -501,7 +497,7 @@ fn follower_read_waits_for_the_follower_to_apply() {
 #[test]
 fn consecutive_follower_reads_reuse_a_connection_and_are_authorized_separately() {
     TypeConfig::run(async {
-        let (mut nodes, old) = cluster(47000).await;
+        let (mut nodes, old) = cluster().await;
         let (leader, follower) = (nodes[0].0.clone(), nodes[1].0.clone());
 
         tracing::info!(
@@ -554,7 +550,7 @@ fn consecutive_follower_reads_reuse_a_connection_and_are_authorized_separately()
 #[test]
 fn follower_read_after_a_leader_change_is_authorized_by_the_new_leader() {
     TypeConfig::run(async {
-        let (nodes, old) = cluster(43000).await;
+        let (nodes, old) = cluster().await;
         let (node1, node2, node3) = (&nodes[0].0, &nodes[1].0, &nodes[2].0);
         let block_node3 = &nodes[2].3;
         let key = "key".to_string();
@@ -607,7 +603,7 @@ fn follower_read_after_a_leader_change_is_authorized_by_the_new_leader() {
 #[test]
 fn follower_read_is_not_authorized_by_a_leader_without_its_quorum() {
     TypeConfig::run(async {
-        let (nodes, _old) = cluster(42000).await;
+        let (nodes, _old) = cluster().await;
         let follower = &nodes[1].0;
 
         tracing::info!("Cut inbound Raft traffic to both followers, so leader 1 cannot confirm its leadership");

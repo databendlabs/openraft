@@ -27,7 +27,9 @@ struct TestNode {
     block_append: Arc<AtomicBool>,
 }
 
-async fn node(id: u64, base: u16) -> TestNode {
+/// Start node `id` with listeners on ports that the OS picks, so that no other socket can hold a
+/// fixed port first.
+async fn node(id: u64) -> TestNode {
     let config = Config {
         enable_tick: false,
         enable_heartbeat: false,
@@ -38,8 +40,10 @@ async fn node(id: u64, base: u16) -> TestNode {
         ..example_config()
     };
     let (raft, data) = new_raft_node(id, config).await;
-    let api_addr = format!("127.0.0.1:{}", base + id as u16);
-    let raft_addr = format!("127.0.0.1:{}", base + 100 + id as u16);
+    let api_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let raft_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_addr = api_listener.local_addr().unwrap().to_string();
+    let raft_addr = raft_listener.local_addr().unwrap().to_string();
     let app = Arc::new(App::new(id, api_addr.clone(), raft_addr.clone(), raft, data));
     let block_append = Arc::new(AtomicBool::new(false));
     let gate = block_append.clone();
@@ -63,16 +67,8 @@ async fn node(id: u64, base: u16) -> TestNode {
                     app.raft.vote(request).await
                 },
             );
-    let rpc = tokio::spawn(raft_server.run(raft_addr.clone()));
-    let http = tokio::spawn(new_http_server(app.clone()).run(api_addr.clone()));
-    for addr in [api_addr, raft_addr] {
-        let ready = async {
-            while tokio::net::TcpStream::connect(&addr).await.is_err() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        };
-        tokio::time::timeout(TIMEOUT, ready).await.unwrap();
-    }
+    let rpc = tokio::spawn(raft_server.serve(raft_listener));
+    let http = tokio::spawn(new_http_server(app.clone()).serve(api_listener));
     TestNode {
         app,
         servers: vec![rpc, http],
@@ -81,10 +77,10 @@ async fn node(id: u64, base: u16) -> TestNode {
 }
 
 /// Start voters 1, 2 and 3 led by node 1, and return them once each has applied the membership.
-async fn cluster(base: u16) -> Vec<TestNode> {
+async fn cluster() -> Vec<TestNode> {
     let mut nodes = Vec::new();
     for id in 1..=3 {
-        nodes.push(node(id, base).await);
+        nodes.push(node(id).await);
     }
     let leader = &nodes[0].app;
     let info = Node::new(&leader.raft_addr, &leader.api_addr);
@@ -114,7 +110,7 @@ async fn shutdown(nodes: Vec<TestNode>) {
 #[test]
 fn a_write_resent_after_its_response_was_lost_gets_its_first_outcome() {
     TypeConfig::run(async {
-        let nodes = cluster(40000).await;
+        let nodes = cluster().await;
         let leader = &nodes[0].app;
         let client = Client::<TypeConfig>::new(1, leader.api_addr.clone());
         let write = DedupRequest::new(RequestId::new(7, 1), Request::set("key", "first"));
@@ -153,7 +149,7 @@ fn a_write_resent_after_its_response_was_lost_gets_its_first_outcome() {
 #[test]
 fn a_discarded_write_applies_once_when_resent() {
     TypeConfig::run(async {
-        let nodes = cluster(41000).await;
+        let nodes = cluster().await;
         let (node1, node2, node3) = (&nodes[0], &nodes[1], &nodes[2]);
         let write = DedupRequest::new(RequestId::new(7, 1), Request::set("key", "value"));
         let index = node1.app.raft.metrics().borrow_watched().last_log_index.unwrap() + 1;

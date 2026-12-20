@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::time::Duration;
 
 use app_http::AddLearnerRequest;
 use app_http::Client;
@@ -8,14 +7,13 @@ use openraft::type_config::TypeConfigExt;
 
 use super::*;
 
-const TIMEOUT: Duration = Duration::from_secs(10);
-
 /// A route that calls Raft answers with a server error once Raft has stopped, so the client gets a
 /// failure status rather than a dropped connection.
 #[test]
 fn raft_routes_answer_a_server_error_after_raft_stopped() {
     TypeConfig::run(async {
-        let api_addr = "127.0.0.1:41001".to_string();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api_addr = listener.local_addr().unwrap().to_string();
         let config = Config {
             enable_tick: false,
             enable_heartbeat: false,
@@ -24,13 +22,7 @@ fn raft_routes_answer_a_server_error_after_raft_stopped() {
         };
         let (raft, data) = new_raft_node(1, config).await.unwrap();
         let app = Arc::new(App::new(1, api_addr.clone(), "127.0.0.1:41101".to_string(), raft, data));
-        let http = tokio::spawn(new_http_server(app.clone()).run(api_addr.clone()));
-        let ready = async {
-            while tokio::net::TcpStream::connect(&api_addr).await.is_err() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        };
-        tokio::time::timeout(TIMEOUT, ready).await.unwrap();
+        let http = tokio::spawn(new_http_server(app.clone()).serve(listener));
 
         tracing::info!("Stop Raft on node 1 while its HTTP server keeps serving {api_addr}");
         app.raft.shutdown().await.unwrap();

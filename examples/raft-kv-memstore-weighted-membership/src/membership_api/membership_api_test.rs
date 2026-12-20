@@ -25,7 +25,8 @@ where Req: Serialize {
 #[test]
 fn membership_routes_answer_a_server_error_after_raft_stopped() {
     TypeConfig::run(async {
-        let api_addr = "127.0.0.1:36101".to_string();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api_addr = listener.local_addr().unwrap().to_string();
         let raft_addr = "127.0.0.1:37101".to_string();
         let config = Config {
             enable_tick: false,
@@ -35,13 +36,7 @@ fn membership_routes_answer_a_server_error_after_raft_stopped() {
         };
         let (raft, data) = new_raft_node(1, config).await;
         let app = Arc::new(App::new(1, api_addr.clone(), raft_addr.clone(), raft, data));
-        let http = tokio::spawn(new_http_server(app.clone()).run(api_addr.clone()));
-        let ready = async {
-            while tokio::net::TcpStream::connect(&api_addr).await.is_err() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        };
-        tokio::time::timeout(TIMEOUT, ready).await.unwrap();
+        let http = tokio::spawn(new_http_server(app.clone()).serve(listener));
 
         tracing::info!("A weight of 0 makes /init on {api_addr} answer InvalidMembership");
         {
