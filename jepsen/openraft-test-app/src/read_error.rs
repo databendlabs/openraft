@@ -1,5 +1,7 @@
+use app_http::FollowerReadError;
 use serde::Serialize;
 
+use crate::TypeConfig;
 use crate::typ::LinearizableReadError;
 
 /// Why a read endpoint returned no value while Raft keeps running.
@@ -11,11 +13,16 @@ pub enum ReadError {
     /// The state machine database failed to read the key; the text is the database error.
     StateMachineRead(String),
 
+    /// The leader did not authorize a follower read, or this node did not apply the read log ID
+    /// in time. Only `/follower_read` returns it, as `{"FollowerRead": ...}`.
+    FollowerRead(FollowerReadError<TypeConfig>),
+
     /// This node cannot serve a linearizable read.
     ///
-    /// Only `/linearizable_read` returns it. Its JSON is that of the [`LinearizableReadError`]
-    /// alone, such as `{"ForwardToLeader": ...}`, so a client tells these errors apart by the
-    /// same variant names as before.
+    /// Only `/linearizable_read` and `/lease_read` return it. Its JSON is that of the
+    /// [`LinearizableReadError`] alone, such as `{"ForwardToLeader": ...}`, so a client tells
+    /// these errors apart by the same variant names as before. Serde requires an untagged
+    /// variant to come last.
     #[serde(untagged)]
     LinearizableRead(LinearizableReadError),
 }
@@ -35,6 +42,13 @@ mod tests {
         let actual = serde_json::to_value(ReadError::LinearizableRead(error)).unwrap();
         assert_eq!(expected, actual);
         assert!(actual.get("ForwardToLeader").is_some());
+    }
+
+    #[test]
+    fn follower_read_error_names_its_variant() {
+        let error = ReadError::FollowerRead(app_http::FollowerReadError::NoLeader);
+        let actual = serde_json::to_value(error).unwrap();
+        assert_eq!(json!({ "FollowerRead": "NoLeader" }), actual);
     }
 
     #[test]
