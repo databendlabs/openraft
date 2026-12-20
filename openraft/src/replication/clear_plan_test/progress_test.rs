@@ -14,6 +14,7 @@ use crate::async_runtime::MpscSender;
 use crate::async_runtime::WatchSender;
 use crate::core::notification::Notification;
 use crate::engine::testing::log_id;
+use crate::engine::testing::run_paused;
 use crate::progress::inflight_id::InflightId;
 use crate::raft::AppendError;
 use crate::raft::AppendResult;
@@ -68,7 +69,7 @@ async fn expect_one_progress(h: &mut Harness, id: InflightId, result: Replicatio
 
 #[test]
 fn an_acknowledgement_carries_its_send_time_in_the_progress() {
-    C::run(async {
+    run_paused(async {
         let (sessions, mut captures) = C::mpsc(1);
         let (mut h, _channels) = spawn_replication(true, false, Session::Capture {
             sessions,
@@ -89,7 +90,7 @@ fn an_acknowledgement_carries_its_send_time_in_the_progress() {
 
 #[test]
 fn a_conflict_carries_its_send_time_in_the_progress() {
-    C::run(async {
+    run_paused(async {
         let (sessions, mut captures) = C::mpsc(1);
         let (mut h, _channels) = spawn_replication(true, false, Session::Capture {
             sessions,

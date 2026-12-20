@@ -14,6 +14,7 @@ use crate::async_runtime::MpscSender;
 use crate::async_runtime::WatchReceiver;
 use crate::async_runtime::WatchSender;
 use crate::engine::testing::log_id;
+use crate::engine::testing::run_paused;
 use crate::entry::RaftEntry;
 use crate::log_id_range::LogIdRange;
 use crate::progress::inflight_id::InflightId;
@@ -38,7 +39,7 @@ async fn expect_entry(session: &mut CapturedSession, index: u64) {
 #[test]
 fn retained_upload_cannot_read_a_replacement_plan() {
     for probe in [true, false] {
-        C::run(async move {
+        run_paused(async move {
             let (sessions, mut captures) = C::mpsc(2);
             let (mut h, _channels) = spawn_replication(true, false, Session::Capture {
                 sessions,
@@ -93,7 +94,7 @@ fn retained_upload_cannot_read_a_replacement_plan() {
 
 #[test]
 fn retained_upload_cannot_advance_a_resumed_plan() {
-    C::run(async {
+    run_paused(async {
         let (sessions, mut captures) = C::mpsc(2);
         let (h, _channels) = spawn_replication(true, false, Session::Capture {
             sessions,

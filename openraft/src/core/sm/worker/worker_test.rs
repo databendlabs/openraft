@@ -32,6 +32,7 @@ use crate::core::sm::worker::Worker;
 use crate::core::sm::worker::work::Work;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
+use crate::engine::testing::run_paused;
 use crate::entry::RaftEntry;
 use crate::impls::OneshotResponder;
 use crate::raft::ClientWriteResult;
@@ -307,11 +308,10 @@ where W: Future<Output = Result<(), StorageError<UTConfig>>> {
 /// Contiguous queued `Apply` commands run as one `apply()` call, and merging stops at the first
 /// other command, which keeps its place in the order.
 ///
-/// `UTConfig::run()` provides the `LocalSet` that spawning needs with the `single-threaded`
-/// feature.
+/// `run_paused()` provides the `LocalSet` that spawning needs with the `single-threaded` feature.
 #[test]
 fn merge_queued_apply_commands() -> anyhow::Result<()> {
-    UTConfig::<()>::run(merge_queued_apply_commands_async())
+    run_paused(merge_queued_apply_commands_async())
 }
 
 async fn merge_queued_apply_commands_async() -> anyhow::Result<()> {
@@ -379,7 +379,7 @@ async fn merge_queued_apply_commands_async() -> anyhow::Result<()> {
 /// that queued prefix without waiting for a later read, and preserves the function barrier.
 #[test]
 fn read_next_batch_while_applying() -> anyhow::Result<()> {
-    UTConfig::<()>::run(read_next_batch_while_applying_async())
+    run_paused(read_next_batch_while_applying_async())
 }
 
 async fn read_next_batch_while_applying_async() -> anyhow::Result<()> {
@@ -503,7 +503,7 @@ async fn read_next_batch_while_applying_async() -> anyhow::Result<()> {
 /// retain their order after the read resumes.
 #[test]
 fn publish_apply_before_next_read_finishes() -> anyhow::Result<()> {
-    UTConfig::<()>::run(publish_apply_before_next_read_finishes_async())
+    run_paused(publish_apply_before_next_read_finishes_async())
 }
 
 async fn publish_apply_before_next_read_finishes_async() -> anyhow::Result<()> {
@@ -572,7 +572,7 @@ async fn publish_apply_before_next_read_finishes_async() -> anyhow::Result<()> {
 /// An apply failure cancels a later read instead of waiting for that read to finish.
 #[test]
 fn apply_error_cancels_next_read() -> anyhow::Result<()> {
-    UTConfig::<()>::run(apply_error_cancels_next_read_async())
+    run_paused(apply_error_cancels_next_read_async())
 }
 
 async fn apply_error_cancels_next_read_async() -> anyhow::Result<()> {
@@ -618,7 +618,7 @@ async fn apply_error_cancels_next_read_async() -> anyhow::Result<()> {
 /// A read-ahead error stays behind the earlier apply's successful notification.
 #[test]
 fn next_read_error_follows_apply_success() -> anyhow::Result<()> {
-    UTConfig::<()>::run(next_read_error_follows_apply_success_async())
+    run_paused(next_read_error_follows_apply_success_async())
 }
 
 async fn next_read_error_follows_apply_success_async() -> anyhow::Result<()> {
@@ -674,7 +674,7 @@ async fn next_read_error_follows_apply_success_async() -> anyhow::Result<()> {
 /// held read is released only after the applier is blocked on that send.
 #[test]
 fn full_notification_channel_keeps_read_progress() -> anyhow::Result<()> {
-    UTConfig::<()>::run(full_notification_channel_keeps_read_progress_async())
+    run_paused(full_notification_channel_keeps_read_progress_async())
 }
 
 async fn full_notification_channel_keeps_read_progress_async() -> anyhow::Result<()> {
@@ -827,7 +827,7 @@ async fn full_notification_channel_keeps_read_progress_async() -> anyhow::Result
 
 #[test]
 fn late_commands_continue_prefetch_before_apply_finishes() -> anyhow::Result<()> {
-    UTConfig::<()>::run(late_commands_continue_prefetch_before_apply_finishes_async())
+    run_paused(late_commands_continue_prefetch_before_apply_finishes_async())
 }
 
 async fn late_commands_continue_prefetch_before_apply_finishes_async() -> anyhow::Result<()> {
@@ -951,7 +951,7 @@ async fn late_commands_continue_prefetch_before_apply_finishes_async() -> anyhow
 
 #[test]
 fn snapshot_command_stops_late_prefetch() -> anyhow::Result<()> {
-    UTConfig::<()>::run(snapshot_command_stops_late_prefetch_async())
+    run_paused(snapshot_command_stops_late_prefetch_async())
 }
 
 async fn snapshot_command_stops_late_prefetch_async() -> anyhow::Result<()> {
@@ -1018,7 +1018,7 @@ async fn snapshot_command_stops_late_prefetch_async() -> anyhow::Result<()> {
 
 #[test]
 fn closed_command_channel_finishes_the_current_apply() -> anyhow::Result<()> {
-    UTConfig::<()>::run(closed_command_channel_finishes_the_current_apply_async())
+    run_paused(closed_command_channel_finishes_the_current_apply_async())
 }
 
 async fn closed_command_channel_finishes_the_current_apply_async() -> anyhow::Result<()> {
@@ -1074,7 +1074,7 @@ async fn closed_command_channel_finishes_the_current_apply_async() -> anyhow::Re
 #[test]
 fn ready_prefix_applies_while_next_read_is_pending() -> anyhow::Result<()> {
     let test = ready_prefix_applies_while_next_read_is_pending_async();
-    UTConfig::<()>::run(test)
+    run_paused(test)
 }
 
 async fn ready_prefix_applies_while_next_read_is_pending_async() -> anyhow::Result<()> {
@@ -1210,7 +1210,7 @@ async fn ready_prefix_applies_while_next_read_is_pending_async() -> anyhow::Resu
 #[test]
 fn queued_loaded_prefix_coalesces_before_barrier() -> anyhow::Result<()> {
     let test = queued_loaded_prefix_coalesces_before_barrier_async();
-    UTConfig::<()>::run(test)
+    run_paused(test)
 }
 
 async fn queued_loaded_prefix_coalesces_before_barrier_async() -> anyhow::Result<()> {
@@ -1305,7 +1305,7 @@ async fn wait_taken(taken: &AtomicU64, index: u64) {
 /// A batch is read in chunks of up to 1,024 entries, and a batch of fewer entries takes one read.
 #[test]
 fn batch_reads_take_up_to_1024_entries() -> anyhow::Result<()> {
-    UTConfig::<()>::run(batch_reads_take_up_to_1024_entries_async())
+    run_paused(batch_reads_take_up_to_1024_entries_async())
 }
 
 async fn batch_reads_take_up_to_1024_entries_async() -> anyhow::Result<()> {
@@ -1353,7 +1353,7 @@ async fn batch_reads_take_up_to_1024_entries_async() -> anyhow::Result<()> {
 /// being read.
 #[test]
 fn apply_takes_entries_before_its_batch_is_read() -> anyhow::Result<()> {
-    UTConfig::<()>::run(apply_takes_entries_before_its_batch_is_read_async())
+    run_paused(apply_takes_entries_before_its_batch_is_read_async())
 }
 
 async fn apply_takes_entries_before_its_batch_is_read_async() -> anyhow::Result<()> {
@@ -1389,7 +1389,7 @@ async fn apply_takes_entries_before_its_batch_is_read_async() -> anyhow::Result<
 /// worker holds a bounded number of chunks, however long the batch is.
 #[test]
 fn reads_stop_while_apply_takes_no_entry() -> anyhow::Result<()> {
-    UTConfig::<()>::run(reads_stop_while_apply_takes_no_entry_async())
+    run_paused(reads_stop_while_apply_takes_no_entry_async())
 }
 
 async fn reads_stop_while_apply_takes_no_entry_async() -> anyhow::Result<()> {
@@ -1457,7 +1457,7 @@ async fn reads_stop_while_apply_takes_no_entry_async() -> anyhow::Result<()> {
 #[test]
 #[cfg_attr(not(debug_assertions), ignore = "only builds with debug assertions check a read")]
 fn missing_entry_fails_with_a_read_error_at_its_index() -> anyhow::Result<()> {
-    UTConfig::<()>::run(missing_entry_fails_with_a_read_error_at_its_index_async())
+    run_paused(missing_entry_fails_with_a_read_error_at_its_index_async())
 }
 
 async fn missing_entry_fails_with_a_read_error_at_its_index_async() -> anyhow::Result<()> {
@@ -1489,7 +1489,7 @@ async fn missing_entry_fails_with_a_read_error_at_its_index_async() -> anyhow::R
 /// chunks, and the worker reports it as a read error at the chunk's first index.
 #[test]
 fn later_chunk_read_error_fails_with_a_read_error() -> anyhow::Result<()> {
-    UTConfig::<()>::run(later_chunk_read_error_fails_with_a_read_error_async())
+    run_paused(later_chunk_read_error_fails_with_a_read_error_async())
 }
 
 async fn later_chunk_read_error_fails_with_a_read_error_async() -> anyhow::Result<()> {
@@ -1553,7 +1553,7 @@ impl RaftStateMachine<UTConfig> for EarlyReturnStateMachine {
 /// does not report the entries it did not take as applied.
 #[test]
 fn apply_returning_ok_early_fails_the_worker() -> anyhow::Result<()> {
-    UTConfig::<()>::run(apply_returning_ok_early_fails_the_worker_async())
+    run_paused(apply_returning_ok_early_fails_the_worker_async())
 }
 
 async fn apply_returning_ok_early_fails_the_worker_async() -> anyhow::Result<()> {
@@ -1592,7 +1592,7 @@ async fn apply_returning_ok_early_fails_the_worker_async() -> anyhow::Result<()>
 
 #[test]
 fn snapshot_build_error_reaches_the_completion_watch() {
-    UTConfig::<()>::run(async {
+    run_paused(async {
         let (cmd_tx, cmd_rx) = UTConfig::<()>::mpsc(1);
         let (resp_tx, _resp_rx) = UTConfig::<()>::mpsc(1);
         let tick = Notification::Tick { i: 1 };

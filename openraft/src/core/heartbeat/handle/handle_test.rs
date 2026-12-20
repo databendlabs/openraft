@@ -18,6 +18,7 @@ use crate::engine::TargetProgress;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::UTLeaderId;
 use crate::engine::testing::log_id;
+use crate::engine::testing::run_paused;
 use crate::errors::RPCError;
 use crate::errors::ReplicationClosed;
 use crate::errors::StreamingError;
@@ -207,7 +208,7 @@ async fn next_progress(
 /// A heartbeat advertises the cluster commit but checks only the follower's confirmed match.
 #[test]
 fn test_heartbeat_uses_confirmed_match_when_commit_is_ahead() {
-    C::run(async {
+    run_paused(async {
         let config = Arc::new(Config {
             heartbeat_interval: HEARTBEAT_MS,
             ..Config::default()
@@ -256,7 +257,7 @@ fn test_heartbeat_uses_confirmed_match_when_commit_is_ahead() {
 /// flight. A worker whose node did not change keeps its client.
 #[test]
 fn test_changed_node_replaces_the_worker_and_its_client() {
-    C::run(async {
+    run_paused(async {
         let config = Arc::new(Config {
             heartbeat_interval: HEARTBEAT_MS,
             ..Config::default()
@@ -323,7 +324,7 @@ fn test_changed_node_replaces_the_worker_and_its_client() {
 /// node.
 #[test]
 fn test_removed_target_is_stopped_and_readded_with_a_new_client() {
-    C::run(async {
+    run_paused(async {
         let config = Arc::new(Config {
             heartbeat_interval: HEARTBEAT_MS,
             ..Config::default()
@@ -365,7 +366,7 @@ fn test_removed_target_is_stopped_and_readded_with_a_new_client() {
 /// leader vote and stream id.
 #[test]
 fn test_close_old_replaces_workers_for_a_new_leader_vote() {
-    C::run(async {
+    run_paused(async {
         let config = Arc::new(Config {
             heartbeat_interval: HEARTBEAT_MS,
             ..Config::default()

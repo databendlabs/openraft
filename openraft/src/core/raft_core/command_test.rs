@@ -12,6 +12,7 @@ use crate::engine::EntryStamper;
 use crate::engine::LogIdList;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
+use crate::engine::testing::run_paused;
 use crate::network::RaftNetworkV2;
 use crate::raft::AppendResult;
 use crate::raft::SnapshotResponse;
@@ -314,7 +315,7 @@ async fn pending_snapshot(core: &mut Core) -> (OneshotReceiverOf<C, SnapshotResp
 
 #[test]
 fn process_raft_msg_runs_commands_at_max_log_index() {
-    C::run(async {
+    run_paused(async {
         let (mut core, _control) = core(0);
         let last = log_id(1, 1, u64::MAX);
         core.engine.state.extend_log_ids([last]);
@@ -346,7 +347,7 @@ fn process_raft_msg_runs_commands_at_max_log_index() {
 /// Consuming a completion in the entry flush must trigger another response drain.
 #[test]
 fn responds_satisfied_while_flushing_notifications() {
-    C::run(async {
+    run_paused(async {
         let (mut core, _control) = core(0);
         let (mut response, notification) = pending_snapshot(&mut core).await;
         let notify = core.notifications.sender();
@@ -366,12 +367,12 @@ fn responds_satisfied_while_flushing_notifications() {
 
 #[test]
 fn blocked_send_retries_commands_and_replies() {
-    C::run(check_blocked_send(false));
+    run_paused(check_blocked_send(false));
 }
 
 #[test]
 fn blocked_send_reports_failed_vote_save() {
-    C::run(check_blocked_send(true));
+    run_paused(check_blocked_send(true));
 }
 
 async fn check_blocked_send(fail_vote: bool) {
@@ -473,7 +474,7 @@ impl EntryStamper<C> for ObservingStamper {
 /// is purged up to that entry.
 #[test]
 fn observe_last_timestamp_reads_the_snapshot_and_the_last_entry() {
-    C::run(async {
+    run_paused(async {
         let (mut core, _control) = core(1);
         // The test sets the log and the snapshot, but no committed log ID that includes them.
         core.engine.state.enable_validation(false);
@@ -518,7 +519,7 @@ fn observe_last_timestamp_reads_the_snapshot_and_the_last_entry() {
 fn report_metrics_keeps_leader_contact_out_of_the_server_metrics() {
     use futures_util::FutureExt;
 
-    C::run(async {
+    run_paused(async {
         let (mut core, _control) = core(0);
         let mut rx_data = core.metrics.data.subscribe();
         let mut rx_server = core.metrics.server.subscribe();

@@ -20,6 +20,7 @@ use crate::core::SharedReplicateBatch;
 use crate::core::notification::Notification;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
+use crate::engine::testing::run_paused;
 use crate::entry::RaftEntry;
 use crate::errors::ReplicationClosed;
 use crate::log_id_range::LogIdRange;
@@ -141,7 +142,7 @@ fn ended_session() -> WatchReceiverOf<UTConfig, bool> {
 
 #[test]
 fn probe_stops_after_storage_limited_prefix() {
-    UTConfig::<()>::run(async {
+    run_paused(async {
         for empty_first in [false, true] {
             tracing::info!(
                 empty_first,
@@ -234,7 +235,7 @@ fn probe_stops_after_storage_limited_prefix() {
 fn stale_stream_does_not_mix_votes_and_later_commits() {
     const PAUSE_TIMEOUT: Duration = Duration::from_secs(5);
 
-    UTConfig::<()>::run(async {
+    run_paused(async {
         for advance_leadership in [false, true] {
             let old_vote = VoteOf::<UTConfig>::new_committed(1, 1);
             let prefix_end = log_id(1, 1, 8);
@@ -435,7 +436,7 @@ fn new_stream(
 /// its own may still poll it after the session ended.
 #[test]
 fn logs_since_ends_once_its_plan_is_cleared() {
-    UTConfig::<()>::run(async {
+    run_paused(async {
         let inflight_id = InflightId::new(1);
         let clear = Replicate::new_clear(InflightId::new(2));
 
@@ -484,7 +485,7 @@ fn logs_since_ends_once_its_plan_is_cleared() {
 /// entries are left to send.
 #[test]
 fn logs_since_ends_once_its_plan_is_replaced() {
-    UTConfig::<()>::run(async {
+    run_paused(async {
         let payload = Payload::LogsSince {
             prev: Some(log_id(1, 1, 5)),
         };
@@ -501,7 +502,7 @@ fn logs_since_ends_once_its_plan_is_replaced() {
 /// probe that delivers a commit after a dropped plan does.
 #[test]
 fn one_shot_probe_sends_without_a_current_plan() {
-    UTConfig::<()>::run(async {
+    run_paused(async {
         let matching = Some(log_id(1, 1, 3));
         let payload = Payload::Probe {
             log_id_range: LogIdRange::new(matching, matching),
@@ -530,7 +531,7 @@ fn read_that_outlives_its_plan_is_not_sent() {
         Close,
     }
 
-    UTConfig::<()>::run(async {
+    run_paused(async {
         let inflight_id = InflightId::new(1);
         let prev = Some(log_id(1, 1, 5));
         let logs_since = Payload::LogsSince { prev };
@@ -577,7 +578,7 @@ fn retired_session_reads_nothing_when_cancellation_yields() {
 
     use crate::async_runtime::WatchReceiver;
 
-    UTConfig::<()>::run(async {
+    run_paused(async {
         UTConfig::<()>::spawn(async {
             let id = InflightId::new(1);
             let payload = Payload::LogsSince {
@@ -620,7 +621,7 @@ fn session_end_interrupts_backoff() {
 
     use crate::network::Backoff;
 
-    UTConfig::<()>::run(async {
+    run_paused(async {
         let id = InflightId::new(1);
         let payload = Payload::LogsSince {
             prev: Some(log_id(1, 1, 5)),
@@ -657,7 +658,7 @@ fn session_end_interrupts_backoff() {
 /// cap reaches beyond it, even when the cap is `u64::MAX` and the sum would overflow.
 #[test]
 fn read_log_entries_caps_the_end_without_overflow() {
-    UTConfig::<()>::run(async {
+    run_paused(async {
         let id = InflightId::new(1);
         let prev = Some(log_id(1, 1, 5));
         let payload = Payload::LogsSince { prev };
@@ -710,7 +711,7 @@ fn read_log_entries_caps_the_end_without_overflow() {
 fn log_read_error_survives_a_dropped_stream_and_a_later_vote() {
     use futures_util::StreamExt;
 
-    UTConfig::<()>::run(async {
+    run_paused(async {
         let range = LogIdRange::new(Some(log_id(1, 1, 5)), Some(log_id(1, 1, 6)));
         let payload = Payload::Probe { log_id_range: range };
         let (mut state, _plan, _cancel, _channels) = new_stream(payload, None, None);

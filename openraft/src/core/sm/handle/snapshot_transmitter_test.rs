@@ -18,6 +18,7 @@ use crate::core::sm::Command;
 use crate::engine::quorum_loss_probe::QuorumLossProbe;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
+use crate::engine::testing::run_paused;
 use crate::errors::NetworkError;
 use crate::errors::RPCError;
 use crate::errors::ReplicationClosed;
@@ -107,7 +108,7 @@ impl RaftNetworkV2<HookConfig> for UnusedNetwork {
 
 #[test]
 fn cancel_snapshot_acquisition_before_delivery_or_response() {
-    HookConfig::run(async {
+    run_paused(async {
         for deliver_request in [false, true] {
             tracing::info!(
                 deliver_request,
@@ -398,7 +399,7 @@ fn expect_matching(notification: Option<Notification<C>>) -> (Option<LogIdOf<C>>
 /// the snapshot that the transmitter sent, for the transmitter's inflight id.
 #[test]
 fn successful_transfer_credits_the_sent_snapshot() {
-    C::run(async {
+    run_paused(async {
         let mut h = spawn_transmitter([Ok(SnapshotResponse::new(leader_vote()))], None);
 
         tracing::info!("--- the state machine hands over its snapshot through log 5, and node 1 installs it");
@@ -432,7 +433,7 @@ fn successful_transfer_credits_the_sent_snapshot() {
 /// transfer that succeeds credits the snapshot it sent.
 #[test]
 fn failed_transfer_credits_nothing() {
-    C::run(async {
+    run_paused(async {
         let timeout = StreamingError::Timeout(Timeout {
             action: RPCTypes::InstallSnapshot,
             id: 0,
@@ -482,7 +483,7 @@ fn failed_transfer_credits_nothing() {
 /// transmitter reports the higher vote and credits nothing.
 #[test]
 fn transfer_answered_with_a_higher_vote_credits_nothing() {
-    C::run(async {
+    run_paused(async {
         let higher = VoteOf::<C>::new_committed(2, 1);
         let mut h = spawn_transmitter([Ok(SnapshotResponse::new(higher))], None);
 
@@ -518,7 +519,7 @@ fn transfer_answered_with_a_higher_vote_credits_nothing() {
 /// the network's backoff policy chooses, and cancellation during that delay ends the transmitter.
 #[test]
 fn unreachable_transfer_waits_for_the_network_backoff() {
-    C::run(async {
+    run_paused(async {
         // Longer than the 200 ms of the default `Config::backoff`, so a wait this long shows that
         // the network's policy applies.
         let first_delay = Duration::from_millis(300);
