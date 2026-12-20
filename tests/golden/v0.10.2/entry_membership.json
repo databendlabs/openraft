@@ -1,0 +1,34 @@
+{
+  "log_id": {
+    "leader_id": {
+      "term": 2,
+      "node_id": 3
+    },
+    "index": 7
+  },
+  "payload": {
+    "Membership": {
+      "configs": [
+        [
+          1,
+          2,
+          3
+        ]
+      ],
+      "nodes": {
+        "1": {
+          "addr": "n1"
+        },
+        "2": {
+          "addr": "n2"
+        },
+        "3": {
+          "addr": "n3"
+        },
+        "4": {
+          "addr": "n4"
+        }
+      }
+    }
+  }
+}

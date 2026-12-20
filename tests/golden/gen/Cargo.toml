@@ -1,0 +1,17 @@
+[package]
+name = "openraft-golden-gen"
+description = "Writes the serialized bytes of persisted types with released Openraft crates"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Its own workspace: it depends on released versions of `openraft`, not on the path crates.
+[workspace]
+
+[dependencies]
+bincode = "1"
+maplit = "1"
+openraft-v0-9-26 = { package = "openraft", version = "=0.9.26", features = ["serde"] }
+openraft-v0-10-2 = { package = "openraft", version = "=0.10.2", features = ["serde", "type-alias"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

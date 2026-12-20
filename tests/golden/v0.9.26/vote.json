@@ -1,0 +1,7 @@
+{
+  "leader_id": {
+    "term": 3,
+    "node_id": 1
+  },
+  "committed": false
+}

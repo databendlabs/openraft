@@ -1,0 +1,12 @@
+{
+  "log_id": {
+    "leader_id": {
+      "term": 2,
+      "node_id": 3
+    },
+    "index": 6
+  },
+  "payload": {
+    "Normal": "hello"
+  }
+}
