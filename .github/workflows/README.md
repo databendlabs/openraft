@@ -5,7 +5,8 @@ Two workflows separate required checks from delayed coverage:
 - **`ci.yaml`:** runs on pull requests, merge groups, and pushes to `main`. It contains
   core/macros/membership tests, integration and feature tests, store tests,
   Tokio tests, Multi-Raft tests, simulated-runtime tests, both deterministic
-  simulation suites, and lint/documentation/security checks. All jobs run
+  simulation suites, lint/documentation/security checks, and a type check of
+  every example and benchmark (`make check-examples`). All jobs run
   unconditionally. `workflow_call` also lets the full workflow reuse these
   definitions.
 - **`ci-full.yaml`:** runs daily at 01:40 UTC. It calls `ci.yaml` from the same
@@ -15,6 +16,12 @@ Two workflows separate required checks from delayed coverage:
 - **Manual (`workflow_dispatch` on `ci-full.yaml`):** always run the full suite
   on the selected branch, even if that commit has already passed. Use the
   Actions UI or `gh workflow run ci-full.yaml --ref <branch>`.
+- **Labeled pull request:** a pull request with the `full-ci` label runs the
+  jobs of `ci-full.yaml` on each push, except the `fast` job, because `ci.yaml`
+  already runs on the pull request. Add the label to a change of storage,
+  recovery or the public API, so that the example and benchmark tests run
+  before it lands. Without the label, the plan job is skipped before it takes a
+  runner, and every other job of the workflow shows as skipped.
 
 The daily run uses the latest default-branch commit (`main`), not every commit
 merged that day. It skips expensive jobs if a scheduled or manual full run on
@@ -29,8 +36,8 @@ Thus full runs cannot deadlock on their own nested checks or have those checks
 replaced by a pending main-push run. Detection is normally within one schedule
 interval plus CI runtime; GitHub schedules may be delayed.
 
-Routine CI runs 24 test/check jobs, with no planning job. Full runs run 78 jobs,
-those 24 included, plus one small planning job. Other workflows are unchanged:
+Routine CI runs 25 test/check jobs, with no planning job. Full runs run 79 jobs,
+those 25 included, plus one small planning job. Other workflows are unchanged:
 `jepsen.yml` still runs its full scenarios on pushes to `main`, and checks
 Jepsen-specific PR changes before merging.
 
@@ -40,8 +47,10 @@ Keep only the fast suite's checks required for merging. The daily-only jobs
 (`test-release-build` / `Build`, `openraft-test-bench`, `bench-minimal`,
 `bench-durable-rocks`, `rt-monoio`, `rt-compio`, `wasm`, `metrics-otel`,
 `examples`, and `jepsen-app` / `jepsen app`, including matrix variants) must
-not be required by branch protection or rulesets. They do not run on PRs and
-are not pre-merge coverage.
+not be required by branch protection or rulesets. They run on a pull request
+only when it carries the `full-ci` label, so they are not pre-merge coverage of
+every PR. The fast job `Examples and benchmarks build` runs on every pull
+request, so it can be required.
 Neither `Full CI plan` nor the former `CI plan` should be required: fast checks
 no longer depend on a plan. The fast job names are unchanged for PRs; full-run
 checks called through `fast` have a caller prefix and should not be required.

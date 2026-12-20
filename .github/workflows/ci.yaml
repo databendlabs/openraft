@@ -552,3 +552,28 @@ jobs:
         shell: bash
         # if: "!contains(github.event.head_commit.message, 'skip audit')"
         run: cargo audit --db ./target/advisory-db
+
+  # Examples and benchmarks are separate workspaces, which no other job here builds, so a change
+  # to the core API could break them unseen until the daily full run. Type-check all of them;
+  # the full run still runs their tests. The Ubuntu 24.04 pin and the system RocksDB follow the
+  # `examples` job of ci-full.yaml.
+  examples-check:
+    name: Examples and benchmarks build
+    runs-on: ubuntu-24.04
+    # A build without a cache checks all 28 crates from scratch.
+    timeout-minutes: 30
+    env:
+      ROCKSDB_LIB_DIR: /usr/lib/x86_64-linux-gnu
+      ROCKSDB_INCLUDE_DIR: /usr/include
+    steps:
+      - name: Setup | Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup | Toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+
+      - name: Setup | System RocksDB
+        run: sudo apt-get update && sudo apt-get install -y librocksdb-dev
+
+      - name: Check | Examples and benchmarks
+        run: make check-examples

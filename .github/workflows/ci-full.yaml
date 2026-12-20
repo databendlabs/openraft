@@ -3,20 +3,29 @@ name: full-ci
 on:
   schedule: [cron: '40 1 * * *']
   workflow_dispatch:
+  # A pull request with the `full-ci` label runs the jobs below on each push too, so that a
+  # change to storage, recovery or the public API runs the example and benchmark tests before it
+  # lands. The fast suite already runs on the pull request, so the `fast` job is skipped there.
+  # A label given when the pull request is opened also sends a `labeled` event.
+  pull_request:
+    types: [labeled, synchronize, reopened]
 
 concurrency:
   group: ci-full-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   plan:
     name: Full CI plan
+    # Skip a pull request without the label before it takes a runner; every job needs this one.
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: read
     outputs:
       run: ${{ steps.plan.outputs.run }}
+      fast: ${{ steps.plan.outputs.fast }}
     steps:
       - name: Check whether full CI is needed
         id: plan
@@ -24,6 +33,17 @@ jobs:
         with:
           script: |
             let run = true;
+
+            // A pull request runs the full suite while it carries the `full-ci` label, which the
+            // job's condition requires too. Adding another label does not run it again.
+            if (context.eventName === 'pull_request') {
+              const labels = context.payload.pull_request.labels.map(label => label.name);
+              const added = context.payload.action === 'labeled' ? context.payload.label.name : null;
+              run = labels.includes('full-ci') && (added === null || added === 'full-ci');
+              if (!run) {
+                core.notice('Skipping full CI: the pull request has no new full-ci label.');
+              }
+            }
 
             // Only successful runs of this full workflow on this exact
             // branch and SHA can satisfy the daily run.
@@ -48,10 +68,11 @@ jobs:
             }
 
             core.setOutput('run', String(run));
+            core.setOutput('fast', String(run && context.eventName !== 'pull_request'));
 
   fast:
     needs: plan
-    if: needs.plan.outputs.run == 'true'
+    if: needs.plan.outputs.fast == 'true'
     uses: ./.github/workflows/ci.yaml
 
   # Compatibility, examples, and build-only checks run daily or on demand.

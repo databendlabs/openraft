@@ -414,6 +414,26 @@ check:
 	RUSTFLAGS="-D warnings" cargo check --manifest-path examples/raft-kv-rocksdb/Cargo.toml
 	RUSTFLAGS="-D warnings" cargo check --manifest-path examples/multi-raft-kv/Cargo.toml
 
+# Type-check all targets of every example and benchmark, as the `examples-check` job of
+# ci.yaml does. Each is a separate workspace, which `make verify` does not build. They share one
+# target directory, and every crate is checked even after one fails. A symlinked directory is
+# skipped: it names a crate that the loop already checks.
+.PHONY: check-examples
+check-examples:
+	@export RUSTFLAGS="-D warnings"; \
+	export CARGO_TARGET_DIR="$${CARGO_TARGET_DIR:-$(CURDIR)/target/examples-check}"; \
+	failed=""; \
+	for manifest in examples/*/Cargo.toml benchmarks/*/Cargo.toml; do \
+		dir=$${manifest%/Cargo.toml}; \
+		if [ -L "$$dir" ]; then continue; fi; \
+		echo "=== $$dir"; \
+		cargo check --manifest-path "$$manifest" --all-targets || failed="$$failed $$dir"; \
+	done; \
+	echo "=== benchmarks/durable with its RocksDB backend"; \
+	cargo check --manifest-path benchmarks/durable/Cargo.toml --all-targets --all-features \
+		|| failed="$$failed benchmarks/durable(--all-features)"; \
+	if [ -n "$$failed" ]; then echo "check-examples failed in:$$failed"; exit 1; fi
+
 clean:
 	cargo clean
 	cargo clean --manifest-path multiraft/Cargo.toml

@@ -10,11 +10,12 @@ const script = workflow.match(/          script: \|\n((?: {12}.*\n|\n)+)/)[1];
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const plan = new AsyncFunction('github', 'context', 'core', script);
 
-async function select(eventName, runs = []) {
+async function select(eventName, runs = [], payload = {}) {
   const outputs = {};
   const queries = [];
   const context = {
     eventName,
+    payload,
     repo: { owner: 'owner', repo: 'openraft' },
     ref: 'refs/heads/main',
     sha: 'current-sha',
@@ -56,14 +57,14 @@ const passed = {
 
 test('a new main commit runs the full daily suite', async () => {
   const { outputs, queries } = await select('schedule');
-  assert.deepEqual(outputs, { run: 'true' });
+  assert.deepEqual(outputs, { run: 'true', fast: 'true' });
   assert.equal(queries.length, 2);
 });
 
 for (const event of ['schedule', 'workflow_dispatch']) {
   test(`a successful ${event} full run satisfies the daily check`, async () => {
     const { outputs } = await select('schedule', [{ ...passed, event }]);
-    assert.deepEqual(outputs, { run: 'false' });
+    assert.deepEqual(outputs, { run: 'false', fast: 'false' });
   });
 }
 
@@ -77,15 +78,36 @@ for (const [reason, changes] of [
 ]) {
   test(`${reason} cannot satisfy the daily check`, async () => {
     const { outputs } = await select('schedule', [{ ...passed, ...changes }]);
-    assert.deepEqual(outputs, { run: 'true' });
+    assert.deepEqual(outputs, { run: 'true', fast: 'true' });
   });
 }
 
 test('manual dispatch always runs the full suite, even after success', async () => {
   const { outputs, queries } = await select('workflow_dispatch', [passed]);
-  assert.deepEqual(outputs, { run: 'true' });
+  assert.deepEqual(outputs, { run: 'true', fast: 'true' });
   assert.equal(queries.length, 0);
 });
+
+// The payload of a pull request event with `labels`, for `action` and the `added` label.
+function pullRequest(labels, action = 'synchronize', added = undefined) {
+  const payload = { action, pull_request: { labels: labels.map(name => ({ name })) } };
+  if (added !== undefined) payload.label = { name: added };
+  return payload;
+}
+
+for (const [reason, payload, run] of [
+  ['a push to a labeled pull request', pullRequest(['full-ci']), true],
+  ['adding the full-ci label', pullRequest(['bug', 'full-ci'], 'labeled', 'full-ci'), true],
+  ['reopening a labeled pull request', pullRequest(['full-ci'], 'reopened'), true],
+  ['adding another label to a labeled pull request', pullRequest(['full-ci', 'bug'], 'labeled', 'bug'), false],
+  ['a push to a pull request without the label', pullRequest(['bug']), false],
+]) {
+  test(`${reason} ${run ? 'runs' : 'skips'} the full suite, and never the fast suite again`, async () => {
+    const { outputs, queries } = await select('pull_request', [passed], payload);
+    assert.deepEqual(outputs, { run: String(run), fast: 'false' });
+    assert.equal(queries.length, 0);
+  });
+}
 
 test('a history API failure fails the plan rather than silently skipping coverage', async () => {
   const failure = new Error('API unavailable');
@@ -105,11 +127,12 @@ test('fast checks run on PRs, merge groups, main pushes, and calls from full CI'
   assert.doesNotMatch(header, /^  (schedule|workflow_dispatch):/m);
 });
 
-test('full CI runs only daily or manually', () => {
+test('full CI runs daily, manually, or on a labeled pull request', () => {
   const header = workflow.split('\njobs:\n')[0];
   assert.match(header, /^  schedule: \[cron: '40 1 \* \* \*'\]$/m);
   assert.match(header, /^  workflow_dispatch:$/m);
-  assert.doesNotMatch(header, /^  (pull_request|push|workflow_call):/m);
+  assert.match(header, /^  pull_request:\n    types: \[labeled, synchronize, reopened\]$/m);
+  assert.doesNotMatch(header, /^  (push|workflow_call):/m);
 });
 
 test('nested fast CI cannot share a concurrency group with its caller or main pushes', () => {
@@ -132,7 +155,7 @@ test('required checks and deferred coverage stay in their respective workflows',
   assert.deepEqual([...fastJobs.keys()].sort(), [
     'test-openraft-core-crates', 'test-crate-tests', 'stores', 'rt-tokio', 'multiraft',
     'openraft-feature-test', 'tests-feature-test', 'rt-sim', 'tests-rt-sim',
-    'detsim', 'detsim-threshold', 'lint',
+    'detsim', 'detsim-threshold', 'lint', 'examples-check',
   ].sort());
   assert.deepEqual([...fullJobs.keys()].sort(), [
     'plan', 'fast', 'test-release-build', 'openraft-test-bench', 'bench-minimal',
@@ -152,10 +175,15 @@ for (const [name, body] of fastJobs) {
   });
 }
 
+test('the plan skips a pull request without the full-ci label before it takes a runner', () => {
+  assert.match(fullJobs.get('plan'), /^    if: github.event_name != 'pull_request' \|\| contains\(github.event.pull_request.labels.\*.name, 'full-ci'\)$/m);
+});
+
 for (const [name, body] of fullJobs) {
   if (name === 'plan') continue;
+  const output = name === 'fast' ? 'fast' : 'run';
   test(`${name} is gated by the daily history check`, () => {
     assert.match(body, /^    needs: plan$/m);
-    assert.match(body, /^    if: needs.plan.outputs.run == 'true'$/m);
+    assert.match(body, new RegExp(`^    if: needs.plan.outputs.${output} == 'true'$`, 'm'));
   });
 }
