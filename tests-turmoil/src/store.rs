@@ -176,6 +176,8 @@ pub struct LogStore {
     inner: Mutex<LogStoreInner>,
     node_id: NodeId,
     entry_history: Arc<Mutex<EntryHistory>>,
+    #[cfg(test)]
+    stop: StopHook,
 }
 
 impl LogStore {
@@ -195,7 +197,16 @@ impl LogStore {
             }),
             node_id: 0,
             entry_history: Arc::new(Mutex::new(EntryHistory::default())),
+            #[cfg(test)]
+            stop: StopHook::default(),
         }
+    }
+
+    /// Stop the next call at `point`, which is a point in `save_vote` or `truncate_after`; see
+    /// [`StateMachine::stop_at`].
+    #[cfg(test)]
+    pub(crate) fn stop_at(&self, point: StopPoint) -> Arc<AtomicBool> {
+        self.stop.arm(point)
     }
 
     /// Record every entry appended to this store in `history`, as appended by `node_id`.
@@ -374,6 +385,9 @@ impl RaftLogStorage<TypeConfig> for Arc<LogStore> {
 
     /// Durable before it returns, and so is every write before it.
     async fn save_vote(&mut self, vote: &Vote) -> Result<(), io::Error> {
+        #[cfg(test)]
+        self.stop.reach(StopPoint::BeforeSaveVote).await;
+
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.submit(LogWrite::Vote(*vote), FlushWaiter::Vote(tx));
         if self.model.async_flush {
@@ -403,7 +417,14 @@ impl RaftLogStorage<TypeConfig> for Arc<LogStore> {
 
     /// Needs no flush: after a crash openraft truncates again.
     async fn truncate_after(&mut self, last_log_id: Option<LogId>) -> Result<(), io::Error> {
+        #[cfg(test)]
+        self.stop.reach(StopPoint::BeforeTruncate).await;
+
         self.submit(LogWrite::Truncate(last_log_id), FlushWaiter::None);
+
+        #[cfg(test)]
+        self.stop.reach(StopPoint::AfterTruncate).await;
+
         Ok(())
     }
 
@@ -414,17 +435,49 @@ impl RaftLogStorage<TypeConfig> for Arc<LogStore> {
     }
 }
 
-/// A point in [`StateMachine::install_snapshot`] where a scenario test stops the node, to crash
-/// it there.
+/// A point in a store call where a scenario test stops the node, to crash it there.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StopPoint {
-    /// After the snapshot is received and checked, before the state machine takes its data: the
-    /// new snapshot is not durable.
+    /// In [`StateMachine::install_snapshot`], after the snapshot is received and checked, before
+    /// the state machine takes its data: the new snapshot is not durable.
     BeforeInstall,
-    /// After the state machine took the snapshot's data, before `install_snapshot` returns: the
-    /// new snapshot is durable, and openraft has not purged the logs that it covers.
+    /// In [`StateMachine::install_snapshot`], after the state machine took the snapshot's data,
+    /// before it returns: the new snapshot is durable, and openraft has not purged the logs that it
+    /// covers.
     AfterInstall,
+    /// In `save_vote` of [`LogStore`], before the vote is written.
+    BeforeSaveVote,
+    /// In `truncate_after` of [`LogStore`], before the truncation is submitted.
+    BeforeTruncate,
+    /// In `truncate_after` of [`LogStore`], after the truncation is submitted: it is readable, and
+    /// durable once flushed.
+    AfterTruncate,
+}
+
+/// The stop that a scenario test arms in a store: the call that reaches its point sets the flag,
+/// and never returns, so that the scenario crashes the node there. It stops only once.
+#[cfg(test)]
+#[derive(Default)]
+struct StopHook(Mutex<Option<(StopPoint, Arc<AtomicBool>)>>);
+
+#[cfg(test)]
+impl StopHook {
+    fn arm(&self, point: StopPoint) -> Arc<AtomicBool> {
+        let reached = Arc::new(AtomicBool::new(false));
+        *self.0.lock().unwrap() = Some((point, reached.clone()));
+        reached
+    }
+
+    /// Stop here if the scenario stops at `point`.
+    async fn reach(&self, point: StopPoint) {
+        let armed = self.0.lock().unwrap().take_if(|(armed, _)| *armed == point);
+        if let Some((_, reached)) = armed {
+            tracing::info!(?point, "stop the store call for a crash");
+            reached.store(true, Ordering::SeqCst);
+            std::future::pending::<()>().await;
+        }
+    }
 }
 
 /// In-memory state machine, durable when `apply` returns.
@@ -434,9 +487,8 @@ pub struct StateMachine {
     /// Upper bound of the delay before each apply batch, in ms.
     apply_delay_ms: u64,
     rng: Mutex<StdRng>,
-    /// The point at which the next install stops, and the flag that it sets there.
     #[cfg(test)]
-    stop: Mutex<Option<(StopPoint, Arc<AtomicBool>)>>,
+    stop: StopHook,
 }
 
 impl StateMachine {
@@ -447,28 +499,16 @@ impl StateMachine {
             apply_delay_ms: model.apply_delay_ms,
             rng: Mutex::new(StdRng::seed_from_u64(seed)),
             #[cfg(test)]
-            stop: Mutex::new(None),
+            stop: StopHook::default(),
         }
     }
 
-    /// Stop the next install at `point`: the install sets the returned flag there and never
-    /// returns, so that the scenario crashes the node at that point. It stops only once.
+    /// Stop the next install at `point`, which is [`StopPoint::BeforeInstall`] or
+    /// [`StopPoint::AfterInstall`]: the install sets the returned flag there and never returns,
+    /// so that the scenario crashes the node at that point. It stops only once.
     #[cfg(test)]
     pub(crate) fn stop_at(&self, point: StopPoint) -> Arc<AtomicBool> {
-        let reached = Arc::new(AtomicBool::new(false));
-        *self.stop.lock().unwrap() = Some((point, reached.clone()));
-        reached
-    }
-
-    /// Stop here if the scenario stops at `point`.
-    #[cfg(test)]
-    async fn reach(&self, point: StopPoint) {
-        let armed = self.stop.lock().unwrap().take_if(|(armed, _)| *armed == point);
-        if let Some((_, reached)) = armed {
-            tracing::info!(?point, "stop the snapshot install for a crash");
-            reached.store(true, Ordering::SeqCst);
-            std::future::pending::<()>().await;
-        }
+        self.stop.arm(point)
     }
 
     /// Get a clone of the current state machine data.
@@ -584,7 +624,7 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachine> {
         }
 
         #[cfg(test)]
-        self.reach(StopPoint::BeforeInstall).await;
+        self.stop.reach(StopPoint::BeforeInstall).await;
 
         {
             // Match build_snapshot's lock order and hold both locks across publication.
@@ -595,7 +635,7 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachine> {
         }
 
         #[cfg(test)]
-        self.reach(StopPoint::AfterInstall).await;
+        self.stop.reach(StopPoint::AfterInstall).await;
 
         Ok(())
     }
