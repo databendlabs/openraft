@@ -1,4 +1,6 @@
 version: 2
+# Dependabot copies the subject style of recent commits, `chore(deps): ...`,
+# which commit-message-check rejects. This prefix makes `chore: deps: ...`.
 updates:
 - package-ecosystem: cargo
   directory: "/"
@@ -6,6 +8,8 @@ updates:
     interval: daily
     time: "17:00"
   open-pull-requests-limit: 2
+  commit-message:
+    prefix: "chore: deps"
 
 - package-ecosystem: cargo
   directory: "/examples/raft-kv-memstore"
@@ -13,3 +17,5 @@ updates:
     interval: daily
     time: "17:00"
   open-pull-requests-limit: 2
+  commit-message:
+    prefix: "chore: deps"
