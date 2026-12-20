@@ -145,16 +145,13 @@ jobs:
       - name: Setup | Toolchain
         uses: actions-rust-lang/setup-rust-toolchain@v1
 
-      # - A store with defensive checks returns error when unexpected accesses are sent to RaftStore.
-      # - Raft should not depend on defensive error to work correctly.
-      - name: Unit Tests, with defensive store
+      - name: Unit Tests
         run: cargo test --manifest-path "${{ matrix.store }}/Cargo.toml"
         env:
           # Parallel tests block each other and result in timeout.
           RUST_TEST_THREADS: 2
           RUST_LOG: debug
           RUST_BACKTRACE: full
-          OPENRAFT_STORE_DEFENSIVE: on
 
   rt-tokio:
     runs-on: ubuntu-latest

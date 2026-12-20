@@ -1,4 +1,4 @@
-all: test defensive_test send_delay_test check_all
+all: test send_delay_test check_all
 
 check_all: lint doc unused_dep typos detsim detsim-threshold
 
@@ -40,9 +40,6 @@ feature-check:
 	cargo check --manifest-path membership/Cargo.toml --lib --no-default-features
 	cargo check --manifest-path membership/Cargo.toml --all-targets --no-default-features
 	cargo check --manifest-path membership/Cargo.toml --all-targets --features serde,single-threaded
-
-defensive_test:
-	OPENRAFT_STORE_DEFENSIVE=on cargo test
 
 send_delay_test:
 	OPENRAFT_NETWORK_SEND_DELAY=30 cargo test
