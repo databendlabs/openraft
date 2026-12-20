@@ -135,6 +135,9 @@ $ make -C jepsen safety NEMESIS=partition SEED=123456
 $ make -C jepsen safety READ_PATH=lease
 $ make -C jepsen safety READ_PATH=follower
 
+# Drift every clock of each node up to 200 ppm, with a fault other than Clock.
+$ make -C jepsen safety NEMESIS=partition READ_PATH=lease CLOCK_DRIFT=200
+
 # Override the committed-log threshold that triggers snapshots.
 $ make -C jepsen test SNAPSHOT_THRESHOLD=250
 
@@ -167,7 +170,7 @@ Unknown scenarios are rejected before any liveness run starts.
 `make -C jepsen safety` runs the default chaos safety test; use `NEMESIS=...`
 to select faults. `make -C jepsen test` runs safety followed by liveness,
 sequentially even with `make -j`. It attempts both categories and fails if
-either fails. `NEMESIS`, `PACKET_MODE`, `TIME_LIMIT`, and `READ_PATH` apply only to safety,
+either fails. `NEMESIS`, `PACKET_MODE`, `TIME_LIMIT`, `READ_PATH`, and `CLOCK_DRIFT` apply only to safety,
 including when it is run through `test` or `jepsen`. `TIME_LIMIT` is in seconds;
 when unset, Jepsen defaults to 60 seconds. Liveness scenarios keep their fixed
 observation windows. `SEED`, `SNAPSHOT_THRESHOLD`, and `SNAPSHOT_LOGS_TO_KEEP`
@@ -214,6 +217,16 @@ The `Jepsen (lease-read)` and `Jepsen (follower-read)` CI entries run these
 paths under the Chaos composition. The Clock Nemesis changes only the wall
 clock, and a lease is measured on the monotonic clock, so these runs do not
 test the bounded clock drift that `LeaseRead` assumes.
+
+`--clock-drift PPM` (`CLOCK_DRIFT`) runs every clock of each node, its
+monotonic clock included, at a rate up to `PPM` parts per million away from the
+host's, drawn per node from the seed. The rate is written to the node's
+libfaketime control file before each start of the app, which then runs without
+`FAKETIME_DONT_FAKE_MONOTONIC`. libfaketime rebases a clock when its rate
+changes, which can move a monotonic clock back, so the rate holds for the whole
+run, and `--clock-drift` is rejected with the Clock Nemesis and with
+`--liveness`. The `Jepsen (lease-read-drift)` CI entry runs lease reads under
+partitions with `CLOCK_DRIFT=200`.
 
 ### Nemesis Design
 

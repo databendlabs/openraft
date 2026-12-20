@@ -188,6 +188,55 @@
                                       :time-limit 10
                                       :read-path :read-index}))))))
 
+(deftest selects-the-clock-drift
+  (testing "no drift is the default"
+    (is (= 0 (get-in (tools-cli/parse-opts [] cli/cli-opts) [:options :clock-drift]))))
+
+  (testing "a drift must be a non-negative number of parts per million below one million"
+    (doseq [value ["-1" "1000000" "0.5"]]
+      (is (seq (:errors (tools-cli/parse-opts ["--clock-drift" value] cli/cli-opts))))))
+
+  (testing "a drift is rejected with the Clock Nemesis and with liveness"
+    (doseq [argv [["--clock-drift" "200"]
+                  ["--clock-drift" "200" "--nemesis" "clock"]
+                  ["--clock-drift" "200" "--nemesis" "partition,clock"]]]
+      (let [parsed (#'cli/prepare-options (tools-cli/parse-opts argv cli/cli-opts))]
+        (is (some #(re-find #"--clock-drift cannot be used with the Clock Nemesis" %)
+                  (:errors parsed))
+            (str argv))))
+    (let [parsed (#'cli/prepare-options
+                  (tools-cli/parse-opts ["--clock-drift" "200" "--nemesis" "partition"]
+                                        cli/cli-opts))]
+      (is (empty? (:errors parsed))))
+    (let [options {:liveness :bridge-partition
+                   :nodes ["n1" "n2" "n3" "n4" "n5"]
+                   :argv ["test" "--liveness=bridge-partition" "--clock-drift" "200"]}
+          errors (:errors (#'cli/prepare-options {:options options}))]
+      (is (some #(re-find #"--clock-drift cannot be used with --liveness" %) errors))))
+
+  (testing "each node draws a rate within the drift, the same for one seed"
+    (let [rates (fn []
+                  (random/with-seed 7
+                    (:clock-rates (cli/openraft-test {:nemesis :partition
+                                                      :nodes ["n1" "n2" "n3"]
+                                                      :time-limit 10
+                                                      :clock-drift 200}))))
+          drawn (rates)]
+      (is (= #{"n1" "n2" "n3"} (set (keys drawn))))
+      (is (every? #(<= 0.9998 % 1.0002) (vals drawn)))
+      (is (= drawn (rates)))))
+
+  (testing "the test name shows the drift"
+    (is (= "openraft linearizable registers partition lease reads, 200 ppm clock drift"
+           (:name (cli/openraft-test {:nemesis :partition
+                                      :nodes ["n1" "n2" "n3"]
+                                      :time-limit 10
+                                      :read-path :lease
+                                      :clock-drift 200}))))
+    (is (nil? (:clock-rates (cli/openraft-test {:nemesis :partition
+                                                :nodes ["n1" "n2" "n3"]
+                                                :time-limit 10}))))))
+
 (deftest selects-composable-nemeses
   (testing "chaos is the default"
     (is (= [:partition :process :pause :membership :packet :clock]

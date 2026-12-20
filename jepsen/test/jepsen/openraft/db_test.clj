@@ -149,6 +149,39 @@
                    (.indexOf start-command :--stable-leader-timing)
                    (.indexOf start-command :>>)))))))))
 
+(deftest starts-a-drifting-node-on-its-rate
+  (doseq [[rates drift?] [[{"n1" 1.0002} true] [{"n2" 0.9998} false] [nil false]]]
+    (testing (str "clock rates " rates)
+      (let [calls (atom [])
+            running? (atom false)
+            database (openraft-db/db {})]
+        (with-redefs [c/exec
+                      (fn [& command]
+                        (swap! calls conj command)
+                        (cond
+                          ;; The setting write reads the control file back.
+                          (and (= :bash (first command)) (= "openraft-clock-setting" (nth command 3)))
+                          (nth command 4)
+
+                          :else
+                          (case (command-kind command)
+                            :probe (if @running? "running" "absent")
+                            :start (do (reset! running? true) "")
+                            "")))]
+          (is (= :start-confirmed
+                 (db/start! database (assoc test-config :clock-rates rates) "n1"))))
+        (let [writes (->> @calls
+                          (filter #(and (= :bash (first %))
+                                        (= "openraft-clock-setting" (nth % 3))
+                                        ;; `clock/prepare!` writes the normal setting only
+                                        ;; when the control file is missing.
+                                        (not (re-find #"test ! -e" (nth % 2)))))
+                          (map #(nth % 4)))
+              start-command (vec (first (filter #(= :start (command-kind %)) @calls)))
+              env (pr-str (first start-command))]
+          (is (= (if drift? ["+0 x1.000200"] []) writes))
+          (is (= (not drift?) (boolean (re-find #"FAKETIME_DONT_FAKE_MONOTONIC" env)))))))))
+
 (deftest preserves-removed-leader-policy-across-node-starts
   (doseq [policy [:default :never]]
     (let [commands (atom [])

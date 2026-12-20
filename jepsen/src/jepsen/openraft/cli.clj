@@ -104,6 +104,13 @@
     :parse-fn keyword
     :validate [packet/packet-modes "Must be slow or flaky."]]
 
+   [nil "--clock-drift PPM"
+    "Run every clock of each node, its monotonic clock included, up to PPM parts per million fast or slow, drawn per node from the seed; 0 keeps the host's time. Rejected with the Clock Nemesis, which changes the clock while the app runs, and with --liveness."
+    :default 0
+    :parse-fn parse-long
+    :validate [#(and (some? %) (<= 0 % 999999))
+               "Must be an integer from 0 to 999999."]]
+
    [nil "--read-path PATH"
     "How the workload reads: read-index (ReadIndex on the leader), lease (LeaseRead on the leader), or follower (on the client's node, once it applies the read log id that the leader authorizes). Rejected with --liveness."
     :default :read-index
@@ -146,6 +153,9 @@
             (supplied-option? (:argv options) "--read-path")
             (conj "--read-path cannot be used with --liveness.")
 
+            (supplied-option? (:argv options) "--clock-drift")
+            (conj "--clock-drift cannot be used with --liveness.")
+
             (supplied-option? (:argv options) "--time-limit")
             (conj "--time-limit cannot be used with --liveness; each scenario has a fixed observation window.")))
         nemesis-types (when-not (or (seq (:errors parsed)) (:liveness options))
@@ -163,6 +173,11 @@
             "--packet-mode is required for Packet Nemesis."
 
             :else nil))
+        clock-drift-error
+        (when (and nemesis-types
+                   (pos? (or (:clock-drift options) 0))
+                   (some #{:clock} nemesis-types))
+          "--clock-drift cannot be used with the Clock Nemesis, which changes the clock while the app runs.")
         seed (or (:seed options)
                  (random/long Long/MAX_VALUE))
         snapshot-bit (bit-and seed 2)
@@ -178,7 +193,10 @@
       (update :errors (fnil into []) liveness-errors)
 
       packet-mode-error
-      (update :errors (fnil conj []) packet-mode-error))))
+      (update :errors (fnil conj []) packet-mode-error)
+
+      clock-drift-error
+      (update :errors (fnil conj []) clock-drift-error))))
 
 (defn- lifecycle-generator
   [failure-state time-limit workload nemesis-package]
@@ -199,6 +217,15 @@
         failure-state
         (:final-generator workload))))))
 
+(defn- clock-rates
+  "Draws the rate of each node's clocks, up to `ppm` parts per million away from
+  the host's."
+  [nodes ppm]
+  (into {}
+        (map (fn [node]
+               [node (+ 1.0 (/ (random/double (- (double ppm)) (double ppm)) 1e6))]))
+        nodes))
+
 (defn openraft-test [opts]
   (let [opts (cond-> opts
                (= :leader-removal-recovery (:liveness opts))
@@ -208,7 +235,9 @@
                (= :two-leaf-partition (:liveness opts))
                (assoc :two-leaf-partition true
                       :bootstrap-state (atom nil)
-                      :client-nodes (vec (take 3 (:nodes opts)))))
+                      :client-nodes (vec (take 3 (:nodes opts))))
+               (pos? (or (:clock-drift opts) 0))
+               (assoc :clock-rates (clock-rates (:nodes opts) (:clock-drift opts))))
         failure-state (harness/failure-state)
         database (openraft-db/db opts)
         workload (if (#{:leader-removal-recovery :leader-outside-joint}
@@ -276,7 +305,9 @@
             {:name (cond-> (str "openraft linearizable registers "
                                 (str/join "," (map name nemesis-types)))
                      (#{:lease :follower} (:read-path opts))
-                     (str " " (name (:read-path opts)) " reads"))
+                     (str " " (name (:read-path opts)) " reads")
+                     (pos? (or (:clock-drift opts) 0))
+                     (str ", " (:clock-drift opts) " ppm clock drift"))
              :nemesis-package nemesis-package
              :client (:client workload)
              :generator (lifecycle-generator failure-state
