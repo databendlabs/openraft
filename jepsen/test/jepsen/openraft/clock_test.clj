@@ -27,6 +27,13 @@
   (is (not (contains? clock/application-env :FAKETIME_DONT_FAKE_STAT)))
   (is (= "1" (:FAKETIME_DONT_FAKE_MONOTONIC clock/application-env))))
 
+(deftest drifting-application-clock-includes-monotonic-time
+  (is (not (contains? clock/drifting-application-env :FAKETIME_DONT_FAKE_MONOTONIC)))
+  (is (= (dissoc clock/application-env :FAKETIME_DONT_FAKE_MONOTONIC)
+         clock/drifting-application-env))
+  (is (= "+0 x1.000200" (clock/drift-setting 1.0002)))
+  (is (= "+0 x0.999800" (clock/drift-setting 0.9998))))
+
 (deftest reads-and-probes-clock-state-externally
   (let [calls (atom [])]
     (with-redefs [c/exec (fn [& command]

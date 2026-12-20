@@ -1,5 +1,6 @@
 (ns jepsen.openraft.clock
-  (:require [jepsen.control :as c]))
+  (:require [jepsen.control :as c])
+  (:import (java.util Locale)))
 
 (def library "/usr/local/lib/libfaketimeMT.so.1")
 (def control-file "/var/lib/openraft/faketime")
@@ -11,6 +12,20 @@
    :FAKETIME_NO_CACHE "1"
    :NO_FAKE_STAT "1"
    :FAKETIME_DONT_FAKE_MONOTONIC "1"})
+
+(def drifting-application-env
+  "The environment of an application whose monotonic clock follows the control
+  file too. openraft times its lease on the monotonic clock, so only this drift
+  reaches the lease. libfaketime rebases a clock when its rate changes, which
+  can move a monotonic clock back: write the rate before the application starts,
+  and keep it until the application stops."
+  (dissoc application-env :FAKETIME_DONT_FAKE_MONOTONIC))
+
+(defn drift-setting
+  "The setting that runs every faked clock `rate` times as fast as the host's,
+  from the start of the process that reads it."
+  [rate]
+  (String/format Locale/ROOT "+0 x%.6f" (to-array [rate])))
 
 (def ^:private write-setting-script
   (str "set -eu; "

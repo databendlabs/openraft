@@ -143,10 +143,13 @@
 
 (defn- start-command!
   [node-id api-addr raft-addr snapshot-threshold snapshot-logs-to-keep
-   two-leaf-partition? disable-leader-restore? removed-leader-step-down]
+   two-leaf-partition? disable-leader-restore? removed-leader-step-down
+   drift?]
   (apply control-exec!
          (concat
-          [(c/env (merge clock/application-env
+          [(c/env (merge (if drift?
+                           clock/drifting-application-env
+                           clock/application-env)
                          {:RUST_BACKTRACE "1"
                           :RUST_LOG "info"}))
            :start-stop-daemon
@@ -170,7 +173,8 @@
 
 (defn- start-process!
   [node-id api-addr raft-addr snapshot-threshold snapshot-logs-to-keep
-   two-leaf-partition? disable-leader-restore? removed-leader-step-down]
+   two-leaf-partition? disable-leader-restore? removed-leader-step-down
+   drift?]
   (let [state (probe-process!)]
     (case state
       :running
@@ -181,7 +185,8 @@
         ;; --oknodo makes a start race succeed without broadly suppressing exit
         ;; status 1, which may instead mean a control or permission failure.
         (start-command! node-id api-addr raft-addr snapshot-threshold snapshot-logs-to-keep
-                        two-leaf-partition? disable-leader-restore? removed-leader-step-down)
+                        two-leaf-partition? disable-leader-restore? removed-leader-step-down
+                        drift?)
         (await-process-state! :running)
         :start-confirmed)
 
@@ -233,6 +238,16 @@
     (start! [_ test node]
       (prepare-dirs!)
       (clock/prepare!)
+      ;; A drifting clock gets its rate before every start of the application,
+      ;; which then keeps it; see `clock/drifting-application-env`.
+      (when-let [rate (get (:clock-rates test) node)]
+        (let [setting (clock/drift-setting rate)
+              written (clock/write-setting! setting)]
+          (when-not (= setting written)
+            (throw (ex-info "Clock setting readback failed"
+                            {:kind :clock-setting-readback-failed
+                             :expected setting
+                             :observed written})))))
       (let [node-id (client/node-host node)
             api-addr (client/api-endpoint test node)
             raft-addr (client/raft-addr test node)]
@@ -248,7 +263,8 @@
                          (:snapshot-logs-to-keep test)
                          (:two-leaf-partition test)
                          (= :leader-removal-recovery (:liveness test))
-                         (:removed-leader-step-down test)))))
+                         (:removed-leader-step-down test)
+                         (contains? (:clock-rates test) node)))))
 
     (kill! [_ _ _node]
       (c/su

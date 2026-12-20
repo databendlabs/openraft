@@ -38,6 +38,10 @@ ifneq ($(READ_PATH),)
 READ_PATH_ARGS := --read-path $(READ_PATH)
 endif
 
+ifneq ($(CLOCK_DRIFT),)
+CLOCK_DRIFT_ARGS := --clock-drift $(CLOCK_DRIFT)
+endif
+
 app-lint:
 	cargo fmt --check --manifest-path $(APP_MANIFEST)
 	cargo clippy --no-deps --manifest-path $(APP_MANIFEST) --all-targets -- -D warnings
@@ -85,7 +89,7 @@ test:
 
 safety:
 	@echo "[jepsen] running safety test"
-	@$(COMPOSE) exec control lein run test $(ARGS) --nemesis=$(NEMESIS) $(PACKET_ARGS) $(TIME_LIMIT_ARGS) $(READ_PATH_ARGS)
+	@$(COMPOSE) exec control lein run test $(ARGS) --nemesis=$(NEMESIS) $(PACKET_ARGS) $(TIME_LIMIT_ARGS) $(READ_PATH_ARGS) $(CLOCK_DRIFT_ARGS)
 
 liveness:
 	@test -n "$(SELECTED_SCENARIOS)" && test -z "$(filter-out $(LIVENESS_SCENARIOS),$(SELECTED_SCENARIOS))" || \
