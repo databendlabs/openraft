@@ -25,8 +25,18 @@ A cluster that cannot heal without faults has a liveness bug (stuck replication,
 - **Monotonic reads**: per key, a sequential reader must never observe an older `LogId` than it already saw.
 - **Read-your-writes**: a linearizable read must observe at least the acked floor captured before the read started.
 - **Predecessor chain**: the previous value an ack's apply returns must be the newest known-committed write to the key below the new entry — committed data cannot vanish between two acks even if no read touches the window.
-- **Absence floor**: an apply seeing the key absent, or a read observing it absent at its `ReadIndex` barrier, forbids any write to the key from ever resolving below that point.
+- **Absence floor**: an apply seeing the key absent, or a read observing it absent at its read log id, forbids any write to the key from ever resolving below that point.
 - **Durability** (final): after final convergence, no acked write — and no write any read observed — may be lost.
+
+### Read paths
+
+By default every read is `ReadIndex` on the first node that reports itself leader. With `--reads mixed`, each read takes one of three paths, all checked by the oracle against the same floor:
+
+- `ReadIndex` on the leader: `ensure_linearizable(ReadPolicy::ReadIndex)`, then a read of the leader's state machine.
+- `LeaseRead` on the leader: `ensure_linearizable(ReadPolicy::LeaseRead)`, which skips the heartbeat round while the leader lease holds.
+- Follower read: the leader's `get_read_linearizer(ReadPolicy::ReadIndex)`, then `try_await_ready()` on a follower until it applies the read log id, then a read of the follower's state machine, as `examples/app-http` serves one.
+
+A deposed leader reports itself leader until it learns of its successor, so in this mode each read and each write goes to any node that reports itself leader, and half the reads read the key of the write acknowledged last. A write that only the successor acknowledges, and then a read of its key on the deposed leader, is what shows a stale read. These choices come from RNG streams of their own, so every other draw of a seed keeps its value; `--reads index`, the default, replays every seed as before the other paths existed. CI and `make detsim` pass `--reads mixed`.
 
 ### Chaos and operations
 
@@ -138,6 +148,8 @@ Because iterations are fully deterministic and per-iteration RNG state is reset,
 
 The harness was validated by re-introducing a fixed bug and confirming detection: reverting the fix for [#1802](https://github.com/databendlabs/openraft/issues/1802) (`VecProgress` losing its sorted-prefix invariant, committing without a real quorum) is caught within ~50 iterations by `CommittedNotOnQuorum`, reproduces exactly, and disappears when the fix is restored. See `ISSUES.md` for bug classes not yet covered.
 
+The read paths of `--reads mixed` were checked the same way, on seeds 5000–5999 with `--max-steps 10000 --storage lossy`. A follower read that returns before the follower applies the read log id fails 676 of the 1,000 seeds. A lease that lasts 100 times `leader_lease`, so that a deposed leader keeps serving lease reads, fails 17 of them: a stale lease read needs a deposed leader that still believes it leads while its successor acknowledges writes, and few seeds produce one. With `--reads index`, neither bug fails any of 100 seeds.
+
 ## Running the Fuzzer
 
 ```bash
@@ -157,6 +169,7 @@ Every membership change then also picks a random write size, and some changes se
 | `--max-steps`  | 100000         | Safety-phase length in ticks; liveness phases run after            |
 | `--crash-file` | —              | Where to write crash info                                          |
 | `--storage`    | `durable`      | Storage faults: drawn from each seed (`seeded`), none (`durable`, as before they existed), or always lossy (`lossy`, what CI and `make detsim` run) |
+| `--reads`      | `index`        | Read paths: `ReadIndex` on the leader only (`index`, as before the others existed), or also `LeaseRead` and follower reads, sent to any node that reports itself leader (`mixed`, what CI and `make detsim` run); see [Read paths](#read-paths) |
 
 Environment variables:
 
