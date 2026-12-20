@@ -18,7 +18,8 @@ Two workflows separate required checks from delayed coverage:
   Actions UI or `gh workflow run ci-full.yaml --ref <branch>`.
 - **Labeled pull request:** a pull request with the `full-ci` label runs the
   jobs of `ci-full.yaml` on each push, except the `fast` job, because `ci.yaml`
-  already runs on the pull request. Add the label to a change of storage,
+  already runs on the pull request. If it changes a path that `jepsen.yml`
+  watches, it also runs the Jepsen matrix. Add the label to a change of storage,
   recovery or the public API, so that the example and benchmark tests run
   before it lands. Without the label, the plan job is skipped before it takes a
   runner, and every other job of the workflow shows as skipped.
@@ -38,10 +39,10 @@ interval plus CI runtime; GitHub schedules may be delayed.
 
 Routine CI runs 25 test/check jobs, with no planning job. Full runs run 79 jobs,
 those 25 included, plus one small planning job. `jepsen.yml` runs its full
-scenarios on pushes to `main` and daily at 02:30 UTC, and checks
-Jepsen-specific PR changes before merging. `fuzz.yml` runs the turmoil fuzzer
-over 1,000 new seeds per membership type daily at 03:10 UTC; see
-`tests-turmoil/README.md`.
+scenarios on pushes to `main`, daily at 02:30 UTC, and on a pull request with
+the `full-ci` label, and checks Jepsen-specific PR changes before merging.
+`fuzz.yml` runs the turmoil fuzzer over 1,000 new seeds per membership type
+daily at 03:10 UTC; see `tests-turmoil/README.md`.
 
 ### Failure reports
 

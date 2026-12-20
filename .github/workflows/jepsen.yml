@@ -2,6 +2,9 @@ name: jepsen
 
 on:
   pull_request:
+    # A pull request with the `full-ci` label also runs the Jepsen matrix, on each push and when
+    # the label is added.
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - 'jepsen/**'
       - '.github/workflows/jepsen.yml'
@@ -119,7 +122,7 @@ jobs:
 
   jepsen:
     name: Jepsen (${{ matrix.name }})
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
