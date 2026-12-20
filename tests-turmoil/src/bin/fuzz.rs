@@ -113,6 +113,17 @@ struct DerivedConfig {
     reads: ReadsMode,
     /// Whether network chaos also cuts links in one direction; see [`cut_one_way`].
     one_way_cuts: bool,
+    /// The bound of each node's clock drift, in parts per million; see [`node_clock_ppm`].
+    clock_drift_ppm: u32,
+}
+
+/// The command-line switches that every iteration of a run takes.
+#[derive(Debug, Clone, Copy)]
+struct Switches {
+    storage: StorageMode,
+    reads: ReadsMode,
+    one_way_cuts: bool,
+    clock_drift_ppm: u32,
 }
 
 /// Which read paths an iteration takes.
@@ -141,7 +152,7 @@ enum StorageMode {
 }
 
 impl DerivedConfig {
-    fn from_seed(seed: u64, max_steps: u64, storage_mode: StorageMode, reads: ReadsMode, one_way_cuts: bool) -> Self {
+    fn from_seed(seed: u64, max_steps: u64, switches: Switches) -> Self {
         let mut rng = StdRng::seed_from_u64(seed);
         let heartbeat_interval = 50 + rng.random_range(0..100);
         let election_timeout_min = heartbeat_interval * rng.random_range(2..4);
@@ -196,10 +207,11 @@ impl DerivedConfig {
             },
             storage: StorageModel::baseline(),
             storage_crash_interval: 0,
-            reads,
-            one_way_cuts,
+            reads: switches.reads,
+            one_way_cuts: switches.one_way_cuts,
+            clock_drift_ppm: switches.clock_drift_ppm,
         }
-        .with_storage(seed, storage_mode)
+        .with_storage(seed, switches.storage)
     }
 
     /// Draw the storage switches from a stream of their own, so that every
@@ -297,7 +309,8 @@ impl std::fmt::Display for DerivedConfig {
         writeln!(f, "  storage: {}", self.storage)?;
         writeln!(f, "  storage_crash_interval: {}", self.storage_crash_interval)?;
         writeln!(f, "  reads: {:?}", self.reads)?;
-        write!(f, "  one_way_cuts: {}", self.one_way_cuts)
+        writeln!(f, "  one_way_cuts: {}", self.one_way_cuts)?;
+        write!(f, "  clock_drift_ppm: {}", self.clock_drift_ppm)
     }
 }
 
@@ -339,6 +352,22 @@ struct FuzzConfig {
     /// reverse
     #[arg(long)]
     one_way_cuts: bool,
+
+    /// Run each node's clock up to this many parts per million fast or slow, drawn per node from
+    /// the seed; 0 keeps every clock on the simulated time
+    #[arg(long, default_value = "0")]
+    clock_drift: u32,
+}
+
+impl FuzzConfig {
+    fn switches(&self) -> Switches {
+        Switches {
+            storage: self.storage,
+            reads: self.reads,
+            one_way_cuts: self.one_way_cuts,
+            clock_drift_ppm: self.clock_drift,
+        }
+    }
 }
 
 /// Quiet default so fuzz throughput is not bounded by log formatting.
@@ -361,13 +390,7 @@ fn main() {
         println!("Seed: {seed}, Max steps: {}", config.max_steps);
         println!(
             "\n{}\n======================================\n",
-            DerivedConfig::from_seed(
-                seed,
-                config.max_steps,
-                config.storage,
-                config.reads,
-                config.one_way_cuts
-            )
+            DerivedConfig::from_seed(seed, config.max_steps, config.switches())
         );
         (seed, 1)
     } else {
@@ -383,15 +406,8 @@ fn main() {
         (seed, config.iterations)
     };
 
-    run_fuzz_loop(
-        base_seed,
-        config.max_steps,
-        iterations,
-        config.crash_file,
-        config.storage,
-        config.reads,
-        config.one_way_cuts,
-    );
+    let switches = config.switches();
+    run_fuzz_loop(base_seed, config.max_steps, iterations, config.crash_file, switches);
 }
 
 fn setup_ctrlc() -> Arc<AtomicBool> {
@@ -436,6 +452,15 @@ fn reads_arg(mode: ReadsMode) -> &'static str {
     }
 }
 
+/// The `--clock-drift` argument that reproduces a run.
+fn clock_drift_arg(ppm: u32) -> String {
+    if ppm == 0 {
+        String::new()
+    } else {
+        format!(" --clock-drift {ppm}")
+    }
+}
+
 /// The `--one-way-cuts` argument that reproduces a run.
 fn one_way_cuts_arg(one_way_cuts: bool) -> &'static str {
     if one_way_cuts { " --one-way-cuts" } else { "" }
@@ -460,10 +485,11 @@ fn report_failure(
     println!("\n{derived}\n\n{result}");
     println!("REPRODUCE WITH:");
     println!(
-        "  cargo run --bin fuzz{FEATURE_ARGS} -- --reproduce {iteration_seed} --max-steps {max_steps}{}{}{}",
+        "  cargo run --bin fuzz{FEATURE_ARGS} -- --reproduce {iteration_seed} --max-steps {max_steps}{}{}{}{}",
         storage_arg(storage_mode),
         reads_arg(derived.reads),
-        one_way_cuts_arg(derived.one_way_cuts)
+        one_way_cuts_arg(derived.one_way_cuts),
+        clock_drift_arg(derived.clock_drift_ppm)
     );
 }
 
@@ -488,13 +514,14 @@ fn write_crash_file(
         "config": serde_json::to_value(config).unwrap(),
         "reproduce": {
             "command": format!(
-                "cargo run --bin fuzz{} -- --reproduce {} --max-steps {}{}{}{} --crash-file {}",
+                "cargo run --bin fuzz{} -- --reproduce {} --max-steps {}{}{}{}{} --crash-file {}",
                 FEATURE_ARGS,
                 iteration_seed,
                 max_steps,
                 storage_arg(storage_mode),
                 reads_arg(config.reads),
                 one_way_cuts_arg(config.one_way_cuts),
+                clock_drift_arg(config.clock_drift_ppm),
                 path
             ),
             "iteration_seed": iteration_seed,
@@ -506,15 +533,8 @@ fn write_crash_file(
     }
 }
 
-fn run_fuzz_loop(
-    base_seed: u64,
-    max_steps: u64,
-    iterations: u64,
-    crash_file: Option<String>,
-    storage_mode: StorageMode,
-    reads_mode: ReadsMode,
-    one_way_cuts: bool,
-) {
+fn run_fuzz_loop(base_seed: u64, max_steps: u64, iterations: u64, crash_file: Option<String>, switches: Switches) {
+    let storage_mode = switches.storage;
     let running = setup_ctrlc();
     let mut iteration = 0u64;
     let mut total_steps = 0u64;
@@ -526,7 +546,7 @@ fn run_fuzz_loop(
         }
 
         let iteration_seed = base_seed.wrapping_add(iteration);
-        let derived = DerivedConfig::from_seed(iteration_seed, max_steps, storage_mode, reads_mode, one_way_cuts);
+        let derived = DerivedConfig::from_seed(iteration_seed, max_steps, switches);
 
         println!(
             "--- Iteration {} (seed: {}, nodes: {}, fail_rate: {:.2}%, chaos: {}, leader_restore: {}, storage: {}) ---",
@@ -1020,6 +1040,19 @@ fn heal_network(sim: &mut turmoil::Sim, max_nodes: u64, derived: &DerivedConfig)
         }
     }
     restore_link_quality(sim, max_nodes, derived, true);
+}
+
+/// The drift of one node's clock: up to `bound` parts per million fast or slow, from a stream of
+/// its own, so that every other draw of a seed keeps its value. A bound of 0 draws nothing.
+///
+/// openraft's `LeaseRead` assumes that clocks drift little: a leader whose clock runs slow keeps
+/// its lease for longer than its followers wait before they elect another leader.
+fn node_clock_ppm(rng: &mut StdRng, bound: u32) -> i64 {
+    if bound == 0 {
+        return 0;
+    }
+    let bound = i64::from(bound);
+    rng.random_range(-bound..=bound)
 }
 
 /// Half of the time, cut links in one direction, so that a link passes requests and drops replies,
@@ -2001,6 +2034,7 @@ fn run_single_iteration(
         .map(|(id, node)| (*id, node.clone()))
         .collect();
 
+    let mut clock_rng = StdRng::seed_from_u64(iteration_seed.wrapping_add(7500));
     for id in 1..=derived.max_potential_nodes {
         // Seeds of their own per node, apart from every stream above.
         let storage_seed = iteration_seed.wrapping_add(9000).wrapping_add(id * 2);
@@ -2012,6 +2046,7 @@ fn run_single_iteration(
             cluster_state.clone(),
             iteration_seed,
             initial_nodes.clone(),
+            node_clock_ppm(&mut clock_rng, derived.clock_drift_ppm),
         );
     }
 
@@ -2288,7 +2323,12 @@ mod tests {
     fn cancelled_iteration_is_not_a_completed_pass() {
         let seed = 812;
         let max_steps = 10_000;
-        let derived = DerivedConfig::from_seed(seed, max_steps, StorageMode::Durable, ReadsMode::Index, false);
+        let derived = DerivedConfig::from_seed(seed, max_steps, Switches {
+            storage: StorageMode::Durable,
+            reads: ReadsMode::Index,
+            one_way_cuts: false,
+            clock_drift_ppm: 0,
+        });
 
         tracing::info!(seed, "Stop before the first simulation tick");
         {
@@ -2305,7 +2345,12 @@ mod tests {
     fn healing_removes_latency_that_exceeds_the_rpc_deadline() -> turmoil::Result {
         const PORT: u16 = 9000;
         let seed = 1793981583026315633;
-        let mut derived = DerivedConfig::from_seed(seed, 10000, StorageMode::Lossy, ReadsMode::Index, false);
+        let mut derived = DerivedConfig::from_seed(seed, 10000, Switches {
+            storage: StorageMode::Lossy,
+            reads: ReadsMode::Index,
+            one_way_cuts: false,
+            clock_drift_ppm: 0,
+        });
         derived.min_message_latency_ms = derived.heartbeat_interval;
         derived.max_message_latency_ms = derived.heartbeat_interval;
         let latency = Duration::from_millis(derived.heartbeat_interval);

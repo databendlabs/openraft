@@ -8,6 +8,7 @@ use openraft_rt_tokio::TokioRuntime;
 use turmoil::Sim;
 use turmoil::net::TcpListener;
 
+use crate::drift::DriftingClock;
 use crate::entry_history::EntryHistory;
 use crate::network::TurmoilNetwork;
 use crate::network::handle_rpc;
@@ -156,7 +157,8 @@ pub fn register_node_storage(
     }
 }
 
-/// Create a Turmoil host for a node.
+/// Create a Turmoil host for a node, whose clock runs `clock_ppm` parts per million fast, or slow
+/// when negative; see [`crate::drift`]. Each restart starts the clock anew.
 pub fn spawn_host(
     sim: &mut Sim,
     node_id: NodeId,
@@ -164,6 +166,7 @@ pub fn spawn_host(
     cluster_state: Arc<std::sync::Mutex<ClusterState>>,
     seed: u64,
     initial_nodes: BTreeMap<NodeId, Node>,
+    clock_ppm: i64,
 ) {
     let host_name = host_name(node_id);
     sim.host(host_name, move || {
@@ -173,7 +176,8 @@ pub fn spawn_host(
         let node_seed = seed.wrapping_add(node_id);
 
         async move {
-            let res: Result<(), Box<dyn std::error::Error>> =
+            let res: Result<(), Box<dyn std::error::Error>> = DriftingClock::run(
+                clock_ppm,
                 DeterministicRng::<TokioRuntime>::scope(node_seed, async move {
                     let listener = TcpListener::bind("0.0.0.0:9000").await.expect("Failed to bind");
                     tracing::info!(node_id, "RPC server listening");
@@ -213,19 +217,21 @@ pub fn spawn_host(
                         match listener.accept().await {
                             Ok((stream, _addr)) => {
                                 let raft_clone = raft.clone();
-                                tokio::spawn(async move {
+                                // `tokio::spawn()` inherits no task-local value.
+                                tokio::spawn(DriftingClock::inherit(async move {
                                     if let Err(e) = handle_rpc(raft_clone, stream).await {
                                         tracing::warn!("RPC handler error: {}", e);
                                     }
-                                });
+                                }));
                             }
                             Err(e) => {
                                 tracing::error!("Accept error: {}", e);
                             }
                         }
                     }
-                })
-                .await;
+                }),
+            )
+            .await;
             res
         }
     });

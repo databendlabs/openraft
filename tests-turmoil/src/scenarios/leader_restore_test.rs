@@ -78,7 +78,7 @@ fn leader_restart_preserves_entry_identity(restore: bool) {
     };
     for id in 1..=3 {
         register_node_storage(id, &cluster, &model, SEED + id);
-        spawn_host(&mut sim, id, config.clone(), cluster.clone(), SEED, nodes.clone());
+        spawn_host(&mut sim, id, config.clone(), cluster.clone(), SEED, nodes.clone(), 0);
     }
 
     let armed = Arc::new(Mutex::new(None));

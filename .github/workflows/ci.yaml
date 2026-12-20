@@ -436,7 +436,7 @@ jobs:
         shell: bash
         run: |
           cd tests-turmoil
-          cargo run --release --bin fuzz -- --iterations 5 --max-steps 10000 --storage lossy --reads mixed --one-way-cuts \
+          cargo run --release --bin fuzz -- --iterations 5 --max-steps 10000 --storage lossy --reads mixed --one-way-cuts --clock-drift 200 \
             --crash-file "$RUNNER_TEMP/turmoil-random.json" 2>&1 | tee "$RUNNER_TEMP/turmoil-random.log"
         env:
           RUST_LOG: info
@@ -480,7 +480,7 @@ jobs:
         shell: bash
         run: |
           cd tests-turmoil
-          cargo run --release --bin fuzz --features threshold-membership -- --iterations 5 --max-steps 10000 --storage lossy --reads mixed --one-way-cuts \
+          cargo run --release --bin fuzz --features threshold-membership -- --iterations 5 --max-steps 10000 --storage lossy --reads mixed --one-way-cuts --clock-drift 200 \
             --crash-file "$RUNNER_TEMP/turmoil-random.json" 2>&1 | tee "$RUNNER_TEMP/turmoil-random.log"
         env:
           RUST_LOG: info

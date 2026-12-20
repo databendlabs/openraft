@@ -47,7 +47,7 @@ jobs:
           # Run IDs grow by more than one per run, so each run and shard fuzzes seeds of its own.
           seed=$(( ${{ github.run_id }} * 1000 + ${{ matrix.shard }} * 250 ))
           cargo run --release --bin fuzz "${features[@]}" -- --seed "$seed" --iterations 250 \
-            --max-steps 10000 --storage lossy --reads mixed --one-way-cuts \
+            --max-steps 10000 --storage lossy --reads mixed --one-way-cuts --clock-drift 200 \
             --crash-file "$RUNNER_TEMP/fuzz-crash.json" 2>&1 | tee "$RUNNER_TEMP/fuzz.log"
         env:
           RUST_BACKTRACE: full

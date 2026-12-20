@@ -42,6 +42,7 @@ A deposed leader reports itself leader until it learns of its successor, so in t
 
 - Network chaos: partitions, holds, per-link latency spikes (jitter), per-link loss, global fail-rate, repair.
 - One-way cuts, with `--one-way-cuts`: at half of the network chaos events, one link, every link into a node, or every link out of it, the leader half of the time, drops the messages of one direction, so that a link passes requests and drops replies, or the reverse. A global repair and the liveness phase heal them. The cuts come from an RNG stream of their own, so a seed without the flag runs as before it existed. CI and `make detsim` pass the flag. The fuzzer never calls turmoil's `repair_oneway()`, which marks a held link healthy but leaves its held messages undelivered.
+- Clock drift, with `--clock-drift PPM`: each node's clock runs up to `PPM` parts per million fast or slow, drawn per node from an RNG stream of its own. `src/drift.rs` wraps the runtime of the type config: a node reads its own clock from `Instant::now()`, and its sleeps and timeouts last as long as its clock says, from each start of the node. openraft compares instants only within one process, so the drift is a rate, with no offset. Without the flag, no node runs in a drift scope, and every seed runs as before it existed. CI and `make detsim` pass `--clock-drift 200`: a small drift, as `LeaseRead` assumes.
 - Process chaos: node crashes with short or long outages (long outages force snapshot-based catch-up).
 - Trigger ops on random nodes: `elect` (with/without Pre-Vote), `snapshot`, `purge_log`, `transfer_leader`, and `compact` (snapshot then purge-to-snapshot, biased toward the leader — on an idle leader this purges the log to its tip).
 - Membership churn: grow/shrink between 3 and 7 voters, reusing removed nodes, with demotion (`retain=true`) and full removal; a failed change retries the same plan after a cooldown.
@@ -68,7 +69,7 @@ CI and `make detsim` pass `--storage lossy`, so every seed flushes asynchronousl
 
 Each detsim CI job also replays the seeds of `failed-seeds.txt` for its membership type, with `replay-failed-seeds.sh`; `make detsim-replay` runs both. The list starts with seed 812 (`--reproduce 812 --max-steps 10000 --storage lossy`), which reproduced a restored leader reusing log id `T1-N1.90` for a different entry. This replay and the scenario test `restored_leader_preserves_entry_identity` guard against #2167. When a detsim job fails, CI uploads the test log, the fuzzer logs and each fuzzer's `--crash-file` JSON as a workflow artifact.
 
-Each night, `.github/workflows/fuzz.yml` runs 1,000 new seeds per membership type with `--max-steps 10000 --storage lossy --reads mixed --one-way-cuts`, in four shards of 250 seeds, and uploads the log and crash file of a failed shard. A shard stops at its first failure. `ci-failure-report.yml` opens an issue for it, which quotes the failed seed, its violations and the reproduce command. Once the bug is fixed, add the seed to `failed-seeds.txt`, so that PR CI replays it.
+Each night, `.github/workflows/fuzz.yml` runs 1,000 new seeds per membership type with `--max-steps 10000 --storage lossy --reads mixed --one-way-cuts --clock-drift 200`, in four shards of 250 seeds, and uploads the log and crash file of a failed shard. A shard stops at its first failure. `ci-failure-report.yml` opens an issue for it, which quotes the failed seed, its violations and the reproduce command. Once the bug is fixed, add the seed to `failed-seeds.txt`, so that PR CI replays it.
 
 ## Invariants Checked
 
@@ -153,6 +154,8 @@ The harness was validated by re-introducing a fixed bug and confirming detection
 
 The read paths of `--reads mixed` were checked the same way, on seeds 5000–5999 with `--max-steps 10000 --storage lossy`. A follower read that returns before the follower applies the read log id fails 676 of the 1,000 seeds. A lease that lasts 100 times `leader_lease`, so that a deposed leader keeps serving lease reads, fails 17 of them: a stale lease read needs a deposed leader that still believes it leads while its successor acknowledges writes, and few seeds produce one. With `--reads index`, neither bug fails any of 100 seeds.
 
+A drift as large as ±90% (`--clock-drift 900000`) made no read stale in seeds 5000–5999, although a leader whose clock runs slow keeps its lease longer than its followers wait. In 100 of those seeds, 22 lease reads went to a deposed leader that still reported itself leader, and its lease had run out for 21 of them. The fuzzer rarely isolates a slow-clocked leader while its successor acknowledges writes, so it cannot show that `LeaseRead` depends on bounded drift.
+
 ## Running the Fuzzer
 
 ```bash
@@ -172,6 +175,7 @@ Every membership change then also picks a random write size, and some changes se
 | `--max-steps`  | 100000         | Safety-phase length in ticks; liveness phases run after            |
 | `--crash-file` | —              | Where to write crash info                                          |
 | `--storage`    | `durable`      | Storage faults: drawn from each seed (`seeded`), none (`durable`, as before they existed), or always lossy (`lossy`, what CI and `make detsim` run) |
+| `--clock-drift` | 0             | Run each node's clock up to this many parts per million fast or slow (CI and `make detsim` pass 200); see [Chaos and operations](#chaos-and-operations) |
 | `--one-way-cuts` | off          | Also cut links in one direction, as CI and `make detsim` do; see [Chaos and operations](#chaos-and-operations) |
 | `--reads`      | `index`        | Read paths: `ReadIndex` on the leader only (`index`, as before the others existed), or also `LeaseRead` and follower reads, sent to any node that reports itself leader (`mixed`, what CI and `make detsim` run); see [Read paths](#read-paths) |
 

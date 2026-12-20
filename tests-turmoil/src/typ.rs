@@ -73,7 +73,7 @@ openraft::declare_raft_types!(
         Node = Node,
         Membership = Membership,
         MembershipEdit = MembershipEdit,
-        AsyncRuntime = openraft_rt::deterministic_rng::DeterministicRng<openraft_rt_tokio::TokioRuntime>,
+        AsyncRuntime = crate::drift::DriftingClock,
 );
 
 pub type Raft = openraft::Raft<TypeConfig, std::sync::Arc<crate::store::StateMachine>>;

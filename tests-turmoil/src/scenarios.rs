@@ -92,6 +92,7 @@ fn learner_added_while_partitioned_catches_up_from_fully_purged_leader() {
             cluster.clone(),
             SEED,
             initial_nodes.clone(),
+            0,
         );
     }
 
