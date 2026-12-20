@@ -9,6 +9,7 @@ use openraft_memstore::TypeConfig;
 
 use crate::fixtures::RaftRouter;
 use crate::fixtures::log_id;
+use crate::fixtures::poll_until;
 use crate::fixtures::ut_harness;
 
 /// With `LogsSinceLast(1)`, an automatic snapshot attempt that completes or is refused is not
@@ -50,15 +51,13 @@ async fn snapshot_policy_logs_since_last_one() -> Result<()> {
         log_index += 1;
         router.wait(&0).applied_index(Some(log_index), "write one log").await?;
 
-        TypeConfig::timeout(Duration::from_secs(5), async {
-            while attempts() == before {
-                TypeConfig::sleep(Duration::from_millis(1)).await;
-            }
-        })
-        .await?;
+        let attempted = async || attempts() != before;
+        let what = "a snapshot attempt after the new commit";
+        poll_until(Duration::from_millis(1), Duration::from_secs(5), what, attempted).await?;
         let refused = attempts();
         assert_eq!(before + 1, refused, "the new commit permits exactly one attempt");
 
+        tracing::info!("let 500 ms pass, in which a repeated build would be attempted");
         TypeConfig::sleep(Duration::from_millis(500)).await;
         assert_eq!(refused, attempts(), "a refused build was repeated at the same position");
     }

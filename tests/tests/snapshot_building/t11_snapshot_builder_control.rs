@@ -12,6 +12,7 @@ use openraft_memstore::TypeConfig;
 
 use crate::fixtures::RaftRouter;
 use crate::fixtures::log_id;
+use crate::fixtures::poll_until;
 use crate::fixtures::ut_harness;
 
 /// Test that state machine can refuse to build a snapshot.
@@ -260,13 +261,9 @@ async fn sm_refuse_with_logs_since_last_policy() -> Result<()> {
     );
     {
         let (_, sm) = router.get_storage_handle(&0)?;
-        TypeConfig::timeout(Duration::from_secs(5), async {
-            while sm.try_create_snapshot_builder_count.load(Ordering::Relaxed) == 0 {
-                TypeConfig::sleep(Duration::from_millis(1)).await;
-            }
-        })
-        .await
-        .context("the state machine is asked for a snapshot builder")?;
+        let asked = async || sm.try_create_snapshot_builder_count.load(Ordering::Relaxed) > 0;
+        let what = "the state machine to be asked for a snapshot builder";
+        poll_until(Duration::from_millis(1), Duration::from_secs(5), what, asked).await?;
     }
 
     let first_count = take_snapshot_builder_count(&router, 0)?;
@@ -282,7 +279,7 @@ async fn sm_refuse_with_logs_since_last_policy() -> Result<()> {
     // Reset counter after applying logs to isolate the idle period
     take_snapshot_builder_count(&router, 0)?;
 
-    // Apply a small write to trigger routine actions during the idle period
+    tracing::info!("stay idle for 300 ms, then write one log, which runs the routine actions");
     TypeConfig::sleep(Duration::from_millis(300)).await;
     let written = router.client_request_many(0, "0", 1).await?;
     log_index += written.count;

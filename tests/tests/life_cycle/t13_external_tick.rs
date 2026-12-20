@@ -83,6 +83,7 @@ async fn external_tick_sends_due_heartbeat() -> Result<()> {
             .wait(timeout())
             .metrics(|m| followers_acked_since(m, now), "followers acked the heartbeat")
             .await?;
+        tracing::info!("let 100 ms pass, in which a heartbeat for each missed interval would be sent");
         TypeConfig::sleep(Duration::from_millis(100)).await;
         assert_eq!(before + 2, rpc_count(&router, RpcKind::AppendEntries));
     }
@@ -142,6 +143,7 @@ async fn external_tick_starts_election_after_timeout() -> Result<()> {
 
         TypeConfig::sleep(Duration::from_millis(1100)).await;
         n1.trigger().tick().await?;
+        tracing::info!("let 100 ms pass, in which a campaign would send vote requests");
         TypeConfig::sleep(Duration::from_millis(100)).await;
 
         let metrics = n1.metrics().borrow_watched().clone();

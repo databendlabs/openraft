@@ -100,6 +100,7 @@ async fn storage_error_stops_replication() -> Result<()> {
         assert_eq!(Err(expected), metrics.running_state);
     }
 
+    tracing::info!("let 800 ms pass, in which a retried replication would send its request");
     TypeConfig::sleep(Duration::from_millis(800)).await;
     assert!(
         !sent_malformed.load(Ordering::SeqCst),

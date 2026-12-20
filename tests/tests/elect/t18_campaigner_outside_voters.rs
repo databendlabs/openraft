@@ -74,6 +74,7 @@ async fn campaigner_outside_voters_runs_pre_vote() -> Result<()> {
         assert_eq!((2, 1, rejection), responses[0]);
 
         let election_timeout_max = Duration::from_millis(n2.config().election_timeout_max);
+        tracing::info!("let two election timeouts pass, in which node 2 would raise its term");
         TypeConfig::sleep(election_timeout_max * 2).await;
 
         let metrics = n2.metrics().borrow_watched().clone();
@@ -176,6 +177,7 @@ async fn leadership_transfers_to_campaigner_outside_voters() -> Result<()> {
             .await?;
 
         let election_timeout_max = Duration::from_millis(voter.config().election_timeout_max);
+        tracing::info!("let two election timeouts pass, in which node 1 would change its vote");
         TypeConfig::sleep(election_timeout_max * 2).await;
 
         let metrics = voter.metrics().borrow_watched().clone();

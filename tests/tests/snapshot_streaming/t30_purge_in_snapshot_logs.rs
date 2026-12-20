@@ -77,8 +77,9 @@ async fn purge_in_snapshot_logs() -> Result<()> {
         leader.wait(timeout()).snapshot(log_id(1, 0, log_index), "building 2nd snapshot").await?;
     }
 
-    // There may be a cached append-entries request that already loads log 10..15 from the store,
-    // just before building snapshot.
+    tracing::info!(
+        "let 2 s pass, in which replication to node 1 fails a request that read logs 10..15 just before the snapshot purged them"
+    );
     TypeConfig::sleep(Duration::from_millis(2_000)).await;
 
     tracing::info!(

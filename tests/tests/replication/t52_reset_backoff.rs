@@ -215,6 +215,7 @@ async fn transfer_leader_resets_target_backoff_by_default() -> Result<()> {
             n0.trigger().transfer_leader(2).await?;
 
             if reset_backoff_on_transfer_leader == Some(false) {
+                tracing::info!("let 1 s pass, in which a reset backoff would let node-2 catch up");
                 TypeConfig::sleep(Duration::from_millis(1_000)).await;
 
                 let n2_metrics = n2.metrics();

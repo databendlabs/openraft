@@ -27,6 +27,7 @@ async fn enable_heartbeat() -> Result<()> {
 
     for _i in 0..3 {
         let now = TypeConfig::now();
+        tracing::info!("let 500 ms pass, in which heartbeats reach every follower");
         TypeConfig::sleep(Duration::from_millis(500)).await;
 
         for node_id in [1, 2, 3] {

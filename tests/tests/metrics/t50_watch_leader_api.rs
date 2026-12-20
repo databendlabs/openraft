@@ -233,7 +233,7 @@ async fn on_cluster_leader_change_api() -> Result<()> {
         .state(ServerState::Leader, "wait for node 1 to become leader")
         .await?;
 
-    // Give some time for any potential callback to be invoked
+    tracing::info!("let 100 ms pass, in which a callback of the closed handle would run");
     TypeConfig::sleep(Duration::from_millis(100)).await;
 
     tracing::info!("--- verify no new events after handle closed");

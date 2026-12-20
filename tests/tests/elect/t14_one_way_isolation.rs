@@ -68,17 +68,12 @@ async fn inbound_heartbeats_prevent_election_when_outbound_rpcs_fail() -> Result
         let heartbeat_at = TypeConfig::now();
         n0.trigger().heartbeat().await?;
 
-        let mut heartbeat_received = false;
-        for _ in 0..20 {
-            let last_modified = router.with_raft_state(1, |state| state.vote_last_modified()).await?;
-            if last_modified > Some(heartbeat_at) {
-                heartbeat_received = true;
-                break;
-            }
-
-            TypeConfig::sleep(Duration::from_millis(50)).await;
-        }
-        assert!(heartbeat_received, "node 1 must receive the forced heartbeat");
+        n1.wait(Some(WAIT_TIMEOUT))
+            .metrics(
+                |metrics| metrics.last_leader_contact.is_some_and(|contact| contact.into_inner() > heartbeat_at),
+                "node 1 receives the forced heartbeat",
+            )
+            .await?;
     }
 
     tracing::info!(

@@ -70,6 +70,8 @@ mod network;
 mod network_delay;
 mod node;
 pub use node::Node;
+mod poll;
+pub use poll::poll_until;
 mod post_hook;
 mod pre_hook;
 pub mod rpc_error_type;

@@ -67,6 +67,7 @@ async fn build_then_run() -> Result<()> {
         })
         .await?;
 
+        tracing::info!("let 400 ms pass, in which a worker would run the request");
         TypeConfig::sleep(Duration::from_millis(400)).await;
         let invoked_before_run = invoked.load(Ordering::SeqCst);
         assert!(!invoked_before_run);
@@ -83,6 +84,7 @@ async fn build_then_run() -> Result<()> {
         worker_result?;
         let invoked_after_run = invoked.load(Ordering::SeqCst);
         assert!(invoked_after_run);
+        tracing::info!("let 400 ms pass, in which node 0 would elect itself if elections were on");
         TypeConfig::sleep(Duration::from_millis(400)).await;
         let server_state = node.metrics().borrow_watched().state;
         assert_ne!(ServerState::Leader, server_state);

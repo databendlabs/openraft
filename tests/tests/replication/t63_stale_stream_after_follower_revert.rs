@@ -192,8 +192,9 @@ async fn stale_stream_after_follower_revert_gives_way() -> Result<()> {
     {
         let sent = appends_to_1.load(Ordering::Relaxed);
 
-        // The replication task delivers commit 16, which no request has carried yet, with one
-        // entry-less request. A stream that went on would send one every few milliseconds.
+        tracing::info!(
+            "let 200 ms pass: the replication task delivers commit 16, which no request has carried yet, with one entry-less request, and a stream that went on would send one every few milliseconds"
+        );
         TypeConfig::sleep(Duration::from_millis(200)).await;
         let sent_later = appends_to_1.load(Ordering::Relaxed) - sent;
         assert!(

@@ -314,8 +314,9 @@ async fn pre_vote_rejection_with_higher_vote_catches_up_requester() -> Result<()
 
     tracing::info!("--- isolate node 0 so node 1 cannot assemble a Pre-Vote quorum");
     router.set_network_error(0, true);
-    // Drain delayed AppendEntries heartbeats from node 0; one arriving during node 1's Pre-Vote
-    // would reset `pre_candidate` and make node 1 ignore node 2's response.
+    tracing::info!(
+        "let delayed heartbeats from node 0 arrive: one that arrived during node 1's Pre-Vote would reset `pre_candidate`, and node 1 would ignore node 2's response"
+    );
     TypeConfig::sleep(Duration::from_millis(config.election_timeout_max * 2)).await;
 
     tracing::info!("--- move node 2 to a higher vote");

@@ -26,6 +26,7 @@ async fn heartbeat_reject_vote() -> Result<()> {
     let mut router = RaftRouter::new(config)?;
 
     let now = TypeConfig::now();
+    tracing::info!("let the clock move past `now`, so that a later vote renewal is after it");
     TypeConfig::sleep(Duration::from_millis(1)).await;
 
     let log_index = router.new_cluster([0, 1, 2], [3]).await?;
@@ -44,6 +45,7 @@ async fn heartbeat_reject_vote() -> Result<()> {
             .await?;
 
         let now = TypeConfig::now();
+        tracing::info!("let 700 ms pass, in which heartbeats renew node 1's vote");
         TypeConfig::sleep(Duration::from_millis(700)).await;
 
         let m = vote_modified_time.clone();
@@ -76,6 +78,7 @@ async fn heartbeat_reject_vote() -> Result<()> {
     tracing::info!(log_index, "--- disable heartbeat, vote request will be granted");
     {
         node0.runtime_config().heartbeat(false);
+        tracing::info!("let 1500 ms pass without heartbeats, so that node 1's lease runs out");
         TypeConfig::sleep(Duration::from_millis(1500)).await;
 
         router.wait(&1).applied_index(Some(log_index), "no log is written").await?;

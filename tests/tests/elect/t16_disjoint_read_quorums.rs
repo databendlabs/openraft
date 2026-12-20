@@ -83,6 +83,7 @@ async fn standard_leader_ids_need_a_read_and_a_write_quorum() -> Result<()> {
         cluster.raft(2).wait(timeout()).vote(Vote::new(1, 1), "node 2 votes for node 1").await?;
         cluster.raft(3).wait(timeout()).vote(Vote::new(1, 4), "node 3 votes for node 4").await?;
 
+        tracing::info!("let 500 ms pass, in which a candidate would become leader");
         StdConfig::sleep(Duration::from_millis(500)).await;
 
         for node_id in [1, 4] {

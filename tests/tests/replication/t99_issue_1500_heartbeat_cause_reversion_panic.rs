@@ -118,7 +118,7 @@ async fn t99_issue_1500_heartbeat_cause_reversion_panic() -> anyhow::Result<()> 
 
     tracing::info!(%next_log_id, "--- send a heartbeat while node 2 lacks the committed entry, and hold the reply");
     let heartbeat_at = {
-        // Every RPC to node 2 so far was sent before `heartbeat_at`.
+        tracing::info!("let the clock move, so that every RPC to node 2 so far was sent before `heartbeat_at`");
         TypeConfig::sleep(Duration::from_millis(1)).await;
         let heartbeat_at = TypeConfig::now();
         leader.trigger().heartbeat().await?;

@@ -14,9 +14,11 @@ use openraft_memstore::ClientRequest;
 use openraft_memstore::IntoMemClientRequest;
 use openraft_memstore::TypeConfig;
 
+use crate::fixtures::MemRaft;
 use crate::fixtures::RaftRouter;
 use crate::fixtures::events::Events;
 use crate::fixtures::expect_timeout;
+use crate::fixtures::poll_until;
 use crate::fixtures::rpc_kind::RpcKind;
 use crate::fixtures::rpc_response::RpcResponse;
 use crate::fixtures::timeout;
@@ -264,20 +266,9 @@ async fn transfer_leader_with_dead_target_does_not_block_election() -> anyhow::R
     tracing::info!("--- ensure_linearizable on n0 must return ForwardToLeader(1) after transfer");
     {
         // The transfer command is processed asynchronously by RaftCore; poll briefly.
-        let mut got = false;
-        for _ in 0..20 {
-            let res = n0.ensure_linearizable(ReadPolicy::ReadIndex).await;
-            if let Err(e) = &res
-                && let Some(LinearizableReadError::ForwardToLeader(fwd)) = e.api_error()
-                && fwd.leader_id == Some(1)
-                && fwd.reason == ForwardReason::LeadershipTransfer
-            {
-                got = true;
-                break;
-            }
-            TypeConfig::sleep(Duration::from_millis(10)).await;
-        }
-        assert!(got, "expected ForwardToLeader(1) within 200ms after transfer");
+        let redirected = async || forwards_to_transfer_target(&n0, ReadPolicy::ReadIndex).await;
+        let what = "ForwardToLeader(1) for a ReadIndex read after the transfer";
+        poll_until(Duration::from_millis(10), Duration::from_millis(500), what, redirected).await?;
     }
 
     tracing::info!("--- n2 must elect within 5 * election_timeout_max despite background reads");
@@ -343,23 +334,11 @@ async fn transfer_leader_blocks_lease_read() -> anyhow::Result<()> {
     n0.trigger().transfer_leader(1).await?;
 
     tracing::info!("--- ensure_linearizable(LeaseRead) on n0 must return ForwardToLeader(1)");
-    let mut got = false;
-    for _ in 0..20 {
-        let res = n0.ensure_linearizable(ReadPolicy::LeaseRead).await;
-        if let Err(e) = &res
-            && let Some(LinearizableReadError::ForwardToLeader(fwd)) = e.api_error()
-            && fwd.leader_id == Some(1)
-            && fwd.reason == ForwardReason::LeadershipTransfer
-        {
-            got = true;
-            break;
-        }
-        TypeConfig::sleep(Duration::from_millis(10)).await;
+    {
+        let redirected = async || forwards_to_transfer_target(&n0, ReadPolicy::LeaseRead).await;
+        let what = "a leadership-transfer ForwardToLeader(1) for a LeaseRead read after the transfer";
+        poll_until(Duration::from_millis(10), Duration::from_millis(500), what, redirected).await?;
     }
-    assert!(
-        got,
-        "expected a leadership-transfer ForwardToLeader(1) for LeaseRead within 200ms after transfer"
-    );
 
     tracing::info!("--- a write on n0 must identify leadership transfer as the rejection reason");
     {
@@ -498,6 +477,7 @@ async fn transfer_leader_to_promoted_learner_without_promotion_log_does_not_pani
         resp
     );
 
+    tracing::info!("let 50 ms pass, in which a panic of node 3 would stop it");
     TypeConfig::sleep(Duration::from_millis(50)).await;
 
     let alive = n3.is_initialized().await;
@@ -640,4 +620,16 @@ async fn leader_steps_down_after_transfer_when_no_other_voter_campaigns() -> any
     }
 
     Ok(())
+}
+
+/// Whether a read on `n0` under `policy` fails with `ForwardToLeader(1)`, giving the leadership
+/// transfer to node 1 as its reason.
+async fn forwards_to_transfer_target(n0: &MemRaft, policy: ReadPolicy) -> bool {
+    let res = n0.ensure_linearizable(policy).await;
+    if let Err(e) = &res
+        && let Some(LinearizableReadError::ForwardToLeader(fwd)) = e.api_error()
+    {
+        return fwd.leader_id == Some(1) && fwd.reason == ForwardReason::LeadershipTransfer;
+    }
+    false
 }

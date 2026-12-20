@@ -45,6 +45,7 @@ async fn client_write_requires_valid_quorum_lease() -> Result<()> {
     log_index += 1;
     n0.wait(timeout()).log_index(Some(log_index), "pending write appended").await?;
 
+    tracing::info!("let the leader lease run out while nodes 1 and 2 are unreachable");
     TypeConfig::sleep(Duration::from_millis(config.election_timeout_max)).await;
 
     let rejected = TypeConfig::timeout(

@@ -89,6 +89,9 @@ async fn client_reads() -> Result<()> {
         node.runtime_config().tick(false);
         node.runtime_config().elect(false);
     }
+    tracing::info!(
+        "with ticks and elections off, let an election timeout pass, so that only its deadline ends the read below"
+    );
     TypeConfig::sleep(Duration::from_millis(config.election_timeout_max)).await;
 
     router.set_network_error(2, true);
@@ -457,10 +460,6 @@ async fn ensure_linearizable_with_lease_read() -> Result<()> {
     let leader = router.leader().expect("leader not found");
     assert_eq!(leader, 0, "expected leader to be node 0, got {}", leader);
 
-    // There may be some ongoing replication requests that sending the commit log ID.
-    //Wait for them to finish.
-    TypeConfig::sleep(Duration::from_millis(300)).await;
-
     let leader_handle = router.get_raft_handle(&leader).unwrap();
 
     tracing::info!("--- testing LeaseRead policy");
@@ -483,7 +482,7 @@ async fn ensure_linearizable_with_lease_read() -> Result<()> {
             before, after
         );
 
-        // LeaseRead fails immediately after the lease expires.
+        tracing::info!("let the leader lease run out; LeaseRead then fails at once");
         TypeConfig::sleep(Duration::from_millis(config.election_timeout_max)).await;
         let rst = leader_handle.get_read_linearizer(ReadPolicy::LeaseRead).await;
         let got = expect_quorum_not_enough(rst.unwrap_err());
@@ -549,6 +548,7 @@ async fn linearizer_waits_for_periodic_heartbeat_when_immediate_heartbeat_disabl
     let expected_leader_id = metrics.vote.leader_id().to_committed();
     let expected_applied = metrics.last_applied;
 
+    tracing::info!("let the leader lease run out, so that the read waits for a heartbeat");
     TypeConfig::sleep(Duration::from_millis(config.election_timeout_max)).await;
 
     let rpc_count_before = router.get_rpc_count();

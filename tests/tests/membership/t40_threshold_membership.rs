@@ -136,6 +136,7 @@ where
         cluster.raft(4).wait(timeout()).vote(vote.clone(), "node 4 votes for node 3").await?;
         cluster.raft(5).wait(timeout()).vote(vote, "node 5 votes for node 3").await?;
 
+        tracing::info!("let 500 ms pass, in which node 3 would become leader");
         C::sleep(Duration::from_millis(500)).await;
 
         let raft = cluster.raft(3);
@@ -268,6 +269,7 @@ async fn sizes_only_change_passes_through_joint_config() -> Result<()> {
         for node_id in 1..=3 {
             cluster.raft(node_id).wait(timeout()).log_index(Some(4), "store y").await?;
         }
+        tracing::info!("let 500 ms pass, in which y would commit");
         AdvConfig::sleep(Duration::from_millis(500)).await;
 
         let raft = cluster.raft(1);

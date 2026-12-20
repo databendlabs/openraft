@@ -3,7 +3,6 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use anyhow::Context;
 use anyhow::Result;
 use openraft::Config;
 use openraft::errors::RPCError;
@@ -12,6 +11,7 @@ use openraft::type_config::TypeConfigExt;
 use openraft_memstore::TypeConfig;
 
 use crate::fixtures::RaftRouter;
+use crate::fixtures::poll_until;
 use crate::fixtures::rpc_kind::RpcKind;
 use crate::fixtures::ut_harness;
 
@@ -78,13 +78,9 @@ async fn backoff_cleared_after_success_in_stream() -> Result<()> {
     router.client_request_many(0, "trigger", 1).await?;
 
     tracing::info!("--- wait for the replication task to consume both injected errors");
-    TypeConfig::timeout(Duration::from_secs(5), async {
-        while failures_remaining.load(Ordering::SeqCst) > 0 {
-            TypeConfig::sleep(Duration::from_millis(1)).await;
-        }
-    })
-    .await
-    .context("both injected errors are consumed")?;
+    let consumed = async || failures_remaining.load(Ordering::SeqCst) == 0;
+    let what = "both injected errors to be consumed";
+    poll_until(Duration::from_millis(1), Duration::from_secs(5), what, consumed).await?;
 
     let n: u64 = 10;
     tracing::info!("--- write {} entries and time commit latency", n);

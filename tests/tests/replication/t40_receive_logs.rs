@@ -95,6 +95,7 @@ async fn replication_respects_receive_logs() -> Result<()> {
             .await?;
 
         let heartbeat_interval = Duration::from_millis(leader.config().heartbeat_interval);
+        tracing::info!("let two heartbeat intervals pass, in which nodes 2, 4 and 5 would receive entries");
         TypeConfig::sleep(heartbeat_interval * 2).await;
         for node_id in [2, 4, 5] {
             let metrics = cluster.raft(node_id).metrics().borrow_watched().clone();
@@ -139,6 +140,7 @@ async fn replication_respects_receive_logs() -> Result<()> {
         }
 
         let heartbeat_interval = Duration::from_millis(leader.config().heartbeat_interval);
+        tracing::info!("let two heartbeat intervals pass, in which nodes 3 and 6 would receive entries");
         TypeConfig::sleep(heartbeat_interval * 2).await;
         for node_id in [3, 6] {
             let applied = cluster.applied(node_id);

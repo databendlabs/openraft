@@ -42,6 +42,7 @@ async fn elect_on_leader_is_ignored() -> Result<()> {
     n0.trigger().elect(false).await?;
     n0.trigger().elect(true).await?;
 
+    tracing::info!("let 500 ms pass, in which an election would finish");
     TypeConfig::sleep(Duration::from_millis(500)).await;
 
     tracing::info!("--- node 0 is still the leader of the same term");

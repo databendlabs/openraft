@@ -171,13 +171,16 @@ router.wait(&node_id).applied_index(Some(log_index), "write one log").await?;
 outer timeout. `ut_harness` bounds each test to 120 seconds; set
 `OPENRAFT_TEST_TIMEOUT_SECS` to a positive integer to change that limit.
 Use `fixtures::expect_timeout(result)?` for negative metric observations, so
-node shutdown fails the case instead of satisfying the observation.
+node shutdown fails the case instead of satisfying the observation. For a
+condition that no metric shows, such as a counter of the test store or the
+reply of an API call, use `fixtures::poll_until()`.
 
-Sleep only to show that something does not happen. A `TypeConfig::sleep()`
-followed by an assertion that the term did not grow, or that the node is
-still the leader, is the one correct use. Await everything a case expects to
-happen with `wait()` instead, because a sleep long enough to be safe on a
-loaded CI runner also slows down every green run.
+Sleep only to let time pass: to show that something does not happen, or to
+let a lease or a backoff run out. A `TypeConfig::sleep()` followed by an
+assertion that the term did not grow, or that the node is still the leader, is
+the typical use. Say why in a `tracing::info!` before the sleep. Await
+everything a case expects to happen with `wait()` instead, because a sleep
+long enough to be safe on a loaded CI runner also slows down every green run.
 
 
 ## Fault injection
