@@ -1,0 +1,61 @@
+name: fuzz
+
+# The turmoil fuzzer over 1,000 new seeds per membership type each night, in shards of 250 seeds
+# on runners of their own. ci-failure-report.yml reports each failed shard as an issue, which
+# quotes the failed seed and the command that reproduces it. Once the bug is fixed, add the seed
+# to tests-turmoil/failed-seeds.txt, which PR CI replays.
+on:
+  schedule: [cron: '10 3 * * *']
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: Fuzz (${{ matrix.membership }}, shard ${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    strategy:
+      fail-fast: false
+      matrix:
+        membership: [default, threshold]
+        shard: [0, 1, 2, 3]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          # See the `detsim` job of ci.yaml for both settings.
+          cache-workspaces: tests-turmoil
+          rustflags: ""
+
+      - name: Run 250 seeds
+        shell: bash
+        run: |
+          cd tests-turmoil
+          features=()
+          if [ "${{ matrix.membership }}" = threshold ]; then
+            features=(--features threshold-membership)
+          fi
+          # Run IDs grow by more than one per run, so each run and shard fuzzes seeds of its own.
+          seed=$(( ${{ github.run_id }} * 1000 + ${{ matrix.shard }} * 250 ))
+          cargo run --release --bin fuzz "${features[@]}" -- --seed "$seed" --iterations 250 \
+            --max-steps 10000 --storage lossy --reads mixed \
+            --crash-file "$RUNNER_TEMP/fuzz-crash.json" 2>&1 | tee "$RUNNER_TEMP/fuzz.log"
+        env:
+          RUST_BACKTRACE: full
+
+      - name: Upload the failure evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-${{ matrix.membership }}-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/fuzz*
+          if-no-files-found: ignore

@@ -84,6 +84,23 @@ test('a log yields its error lines, without timestamps, colors or repeats', () =
   ]);
 });
 
+test('a fuzzer log yields the failed seed, its violations and the reproduce command', () => {
+  const log = [
+    '2026-12-20T03:30:00.1Z --- Iteration 96 (seed: 5095, nodes: 5, fail_rate: 0.10%, chaos: true) ---',
+    '2026-12-20T03:30:00.2Z === FAILED at iteration 96 (seed: 5095) ===',
+    '2026-12-20T03:30:00.3Z   reads: Mixed',
+    '2026-12-20T03:30:00.4Z Violations:',
+    '2026-12-20T03:30:00.5Z   - Step 9238: StaleRead: key=key-15 acked at T2-N5.71, later read observed None',
+    '2026-12-20T03:30:00.6Z REPRODUCE WITH:',
+    '2026-12-20T03:30:00.7Z   cargo run --bin fuzz -- --reproduce 5095 --max-steps 10000 --storage lossy --reads mixed',
+  ].join('\n');
+  assert.deepEqual(report.errorLines(log), [
+    '=== FAILED at iteration 96 (seed: 5095) ===',
+    '  - Step 9238: StaleRead: key=key-15 acked at T2-N5.71, later read observed None',
+    '  cargo run --bin fuzz -- --reproduce 5095 --max-steps 10000 --storage lossy --reads mixed',
+  ]);
+});
+
 test('a report quotes at most 20 error lines', () => {
   const log = Array.from({ length: 30 }, (_, i) => `E: failure ${i}`).join('\n');
   assert.equal(report.errorLines(log).length, 20);
@@ -133,8 +150,8 @@ test('a manual dispatch reports the run that it names', async () => {
   assert.equal(written.created.length, 1);
 });
 
-test('only failed runs of full-ci and jepsen on main are reported', () => {
-  assert.match(workflow, /^    workflows: \[full-ci, jepsen\]\n    types: \[completed\]$/m);
+test('only failed runs of full-ci, jepsen and fuzz on main are reported', () => {
+  assert.match(workflow, /^    workflows: \[full-ci, jepsen, fuzz\]\n    types: \[completed\]$/m);
   assert.match(workflow, /github.event.workflow_run.conclusion == 'failure'/);
   assert.match(workflow, /github.event.workflow_run.head_branch == 'main'/);
   assert.match(workflow, /^  issues: write$/m);

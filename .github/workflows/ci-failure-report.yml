@@ -1,18 +1,18 @@
 name: ci-failure-report
 
-# No pull request waits for the runs of `full-ci` and `jepsen` on `main`, so their failures went
-# unseen. For each job that fails in such a run, open an issue with the `ci-failure` label, or
+# No pull request waits for the runs of `full-ci`, `jepsen` and `fuzz` on `main`, so their
+# failures went unseen. For each job that fails in such a run, open an issue with the `ci-failure` label, or
 # add the failure to the job's open issue; see scripts/ci-failure-report.cjs. A person closes it.
 # A cancelled run, such as a pending run that a newer push replaced, reports nothing.
 on:
   workflow_run:
-    workflows: [full-ci, jepsen]
+    workflows: [full-ci, jepsen, fuzz]
     types: [completed]
   # Report a past run by its ID, such as a failure from before this workflow existed.
   workflow_dispatch:
     inputs:
       run_id:
-        description: The ID of a failed run of full-ci or jepsen
+        description: The ID of a failed run of full-ci, jepsen or fuzz
         required: true
 
 permissions:

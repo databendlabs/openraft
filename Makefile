@@ -244,15 +244,20 @@ detsim:
 detsim-threshold:
 	cd tests-turmoil && cargo run --bin fuzz --features threshold-membership -- $(DETSIM_ARGS)
 
+# Replay every seed of tests-turmoil/failed-seeds.txt, with each membership type, as CI does.
+detsim-replay:
+	tests-turmoil/replay-failed-seeds.sh default
+	tests-turmoil/replay-failed-seeds.sh threshold
+
 # Read-only checks of message timing that `verify` does not run, as CI runs
 # them: the integration tests with a 30 ms network send delay, then the
-# simulations of the `detsim` jobs, a replay of seed 812 and `DETSIM_ARGS` with
-# the default membership type, then `DETSIM_ARGS` with `ThresholdMembership`.
+# simulations of the `detsim` jobs: the replays of the seeds that failed before,
+# and `DETSIM_ARGS` with each membership type.
 # The release builds keep debug assertions, see `tests-turmoil/Cargo.toml`. Run
 # it before pushing a change to replication or the network path.
 verify-timing:
 	OPENRAFT_NETWORK_SEND_DELAY=30 cargo test -p tests
-	cd tests-turmoil && cargo run --release --bin fuzz -- --reproduce 812 --max-steps 10000 --storage lossy
+	$(MAKE) detsim-replay
 	cd tests-turmoil && cargo run --release --bin fuzz -- $(DETSIM_ARGS)
 	cd tests-turmoil && cargo run --release --bin fuzz --features threshold-membership -- $(DETSIM_ARGS)
 
