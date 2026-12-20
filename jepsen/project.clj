@@ -7,10 +7,14 @@
                  [org.clojure/tools.cli "1.4.256"]
                  [jepsen "0.3.12-SNAPSHOT"]
                  [cheshire "5.6.3"]]
-  :mirrors {"central" {:name "central"
-                       :url "https://repo.maven.apache.org/maven2/"}}
-  ;; A second host lets resolution recover when Central fails from a CI runner.
-  :repositories [["central-google" {:url "https://maven-central.storage-download.googleapis.com/maven2/"
+  ;; Maven Central's own hosts have failed from CI runners: repo1.maven.org
+  ;; answered 403, and repo.maven.apache.org hung about 30 s per artifact,
+  ;; which ran `lein deps` past the 30-minute Jepsen job timeout. Fetch
+  ;; Central's artifacts from Google's mirror, and fall back to
+  ;; repo.maven.apache.org when the mirror fails.
+  :mirrors {"central" {:name "central-google"
+                       :url "https://maven-central.storage-download.googleapis.com/maven2/"}}
+  :repositories [["central-apache" {:url "https://repo.maven.apache.org/maven2/"
                                     :snapshots false}]]
   :jvm-opts ["-Djava.awt.headless=true"
              "-server"]
