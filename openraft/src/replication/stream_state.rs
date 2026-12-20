@@ -448,15 +448,22 @@ where
         let first = logs.first().map(|ent| ent.ref_log_id()).unwrap();
         let last = logs.last().map(|ent| ent.log_id()).unwrap();
 
-        debug_assert!(
-            logs.len() <= (end - start) as usize,
-            "expect logs ⊆ [{}..{}) but got {} entries, first: {}, last: {}",
-            start,
-            end,
-            logs.len(),
-            first,
-            last
-        );
+        // The request pairs `prev` with these entries, so they must be the contiguous run
+        // `[start, last]` inside `[start, end)`. Otherwise the follower would append them with a
+        // gap or overlap. A reader that breaks this is broken: fail the read, which is fatal.
+        let contiguous = logs.iter().zip(start..).all(|(ent, index)| ent.index() == index);
+        if !contiguous || last.index() >= end {
+            let err = C::err_from_string(format!(
+                "log reader returned {} entries [{}, {}] for the range [{}, {}): expect a contiguous run starting at {}",
+                logs.len(),
+                first,
+                last,
+                start,
+                end,
+                start,
+            ));
+            return Err(StorageError::read_logs(err));
+        }
 
         let r = LogIdRange::new(rng.prev.clone(), Some(last));
         Ok(Some((logs, r)))
