@@ -22,7 +22,7 @@ clap               = { version = "4.1.11", features = ["derive", "env"] }
 criterion          = { version = "0.8.2", features = ["html_reports"] }
 derive_more        = { version = "2.1.1", features = ["std", "from", "try_into", "display"] }
 display-more       = { version = "0.2.8" }
-itertools          = { version = "0.15" }
+itertools          = { version = "0.16" }
 futures            = { version = "0.3" }
 futures-channel    = { version = "0.3" }
 futures-util       = { version = "0.3" }
