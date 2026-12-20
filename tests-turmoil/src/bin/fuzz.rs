@@ -111,6 +111,8 @@ struct DerivedConfig {
     storage_crash_interval: u64,
     /// Which read paths the read client takes.
     reads: ReadsMode,
+    /// Whether network chaos also cuts links in one direction; see [`cut_one_way`].
+    one_way_cuts: bool,
 }
 
 /// Which read paths an iteration takes.
@@ -139,7 +141,7 @@ enum StorageMode {
 }
 
 impl DerivedConfig {
-    fn from_seed(seed: u64, max_steps: u64, storage_mode: StorageMode, reads: ReadsMode) -> Self {
+    fn from_seed(seed: u64, max_steps: u64, storage_mode: StorageMode, reads: ReadsMode, one_way_cuts: bool) -> Self {
         let mut rng = StdRng::seed_from_u64(seed);
         let heartbeat_interval = 50 + rng.random_range(0..100);
         let election_timeout_min = heartbeat_interval * rng.random_range(2..4);
@@ -195,6 +197,7 @@ impl DerivedConfig {
             storage: StorageModel::baseline(),
             storage_crash_interval: 0,
             reads,
+            one_way_cuts,
         }
         .with_storage(seed, storage_mode)
     }
@@ -293,7 +296,8 @@ impl std::fmt::Display for DerivedConfig {
         writeln!(f, "  pre_liveness_quiet_ticks: {}", self.pre_liveness_quiet_ticks)?;
         writeln!(f, "  storage: {}", self.storage)?;
         writeln!(f, "  storage_crash_interval: {}", self.storage_crash_interval)?;
-        write!(f, "  reads: {:?}", self.reads)
+        writeln!(f, "  reads: {:?}", self.reads)?;
+        write!(f, "  one_way_cuts: {}", self.one_way_cuts)
     }
 }
 
@@ -330,6 +334,11 @@ struct FuzzConfig {
     /// `LeaseRead` and follower reads
     #[arg(long, value_enum, default_value = "index")]
     reads: ReadsMode,
+
+    /// Also cut links in one direction, so that a link passes requests and drops replies, or the
+    /// reverse
+    #[arg(long)]
+    one_way_cuts: bool,
 }
 
 /// Quiet default so fuzz throughput is not bounded by log formatting.
@@ -352,7 +361,13 @@ fn main() {
         println!("Seed: {seed}, Max steps: {}", config.max_steps);
         println!(
             "\n{}\n======================================\n",
-            DerivedConfig::from_seed(seed, config.max_steps, config.storage, config.reads)
+            DerivedConfig::from_seed(
+                seed,
+                config.max_steps,
+                config.storage,
+                config.reads,
+                config.one_way_cuts
+            )
         );
         (seed, 1)
     } else {
@@ -375,6 +390,7 @@ fn main() {
         config.crash_file,
         config.storage,
         config.reads,
+        config.one_way_cuts,
     );
 }
 
@@ -420,6 +436,11 @@ fn reads_arg(mode: ReadsMode) -> &'static str {
     }
 }
 
+/// The `--one-way-cuts` argument that reproduces a run.
+fn one_way_cuts_arg(one_way_cuts: bool) -> &'static str {
+    if one_way_cuts { " --one-way-cuts" } else { "" }
+}
+
 /// The `--storage` argument that reproduces a run.
 fn storage_arg(mode: StorageMode) -> &'static str {
     match mode {
@@ -439,9 +460,10 @@ fn report_failure(
     println!("\n{derived}\n\n{result}");
     println!("REPRODUCE WITH:");
     println!(
-        "  cargo run --bin fuzz{FEATURE_ARGS} -- --reproduce {iteration_seed} --max-steps {max_steps}{}{}",
+        "  cargo run --bin fuzz{FEATURE_ARGS} -- --reproduce {iteration_seed} --max-steps {max_steps}{}{}{}",
         storage_arg(storage_mode),
-        reads_arg(derived.reads)
+        reads_arg(derived.reads),
+        one_way_cuts_arg(derived.one_way_cuts)
     );
 }
 
@@ -466,12 +488,13 @@ fn write_crash_file(
         "config": serde_json::to_value(config).unwrap(),
         "reproduce": {
             "command": format!(
-                "cargo run --bin fuzz{} -- --reproduce {} --max-steps {}{}{} --crash-file {}",
+                "cargo run --bin fuzz{} -- --reproduce {} --max-steps {}{}{}{} --crash-file {}",
                 FEATURE_ARGS,
                 iteration_seed,
                 max_steps,
                 storage_arg(storage_mode),
                 reads_arg(config.reads),
+                one_way_cuts_arg(config.one_way_cuts),
                 path
             ),
             "iteration_seed": iteration_seed,
@@ -490,6 +513,7 @@ fn run_fuzz_loop(
     crash_file: Option<String>,
     storage_mode: StorageMode,
     reads_mode: ReadsMode,
+    one_way_cuts: bool,
 ) {
     let running = setup_ctrlc();
     let mut iteration = 0u64;
@@ -502,7 +526,7 @@ fn run_fuzz_loop(
         }
 
         let iteration_seed = base_seed.wrapping_add(iteration);
-        let derived = DerivedConfig::from_seed(iteration_seed, max_steps, storage_mode, reads_mode);
+        let derived = DerivedConfig::from_seed(iteration_seed, max_steps, storage_mode, reads_mode, one_way_cuts);
 
         println!(
             "--- Iteration {} (seed: {}, nodes: {}, fail_rate: {:.2}%, chaos: {}, leader_restore: {}, storage: {}) ---",
@@ -584,14 +608,22 @@ fn run_fuzz_loop(
 
 struct NetworkChaos {
     rng: StdRng,
+    /// Draws the one-way cuts under `--one-way-cuts`, so that `rng` draws the same values either
+    /// way.
+    one_way_rng: Option<StdRng>,
     next_step: u64,
 }
 
 impl NetworkChaos {
-    fn new(seed: u64) -> Self {
+    fn new(seed: u64, one_way_cuts: bool) -> Self {
         let mut rng = StdRng::seed_from_u64(seed);
         let next_step = rng.random_range(1000..5000);
-        Self { rng, next_step }
+        let one_way_rng = one_way_cuts.then(|| StdRng::seed_from_u64(seed.wrapping_add(500)));
+        Self {
+            rng,
+            one_way_rng,
+            next_step,
+        }
     }
 
     fn maybe_apply(
@@ -607,6 +639,9 @@ impl NetworkChaos {
         }
 
         apply_network_chaos(sim, &mut self.rng, max_nodes, derived, cluster_state);
+        if let Some(rng) = &mut self.one_way_rng {
+            cut_one_way(sim, rng, max_nodes, cluster_state);
+        }
         self.next_step = steps + self.rng.random_range(1000..5000);
     }
 }
@@ -985,6 +1020,34 @@ fn heal_network(sim: &mut turmoil::Sim, max_nodes: u64, derived: &DerivedConfig)
         }
     }
     restore_link_quality(sim, max_nodes, derived, true);
+}
+
+/// Half of the time, cut links in one direction, so that a link passes requests and drops replies,
+/// or the reverse: one link, every link into a node, or every link out of it. The node is the
+/// leader half of the time.
+///
+/// The global repair of [`apply_network_chaos`] and the heal of the liveness phase undo a cut,
+/// because `repair()` heals both directions. The fuzzer never calls `repair_oneway()`: on a held
+/// link, it marks the direction healthy but leaves the held messages undelivered.
+fn cut_one_way(sim: &mut turmoil::Sim, rng: &mut StdRng, max_nodes: u64, cluster_state: &Mutex<ClusterState>) {
+    if !rng.random_bool(0.5) {
+        return;
+    }
+    let leader = cluster_state.lock().unwrap().find_leader_id();
+    let node = match leader {
+        Some(leader) if rng.random_bool(0.5) => leader,
+        _ => rng.random_range(1..=max_nodes),
+    };
+    let others = (1..=max_nodes).filter(|other| *other != node);
+    match rng.random_range(0..3) {
+        0 => {
+            let others: Vec<_> = others.collect();
+            let other = others[rng.random_range(0..others.len())];
+            sim.partition_oneway(host_name(node), host_name(other));
+        }
+        1 => others.for_each(|other| sim.partition_oneway(host_name(other), host_name(node))),
+        _ => others.for_each(|other| sim.partition_oneway(host_name(node), host_name(other))),
+    }
 }
 
 fn apply_network_chaos(
@@ -1952,7 +2015,9 @@ fn run_single_iteration(
         );
     }
 
-    let mut network_chaos = derived.enable_chaos.then(|| NetworkChaos::new(iteration_seed.wrapping_add(1000)));
+    let mut network_chaos = derived
+        .enable_chaos
+        .then(|| NetworkChaos::new(iteration_seed.wrapping_add(1000), derived.one_way_cuts));
 
     sim.client("workload-driver", driver_loop(driver_queue.clone(), history.clone()));
     sim.client(
@@ -2223,7 +2288,7 @@ mod tests {
     fn cancelled_iteration_is_not_a_completed_pass() {
         let seed = 812;
         let max_steps = 10_000;
-        let derived = DerivedConfig::from_seed(seed, max_steps, StorageMode::Durable, ReadsMode::Index);
+        let derived = DerivedConfig::from_seed(seed, max_steps, StorageMode::Durable, ReadsMode::Index, false);
 
         tracing::info!(seed, "Stop before the first simulation tick");
         {
@@ -2240,7 +2305,7 @@ mod tests {
     fn healing_removes_latency_that_exceeds_the_rpc_deadline() -> turmoil::Result {
         const PORT: u16 = 9000;
         let seed = 1793981583026315633;
-        let mut derived = DerivedConfig::from_seed(seed, 10000, StorageMode::Lossy, ReadsMode::Index);
+        let mut derived = DerivedConfig::from_seed(seed, 10000, StorageMode::Lossy, ReadsMode::Index, false);
         derived.min_message_latency_ms = derived.heartbeat_interval;
         derived.max_message_latency_ms = derived.heartbeat_interval;
         let latency = Duration::from_millis(derived.heartbeat_interval);

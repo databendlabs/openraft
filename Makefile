@@ -235,7 +235,7 @@ test-turmoil-default:
 test-turmoil-threshold:
 	cd tests-turmoil && cargo test --lib --bin fuzz --features threshold-membership
 
-DETSIM_ARGS ?= --iterations 5 --max-steps 10000 --storage lossy --reads mixed
+DETSIM_ARGS ?= --iterations 5 --max-steps 10000 --storage lossy --reads mixed --one-way-cuts
 
 detsim:
 	cd tests-turmoil && cargo run --bin fuzz -- $(DETSIM_ARGS)

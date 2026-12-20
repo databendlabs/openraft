@@ -41,6 +41,7 @@ A deposed leader reports itself leader until it learns of its successor, so in t
 ### Chaos and operations
 
 - Network chaos: partitions, holds, per-link latency spikes (jitter), per-link loss, global fail-rate, repair.
+- One-way cuts, with `--one-way-cuts`: at half of the network chaos events, one link, every link into a node, or every link out of it, the leader half of the time, drops the messages of one direction, so that a link passes requests and drops replies, or the reverse. A global repair and the liveness phase heal them. The cuts come from an RNG stream of their own, so a seed without the flag runs as before it existed. CI and `make detsim` pass the flag. The fuzzer never calls turmoil's `repair_oneway()`, which marks a held link healthy but leaves its held messages undelivered.
 - Process chaos: node crashes with short or long outages (long outages force snapshot-based catch-up).
 - Trigger ops on random nodes: `elect` (with/without Pre-Vote), `snapshot`, `purge_log`, `transfer_leader`, and `compact` (snapshot then purge-to-snapshot, biased toward the leader — on an idle leader this purges the log to its tip).
 - Membership churn: grow/shrink between 3 and 7 voters, reusing removed nodes, with demotion (`retain=true`) and full removal; a failed change retries the same plan after a cooldown.
@@ -67,7 +68,7 @@ CI and `make detsim` pass `--storage lossy`, so every seed flushes asynchronousl
 
 Each detsim CI job also replays the seeds of `failed-seeds.txt` for its membership type, with `replay-failed-seeds.sh`; `make detsim-replay` runs both. The list starts with seed 812 (`--reproduce 812 --max-steps 10000 --storage lossy`), which reproduced a restored leader reusing log id `T1-N1.90` for a different entry. This replay and the scenario test `restored_leader_preserves_entry_identity` guard against #2167. When a detsim job fails, CI uploads the test log, the fuzzer logs and each fuzzer's `--crash-file` JSON as a workflow artifact.
 
-Each night, `.github/workflows/fuzz.yml` runs 1,000 new seeds per membership type with `--max-steps 10000 --storage lossy --reads mixed`, in four shards of 250 seeds, and uploads the log and crash file of a failed shard. A shard stops at its first failure. `ci-failure-report.yml` opens an issue for it, which quotes the failed seed, its violations and the reproduce command. Once the bug is fixed, add the seed to `failed-seeds.txt`, so that PR CI replays it.
+Each night, `.github/workflows/fuzz.yml` runs 1,000 new seeds per membership type with `--max-steps 10000 --storage lossy --reads mixed --one-way-cuts`, in four shards of 250 seeds, and uploads the log and crash file of a failed shard. A shard stops at its first failure. `ci-failure-report.yml` opens an issue for it, which quotes the failed seed, its violations and the reproduce command. Once the bug is fixed, add the seed to `failed-seeds.txt`, so that PR CI replays it.
 
 ## Invariants Checked
 
@@ -171,6 +172,7 @@ Every membership change then also picks a random write size, and some changes se
 | `--max-steps`  | 100000         | Safety-phase length in ticks; liveness phases run after            |
 | `--crash-file` | —              | Where to write crash info                                          |
 | `--storage`    | `durable`      | Storage faults: drawn from each seed (`seeded`), none (`durable`, as before they existed), or always lossy (`lossy`, what CI and `make detsim` run) |
+| `--one-way-cuts` | off          | Also cut links in one direction, as CI and `make detsim` do; see [Chaos and operations](#chaos-and-operations) |
 | `--reads`      | `index`        | Read paths: `ReadIndex` on the leader only (`index`, as before the others existed), or also `LeaseRead` and follower reads, sent to any node that reports itself leader (`mixed`, what CI and `make detsim` run); see [Read paths](#read-paths) |
 
 Environment variables:
