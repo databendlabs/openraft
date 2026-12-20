@@ -5,7 +5,8 @@
 //! The calls keep to what Openraft does: entries are appended after the last log ID, a truncation
 //! keeps every committed and purged entry, a purge removes only committed entries unless it passes
 //! the last log ID as a snapshot install does, and neither the vote nor the committed log ID goes
-//! back.
+//! back. A call may also close the store and open it again with [`StoreBuilder::reopen`], after
+//! which the store must read back every call that returned before.
 
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -25,6 +26,7 @@ use proptest::bool::weighted;
 use proptest::collection::vec;
 use proptest::prop_assert_eq;
 use proptest::prop_oneof;
+use proptest::strategy::Just;
 use proptest::strategy::Strategy;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::Config;
@@ -73,6 +75,8 @@ enum Call {
     },
     /// Save a committed log ID at or after the last one.
     SaveCommitted(u8),
+    /// Close the store and open it again from its data, with [`StoreBuilder::reopen`].
+    Reopen,
 }
 
 /// A call, and the start and length that pick the range of log indexes to read after it.
@@ -93,6 +97,7 @@ fn call() -> impl Strategy<Value = Call> {
         1 => past_end.prop_map(|(new_leader, by)| Call::PurgePastEnd { new_leader, by }),
         1 => vote.prop_map(|(term_bump, node_id, committed)| Call::SaveVote { term_bump, node_id, committed }),
         2 => any::<u8>().prop_map(Call::SaveCommitted),
+        1 => Just(Call::Reopen),
     ]
 }
 
@@ -257,6 +262,7 @@ where
             model.committed = Some(committed.clone());
             store.save_committed(Some(committed)).await
         }
+        Call::Reopen => unreachable!("the caller reopens the store, which needs the builder"),
     }
 }
 
@@ -372,12 +378,15 @@ where
 
     async fn log_store_matches_the_model(builder: &B, steps: Vec<Step>) -> Result<(), TestCaseError> {
         let built = builder.build().await;
-        let (_guard, mut store, _sm) = built.map_err(|e| TestCaseError::fail(format!("build a store: {e}")))?;
+        let (guard, mut store, _sm) = built.map_err(|e| TestCaseError::fail(format!("build a store: {e}")))?;
 
         let mut model = Model::<C>::new();
         for (i, step) in steps.iter().enumerate() {
             let at = |why: String| TestCaseError::fail(format!("step {i}, {:?}: {why}", step.call));
-            make_call(&mut store, &mut model, &step.call).await.map_err(|e| at(e.to_string()))?;
+            match step.call {
+                Call::Reopen => store = builder.reopen(&guard, store).await.map_err(|e| at(e.to_string()))?,
+                _ => make_call(&mut store, &mut model, &step.call).await.map_err(|e| at(e.to_string()))?,
+            }
             let read = model.read_range(step.read);
             check(&mut store, &mut model, &read).await.map_err(|e| at(reason(e)))?;
         }

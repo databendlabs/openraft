@@ -52,6 +52,17 @@ impl StoreBuilder<TypeConfig, RocksLogStore<TypeConfig>, Arc<MemStateMachine>, T
 
         Ok((temp_dir, log_store, sm))
     }
+
+    /// Drops the store, which releases the DB lock once the last handle drops, and opens the DB
+    /// again.
+    async fn reopen(
+        &self,
+        temp_dir: &TempDir,
+        log_store: RocksLogStore<TypeConfig>,
+    ) -> Result<RocksLogStore<TypeConfig>, StorageError<TypeConfig>> {
+        drop(log_store);
+        RocksLogStore::open(temp_dir.path()).map_err(|e| StorageError::read(TypeConfig::err_from_error(&e)))
+    }
 }
 
 #[test]

@@ -1,4 +1,5 @@
 use openraft_macros::add_async_trait;
+use openraft_macros::since;
 
 use crate::RaftTypeConfig;
 use crate::StorageError;
@@ -32,4 +33,19 @@ where
     /// Build a new, empty [`RaftLogStorage`] and [`RaftStateMachine`], independent of those of
     /// every other call, and the guard that keeps their resources alive.
     async fn build(&self) -> Result<(G, LS, SM), StorageError<C>>;
+
+    /// Close `log_store` and open it again from the data it wrote, as a restart of the node does.
+    ///
+    /// `guard` is the one that [`build`](StoreBuilder::build) returned with `log_store`. The model
+    /// test of the [`Suite`](crate::testing::log::Suite) reopens a store between its calls, and
+    /// requires the reopened store to read back every call that returned before: the entries,
+    /// the purge boundary, the vote, and the committed log ID if the store saves it.
+    ///
+    /// The default returns `log_store` as it is, for a store that has nothing to reopen from, such
+    /// as one in memory.
+    #[since(version = "0.10.3")]
+    async fn reopen(&self, guard: &G, log_store: LS) -> Result<LS, StorageError<C>> {
+        let _ = guard;
+        Ok(log_store)
+    }
 }

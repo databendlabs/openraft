@@ -39,6 +39,15 @@ impl StoreBuilder<TypeConfig, FjallLogStore<TypeConfig>, Arc<MemStateMachine>, T
 
         Ok((temp_dir, log_store, sm))
     }
+
+    async fn reopen(
+        &self,
+        temp_dir: &TempDir,
+        log_store: FjallLogStore<TypeConfig>,
+    ) -> Result<FjallLogStore<TypeConfig>, StorageError<TypeConfig>> {
+        drop(log_store);
+        FjallLogStore::open(temp_dir.path()).map_err(|e| StorageError::read(TypeConfig::err_from_error(&e)))
+    }
 }
 
 #[test]

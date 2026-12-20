@@ -43,6 +43,16 @@ impl StoreBuilder<TypeConfig, WalLogStore<TypeConfig>, Arc<MemStateMachine>, Tem
 
         Ok((temp_dir, log_store, sm))
     }
+
+    async fn reopen(
+        &self,
+        temp_dir: &TempDir,
+        log_store: WalLogStore<TypeConfig>,
+    ) -> Result<WalLogStore<TypeConfig>, StorageError<TypeConfig>> {
+        drop(log_store);
+        let dir = temp_dir.path().display().to_string();
+        WalLogStore::open(dir).map_err(|e| StorageError::read(TypeConfig::err_from_error(&e)))
+    }
 }
 
 #[test]
