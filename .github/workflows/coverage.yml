@@ -1,20 +1,45 @@
 name: Unit test coverage
+
+# Coveralls reports the coverage of `main` and of each release branch, and the change that a pull
+# request makes to it. The report merges the tests of the workspace with those of two crates
+# outside it: `rt-tokio`, which runs the runtime `Suite`, and `tests-turmoil`, whose scenario tests
+# and a short fuzz run drive openraft through crashes and partitions. The code of `tests-turmoil`
+# itself is left out of the report.
+#
+# cargo-llvm-cov instruments only the members of the workspace it runs in, and reports only their
+# binaries. So the runs of rt-tokio and tests-turmoil name the crates they measure with
+# `--dep-coverage`, and the report adds their binaries with `--object`, which needs cargo-llvm-cov
+# 0.9.3 or later.
 on:
   push:
     branches:
       - "release-*"
       - "main"
+  pull_request:
+
+concurrency:
+  group: coverage-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   coverage:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # One target directory for all three manifests, so that `cargo llvm-cov report` merges the
+      # profiles of every run.
+      CARGO_LLVM_COV_TARGET_DIR: ${{ github.workspace }}/target/llvm-cov-target
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
+          # Branch coverage, `--branch`, needs nightly.
           toolchain: nightly
           components: llvm-tools-preview
+          # See the `detsim` job of ci.yaml: tests-turmoil takes `--cfg tokio_unstable` from its own
+          # .cargo/config.toml, which RUSTFLAGS would override.
+          rustflags: ""
 
 
       - name: Install cargo-llvm-cov
@@ -25,12 +50,64 @@ jobs:
         run: cargo install cargo-expand
 
 
-      - name: Generate coverage report
+      - name: Run the tests of the workspace
         # To test with all features:
-        # run: cargo llvm-cov --all-features --workspace --lcov --output-path lcov.info
-        run: cargo llvm-cov --workspace --lcov --output-path lcov.info
+        # run: cargo llvm-cov --no-report --branch --all-features --workspace
+        run: |
+          cargo llvm-cov clean --workspace
+          cargo llvm-cov --no-report --branch --workspace
         env:
           RUST_TEST_THREADS: 2
+
+
+      - name: Run the runtime Suite of rt-tokio
+        # The Suite is in openraft-rt, a dependency of rt-tokio.
+        run: cargo llvm-cov --no-report --branch --manifest-path rt-tokio/Cargo.toml --dep-coverage openraft-rt
+
+
+      - name: Run the tests and a short fuzz run of tests-turmoil
+        working-directory: tests-turmoil
+        run: |
+          deps=openraft,openraft-membership,openraft-rt,openraft-rt-tokio
+          cargo llvm-cov --no-report --branch --lib --dep-coverage "$deps"
+          cargo llvm-cov run --no-report --branch --bin fuzz --dep-coverage "$deps" -- --seed 1 --iterations 10 \
+            --max-steps 10000 --storage lossy --reads mixed --one-way-cuts --clock-drift 200
+
+
+      - name: Generate the coverage report
+        run: |
+          # A restored cache may hold test binaries of earlier builds: take the newest of each.
+          objects=(--object "$CARGO_LLVM_COV_TARGET_DIR/debug/fuzz")
+          for name in openraft_rt_tokio tests_turmoil; do
+            object=$(find "$CARGO_LLVM_COV_TARGET_DIR/debug" -type f -perm -u+x -name "$name-*" -printf '%T@ %p\n' \
+              | sort -n | tail -n 1 | cut -d' ' -f2-)
+            if [ -z "$object" ]; then
+              echo "::error::no test binary of $name in $CARGO_LLVM_COV_TARGET_DIR/debug"
+              exit 1
+            fi
+            objects+=(--object "$object")
+          done
+          args=(--branch "${objects[@]}" --ignore-filename-regex 'tests-turmoil/')
+          cargo llvm-cov report "${args[@]}" --lcov --output-path lcov.info
+          cargo llvm-cov report "${args[@]}" --json --summary-only --output-path summary.json
+
+
+      - name: Summarize branch coverage of core and engine
+        run: |
+          {
+            echo "| Directory | Lines covered | Branches covered |"
+            echo "| --- | --- | --- |"
+            for dir in openraft/src/core openraft/src/engine; do
+              jq -r --arg dir "/$dir/" '
+                [.data[0].files[] | select(.filename | contains($dir)) | .summary] as $s
+                | ($s | map(.lines.count) | add) as $lines
+                | ($s | map(.lines.covered) | add) as $lines_covered
+                | ($s | map(.branches.count) | add) as $branches
+                | ($s | map(.branches.covered) | add) as $branches_covered
+                | "| `\($dir)` | \($lines_covered) of \($lines) | \($branches_covered) of \($branches) |"
+              ' summary.json
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
 
 
       - name: Upload to Coveralls
