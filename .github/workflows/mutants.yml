@@ -1,0 +1,147 @@
+name: mutants
+
+# Mutation testing of the core modules that .cargo/mutants.toml names. A pull request tests the
+# mutants on the lines it changes, and lists the ones that no test kills in its job summary, without
+# failing. Each week, every mutant runs, in shards, and the report job fails while any mutant
+# survives, so that ci-failure-report.yml reports the survivors. A survivor is fixed by a test that
+# kills it, or accepted with its reason in the `exclude_re` of .cargo/mutants.toml.
+on:
+  pull_request:
+    paths:
+      - 'openraft/src/engine/**'
+      - 'openraft/src/raft_state/**'
+      - 'openraft/src/progress/**'
+      - 'openraft/src/replication/**'
+      - 'openraft/src/vote/**'
+      - 'openraft/src/membership/**'
+      - 'openraft/src/storage/**'
+      - 'membership/src/**'
+      - '.cargo/mutants.toml'
+      - '.github/workflows/mutants.yml'
+  schedule: [cron: '0 4 * * 0']
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  in-diff:
+    name: Mutants in the diff
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          # A mutant that only raises a warning must still build.
+          rustflags: ""
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants
+
+      - name: Test the mutants on the changed lines
+        shell: bash
+        run: |
+          git diff "origin/${{ github.base_ref }}...HEAD" > "$RUNNER_TEMP/pr.diff"
+          # Exit code 2 means a mutant survived, and 3 that one timed out: both are reported below.
+          status=0
+          cargo mutants --in-diff "$RUNNER_TEMP/pr.diff" --cap-lints=true --jobs 2 \
+            --output "$RUNNER_TEMP" || status=$?
+          if [ "$status" -ne 0 ] && [ "$status" -ne 2 ] && [ "$status" -ne 3 ]; then
+            exit "$status"
+          fi
+
+      - name: Report the survivors
+        if: success() || failure()
+        shell: bash
+        run: scripts/mutants-report.sh "$RUNNER_TEMP/mutants.out" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the results
+        if: success() || failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutants-in-diff
+          path: ${{ runner.temp }}/mutants.out
+          if-no-files-found: ignore
+
+  shard:
+    name: Mutants (shard ${{ matrix.shard }})
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          rustflags: ""
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants
+
+      - name: Test one shard of the mutants
+        shell: bash
+        run: |
+          status=0
+          cargo mutants --shard ${{ matrix.shard }}/16 --cap-lints=true --jobs 2 \
+            --output "$RUNNER_TEMP" || status=$?
+          if [ "$status" -ne 0 ] && [ "$status" -ne 2 ] && [ "$status" -ne 3 ]; then
+            exit "$status"
+          fi
+
+      - name: Upload the results
+        if: success() || failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutants-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/mutants.out
+          if-no-files-found: ignore
+
+  report:
+    name: Mutants report
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    needs: shard
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mutants-shard-*
+          path: ${{ runner.temp }}/shards
+
+      - name: Report the survivors
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/all"
+          for outcome in caught missed timeout unviable; do
+            cat "$RUNNER_TEMP"/shards/*/"$outcome.txt" 2>/dev/null | sort > "$RUNNER_TEMP/all/$outcome.txt" || true
+          done
+          scripts/mutants-report.sh "$RUNNER_TEMP/all" >> "$GITHUB_STEP_SUMMARY"
+          shards=$(ls -d "$RUNNER_TEMP"/shards/*/ 2>/dev/null | wc -l)
+          if [ "$shards" -ne 16 ]; then
+            echo "::error::only $shards of 16 shards reported their mutants"
+            exit 1
+          fi
+          # Each survivor becomes an error line, which ci-failure-report.yml quotes.
+          survivors=0
+          while read -r mutant; do
+            echo "::error::survived: $mutant"
+            survivors=$((survivors + 1))
+          done < "$RUNNER_TEMP/all/missed.txt"
+          [ "$survivors" -eq 0 ]

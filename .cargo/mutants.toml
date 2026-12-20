@@ -1,0 +1,27 @@
+# cargo-mutants configuration for `.github/workflows/mutants.yml`.
+
+# The core modules: a pull request tests the mutants on the lines it changes in them, and the
+# weekly run tests them all.
+examine_globs = [
+    "openraft/src/engine/**",
+    "openraft/src/raft_state/**",
+    "openraft/src/progress/**",
+    "openraft/src/replication/**",
+    "openraft/src/vote/**",
+    "openraft/src/membership/**",
+    "openraft/src/storage/**",
+    "membership/src/**",
+]
+
+# The unit tests of the mutated crate, which test these modules directly, keep a mutant to seconds:
+# the integration tests of `tests` take minutes for each one.
+additional_cargo_test_args = ["--lib"]
+
+# Build the code behind the `serde` feature too, which both crates have: a mutant in code that
+# is not built survives every test.
+additional_cargo_args = ["--features", "serde"]
+
+# Accepted survivors: mutants that no test should kill, each with its reason. A regex matches the
+# mutant's name, as `cargo mutants --list` prints it.
+exclude_re = [
+]

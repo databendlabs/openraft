@@ -150,8 +150,8 @@ test('a manual dispatch reports the run that it names', async () => {
   assert.equal(written.created.length, 1);
 });
 
-test('only failed runs of full-ci, jepsen and fuzz on main are reported', () => {
-  assert.match(workflow, /^    workflows: \[full-ci, jepsen, fuzz\]\n    types: \[completed\]$/m);
+test('only failed runs of full-ci, jepsen, fuzz and mutants on main are reported', () => {
+  assert.match(workflow, /^    workflows: \[full-ci, jepsen, fuzz, mutants\]\n    types: \[completed\]$/m);
   assert.match(workflow, /github.event.workflow_run.conclusion == 'failure'/);
   assert.match(workflow, /github.event.workflow_run.head_branch == 'main'/);
   assert.match(workflow, /^  issues: write$/m);

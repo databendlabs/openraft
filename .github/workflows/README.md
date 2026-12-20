@@ -44,9 +44,28 @@ the `full-ci` label, and checks Jepsen-specific PR changes before merging.
 `fuzz.yml` runs the turmoil fuzzer over 1,000 new seeds per membership type
 daily at 03:10 UTC; see `tests-turmoil/README.md`.
 
+### Mutation testing
+
+`mutants.yml` runs [cargo-mutants](https://mutants.rs/) over the core modules
+that `.cargo/mutants.toml` names: `engine`, `raft_state`, `progress`,
+`replication`, `vote`, `membership` and `storage` of `openraft`, and the
+`membership` crate. Each mutant runs the unit tests of its crate, with the
+`serde` feature.
+
+- **Pull request:** a pull request that changes those modules tests the
+  mutants on its changed lines, and lists the ones that no test kills in its
+  job summary. A survivor does not fail the pull request.
+- **Weekly:** on Sundays at 04:00 UTC, and by hand, every mutant runs, in 16
+  shards. The `Mutants report` job lists the survivors in its summary, and
+  fails while any mutant survives, so that a failure report opens.
+
+Kill a survivor with a test, or accept it, with its reason, in the
+`exclude_re` list of `.cargo/mutants.toml`; an accepted mutant no longer runs.
+`cargo mutants --file 'openraft/src/vote/**'` runs one module locally.
+
 ### Failure reports
 
-No pull request waits for the runs of `full-ci`, `jepsen` and `fuzz` on `main`, so
+No pull request waits for the runs of `full-ci`, `jepsen`, `fuzz` and `mutants` on `main`, so
 `ci-failure-report.yml` reports their failures. For each job that fails in a
 scheduled, pushed or dispatched run on `main`, it opens an issue titled
 `CI failure: <workflow> / <job>` with the `ci-failure` label, which quotes the
