@@ -39,11 +39,13 @@ interval plus CI runtime; GitHub schedules may be delayed.
 Routine CI runs 25 test/check jobs, with no planning job. Full runs run 79 jobs,
 those 25 included, plus one small planning job. `jepsen.yml` runs its full
 scenarios on pushes to `main` and daily at 02:30 UTC, and checks
-Jepsen-specific PR changes before merging.
+Jepsen-specific PR changes before merging. `fuzz.yml` runs the turmoil fuzzer
+over 1,000 new seeds per membership type daily at 03:10 UTC; see
+`tests-turmoil/README.md`.
 
 ### Failure reports
 
-No pull request waits for the runs of `full-ci` and `jepsen` on `main`, so
+No pull request waits for the runs of `full-ci`, `jepsen` and `fuzz` on `main`, so
 `ci-failure-report.yml` reports their failures. For each job that fails in a
 scheduled, pushed or dispatched run on `main`, it opens an issue titled
 `CI failure: <workflow> / <job>` with the `ci-failure` label, which quotes the

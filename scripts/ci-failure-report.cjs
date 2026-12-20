@@ -4,9 +4,10 @@
 
 const LABEL = 'ci-failure';
 
-// A line of a job log that names an error: a panic, a failed test, a compiler or apt error, or
-// a step that GitHub marks as failed.
-const ERROR_LINE = /panicked at|^error(\[E\d+\])?: |^test .* FAILED$|##\[error\]|assertion .*failed|`Err` value|^E: |timed out/;
+// A line of a job log that names an error: a panic, a failed test, a compiler or apt error, a
+// step that GitHub marks as failed, or the failed seed, the violations and the reproduce command
+// of a fuzzer run.
+const ERROR_LINE = /panicked at|^error(\[E\d+\])?: |^test .* FAILED$|##\[error\]|assertion .*failed|`Err` value|^E: |timed out|^=== FAILED at iteration |^  - Step \d+: |^  cargo run --bin fuzz.* --reproduce /;
 
 // The most error lines that a report quotes, and the most characters of each.
 const MAX_LINES = 20;

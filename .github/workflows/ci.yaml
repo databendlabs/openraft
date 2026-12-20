@@ -423,13 +423,10 @@ jobs:
         shell: bash
         run: make test-turmoil-default 2>&1 | tee "$RUNNER_TEMP/turmoil-tests.log"
 
-      - name: Replay log ID reuse regression (seed 812)
+      - name: Replay the seeds that failed before
         if: success() || failure()
         shell: bash
-        run: |
-          cd tests-turmoil
-          cargo run --release --bin fuzz -- --reproduce 812 --max-steps 10000 --storage lossy \
-            --crash-file "$RUNNER_TEMP/turmoil-seed812.json" 2>&1 | tee "$RUNNER_TEMP/turmoil-seed812.log"
+        run: tests-turmoil/replay-failed-seeds.sh default "$RUNNER_TEMP/turmoil-replay"
         env:
           RUST_LOG: info
           RUST_BACKTRACE: full
@@ -469,6 +466,14 @@ jobs:
       - name: Run Turmoil unit and regression tests with ThresholdMembership
         shell: bash
         run: make test-turmoil-threshold 2>&1 | tee "$RUNNER_TEMP/turmoil-tests.log"
+
+      - name: Replay the seeds that failed before with ThresholdMembership
+        if: success() || failure()
+        shell: bash
+        run: tests-turmoil/replay-failed-seeds.sh threshold "$RUNNER_TEMP/turmoil-replay"
+        env:
+          RUST_LOG: info
+          RUST_BACKTRACE: full
 
       - name: Run deterministic simulation with ThresholdMembership
         if: success() || failure()

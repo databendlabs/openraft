@@ -65,7 +65,9 @@ A flush, its late report included, stays within a quarter of `heartbeat_interval
 
 CI and `make detsim` pass `--storage lossy`, so every seed flushes asynchronously and every crash drops unflushed writes. Storage-fault failures block CI, including the purge bugs tracked by [#2177](https://github.com/databendlabs/openraft/pull/2177) and invariant checks that assume lossless restarts. Until those checks allow for a restart that reloads less than the process had, the CLI default remains `durable`.
 
-The `detsim` CI job, which uses the default membership type, also replays seed 812 (`--reproduce 812 --max-steps 10000 --storage lossy`), which reproduced a restored leader reusing log id `T1-N1.90` for a different entry. This replay and the scenario test `restored_leader_preserves_entry_identity` guard against #2167. When a detsim job fails, CI uploads the test log, the fuzzer logs and each fuzzer's `--crash-file` JSON as a workflow artifact.
+Each detsim CI job also replays the seeds of `failed-seeds.txt` for its membership type, with `replay-failed-seeds.sh`; `make detsim-replay` runs both. The list starts with seed 812 (`--reproduce 812 --max-steps 10000 --storage lossy`), which reproduced a restored leader reusing log id `T1-N1.90` for a different entry. This replay and the scenario test `restored_leader_preserves_entry_identity` guard against #2167. When a detsim job fails, CI uploads the test log, the fuzzer logs and each fuzzer's `--crash-file` JSON as a workflow artifact.
+
+Each night, `.github/workflows/fuzz.yml` runs 1,000 new seeds per membership type with `--max-steps 10000 --storage lossy --reads mixed`, in four shards of 250 seeds, and uploads the log and crash file of a failed shard. A shard stops at its first failure. `ci-failure-report.yml` opens an issue for it, which quotes the failed seed, its violations and the reproduce command. Once the bug is fixed, add the seed to `failed-seeds.txt`, so that PR CI replays it.
 
 ## Invariants Checked
 
