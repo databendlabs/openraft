@@ -6,3 +6,4 @@ use tests::fixtures;
 
 mod t10_flush_completion;
 mod t10_save_committed;
+mod t20_restart_saves_recovered_vote;

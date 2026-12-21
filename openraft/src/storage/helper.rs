@@ -146,6 +146,15 @@ where
         // (and the replay endpoint) before changing either store.
         let required_log_id = last_applied.as_ref().max(snapshot_last_log_id).max(committed.as_ref());
         Self::validate_saved_vote(saved_vote.as_ref(), required_log_id)?;
+
+        // After a process crash, `read_vote()` may return a vote that `save_vote()` wrote but had
+        // not made durable: the OS page cache outlives the process. The engine starts with this
+        // vote counted as flushed and answers a re-sent vote request for it at once, so save it
+        // again first. Otherwise a power loss after the restart could drop a vote this node
+        // granted, and it could then grant the same term to another candidate.
+        if let Some(saved_vote) = &saved_vote {
+            self.log_store.save_vote(saved_vote).await.sto_write_vote()?;
+        }
         let vote = saved_vote.unwrap_or_else(|| VoteOf::<C>::new_with_default_term(self.id.clone().unwrap()));
 
         // For transient state machines: install persistent snapshot to restore state efficiently.
