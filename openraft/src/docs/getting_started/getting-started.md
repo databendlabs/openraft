@@ -694,7 +694,9 @@ and links the trait, protocol page, or test suite that defines it.
   against each other, because a reorder can lose committed data:
   [IO ordering in Raft][`docs::io-ordering`]. [`append()`], [`truncate_after()`]
   and [`purge()`] must also leave no hole in the log, because Raft examines only
-  the last log id.
+  the last log id. The order also spans a restart: when startup saves the vote
+  it read back, every log entry written before the crash must reach disk with
+  it, even if that entry is still only in the page cache.
 
 - **Storage conformance.** Run `Suite::test_all(builder)` from the
   [storage test suite][`LogSuite`] against the store the deployment actually

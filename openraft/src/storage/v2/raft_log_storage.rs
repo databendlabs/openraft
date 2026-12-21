@@ -73,6 +73,12 @@ where C: RaftTypeConfig
     /// that vote may have been written but not yet persisted. This call must persist the vote even
     /// if it equals the one already stored.
     ///
+    /// The same call is what makes the log read back on startup durable. Entries written before a
+    /// process crash may also be only in the page cache, and a follower acknowledges entries it
+    /// already holds without writing them again. As vote and log writes must not be reordered, once
+    /// this call returns, every log entry the store can read back must be on disk as well,
+    /// including entries written by the previous process.
+    ///
     /// [`StorageHelper::get_initial_state`]: `crate::storage::StorageHelper::get_initial_state`
     async fn save_vote(&mut self, vote: &VoteOf<C>) -> Result<(), io::Error>;
 

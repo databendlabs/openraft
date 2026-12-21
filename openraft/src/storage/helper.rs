@@ -152,6 +152,10 @@ where
         // vote counted as flushed and answers a re-sent vote request for it at once, so save it
         // again first. Otherwise a power loss after the restart could drop a vote this node
         // granted, and it could then grant the same term to another candidate.
+        //
+        // Log entries read back may likewise be only in the page cache, and a follower acknowledges
+        // entries it already holds without writing them. Vote and log writes must reach disk in
+        // order, so once this vote is durable, every entry written before it is durable as well.
         if let Some(saved_vote) = &saved_vote {
             self.log_store.save_vote(saved_vote).await.sto_write_vote()?;
         }
