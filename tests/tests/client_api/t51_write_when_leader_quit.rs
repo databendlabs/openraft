@@ -87,7 +87,7 @@ async fn write_when_leader_quit_and_log_revert() -> Result<()> {
     assert_eq!(
         message,
         "log entry discarded on leader change; commit status unknown; application must deduplicate \
-         retries; has to forward request to: Some(1), Some(())"
+         retries; has to forward request to: Some(1), Some(()), reason: NotLeader"
     );
 
     let forward = ForwardToLeader {

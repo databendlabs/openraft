@@ -276,7 +276,7 @@ async fn test_cluster_inner() -> Result<(), Box<dyn std::error::Error + Send + S
         Err(e) => {
             let s = e.to_string();
             let expect_err: String =
-                "has to forward request to: Some(1), Some(NodeInfo { raft_addr: \"127.0.0.1:32001\", data: \"127.0.0.1:31001\" })".to_string();
+                "has to forward request to: Some(1), Some(NodeInfo { raft_addr: \"127.0.0.1:32001\", data: \"127.0.0.1:31001\" }), reason: NotLeader".to_string();
 
             assert_eq!(s, expect_err);
         }

@@ -67,7 +67,7 @@ async fn test_read_modes_inner() -> anyhow::Result<()> {
     match follower2.linearizable_read(&"foo".to_string()).await? {
         Err(e) => {
             let expect = format!(
-                "has to forward request to: Some(1), Some(NodeInfo {{ raft_addr: \"{}\", data: \"{}\" }})",
+                "has to forward request to: Some(1), Some(NodeInfo {{ raft_addr: \"{}\", data: \"{}\" }}), reason: NotLeader",
                 util::raft_addr(PORT_BASE, 1),
                 util::api_addr(PORT_BASE, 1),
             );

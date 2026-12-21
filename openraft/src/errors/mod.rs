@@ -489,7 +489,7 @@ pub enum ForwardReason {
 #[since(version = "0.10.0", change = "added `reason`")]
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
-#[error("has to forward request to: {leader_id:?}, {leader_node:?}")]
+#[error("has to forward request to: {leader_id:?}, {leader_node:?}, reason: {reason:?}")]
 pub struct ForwardToLeader<C>
 where C: RaftTypeConfig
 {
@@ -683,6 +683,8 @@ mod tests {
 
     use super::ChangeMembershipError;
     use super::ClientWriteError;
+    use super::ForwardReason;
+    use super::ForwardToLeader;
     use super::RaftError;
     use crate::RaftTypeConfig;
     use crate::engine::testing::UTConfig;
@@ -713,5 +715,16 @@ mod tests {
             let cause = source.and_then(|s| s.source()).map(|s| s.to_string());
             assert_eq!(Some(fmt::Error.to_string()), cause, "the cause of: {}", wrapper);
         }
+    }
+
+    /// The message of `ForwardToLeader` says why the node refused the request, which matters most
+    /// when it knows no leader to forward to.
+    #[test]
+    fn test_forward_to_leader_message_names_the_reason() {
+        let forward = ForwardToLeader::<C>::empty().with_reason(ForwardReason::LeaseExpired);
+        assert_eq!(
+            "has to forward request to: None, None, reason: LeaseExpired",
+            forward.to_string()
+        );
     }
 }
