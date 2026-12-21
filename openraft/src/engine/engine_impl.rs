@@ -714,6 +714,21 @@ where
 
         self.record_leader_contact(vote);
 
+        // A well-formed request carries entries that follow `prev_log_id` one index after another.
+        // A malformed one (a buggy sender or transport) must not leave a hole in the log or be
+        // acknowledged for entries this node does not hold: keep only the consecutive part.
+        let mut segment = segment;
+        let dropped = segment.keep_consecutive();
+        if dropped > 0 {
+            tracing::error!(
+                "{}: dropped {} entries that do not follow prev_log_id {} one index after another; kept: {}",
+                func_name!(),
+                dropped,
+                segment.prev_log_id.display(),
+                segment.entries.len()
+            );
+        }
+
         let last = segment.last();
 
         let mut fh = self.following_handler();
