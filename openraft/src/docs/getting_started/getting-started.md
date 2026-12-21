@@ -692,7 +692,10 @@ and links the trait, protocol page, or test suite that defines it.
   after the vote is on disk, and [`append()`] must call its callback only after
   the entries are on disk. A vote write and a log write must never be reordered
   against each other, because a reorder can lose committed data:
-  [IO ordering in Raft][`docs::io-ordering`]. [`append()`], [`truncate_after()`]
+  [IO ordering in Raft][`docs::io-ordering`]. A [`truncate_after()`] need not be
+  on disk when it returns, but it must reach disk no later than the next
+  [`append()`] does, or a crash can leave the new entries in front of a stale
+  suffix and lose committed data. [`append()`], [`truncate_after()`]
   and [`purge()`] must also leave no hole in the log, because Raft examines only
   the last log id. The order also spans a restart: when startup saves the vote
   it read back, every log entry written before the crash must reach disk with
