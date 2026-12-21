@@ -67,6 +67,13 @@ where C: RaftTypeConfig
     /// ### To ensure correctness:
     ///
     /// The vote must be persisted on disk before returning.
+    ///
+    /// On startup, [`StorageHelper::get_initial_state`] saves the vote read by
+    /// [`read_vote`](crate::storage::RaftLogReader::read_vote) again, because after a process crash
+    /// that vote may have been written but not yet persisted. This call must persist the vote even
+    /// if it equals the one already stored.
+    ///
+    /// [`StorageHelper::get_initial_state`]: `crate::storage::StorageHelper::get_initial_state`
     async fn save_vote(&mut self, vote: &VoteOf<C>) -> Result<(), io::Error>;
 
     /// Saves the last committed log id to storage.
