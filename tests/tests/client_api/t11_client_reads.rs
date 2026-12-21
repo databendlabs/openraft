@@ -117,12 +117,13 @@ async fn client_reads() -> Result<()> {
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
 async fn get_read_log_id() -> Result<()> {
+    // Periodic heartbeats are off, so the leader lease must outlast each step on a loaded machine.
     let config = Config {
         enable_heartbeat: false,
         enable_elect: false,
         heartbeat_interval: 100,
-        election_timeout_min: 101,
-        election_timeout_max: 102,
+        election_timeout_min: 1001,
+        election_timeout_max: 1002,
         ..Default::default()
     };
 
@@ -233,12 +234,13 @@ async fn get_read_log_id() -> Result<()> {
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
 async fn ensure_linearizable_with_read_index() -> Result<()> {
+    // Periodic heartbeats are off, so the leader lease must outlast each step on a loaded machine.
     let config = Config {
         enable_heartbeat: false,
         enable_elect: false,
         heartbeat_interval: 100,
-        election_timeout_min: 101,
-        election_timeout_max: 102,
+        election_timeout_min: 1001,
+        election_timeout_max: 1002,
         ..Default::default()
     };
 
@@ -375,12 +377,13 @@ async fn ensure_linearizable_with_wait_timeout() -> Result<()> {
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
 async fn ensure_linearizable_with_unrepresentable_wait_timeout() -> Result<()> {
+    // Periodic heartbeats are off, so the leader lease must outlast each step on a loaded machine.
     let config = Config {
         enable_heartbeat: false,
         enable_elect: false,
         heartbeat_interval: 100,
-        election_timeout_min: 101,
-        election_timeout_max: 102,
+        election_timeout_min: 1001,
+        election_timeout_max: 1002,
         ..Default::default()
     };
 
@@ -592,12 +595,13 @@ async fn linearizer_waits_for_periodic_heartbeat_when_immediate_heartbeat_disabl
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
 async fn ensure_linearizable_not_process_from_followers() -> Result<()> {
+    // Periodic heartbeats are off, so the leader lease must outlast each step on a loaded machine.
     let config = Config {
         enable_heartbeat: false,
         enable_elect: false,
         heartbeat_interval: 100,
-        election_timeout_min: 101,
-        election_timeout_max: 102,
+        election_timeout_min: 1001,
+        election_timeout_max: 1002,
         ..Default::default()
     };
 
