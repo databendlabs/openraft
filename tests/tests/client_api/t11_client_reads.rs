@@ -633,12 +633,16 @@ async fn ensure_linearizable_not_process_from_followers() -> Result<()> {
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
 async fn ensure_linearizable_process_from_followers() -> Result<()> {
+    // Periodic heartbeats are off, so only replication and the heartbeats of reads renew the leader
+    // lease, which lasts `election_timeout_max`. The lease must outlast each step of this test on a
+    // loaded machine: a leader whose lease has run out refuses writes with `LeaseExpired`, and a
+    // ReadIndex read waits for its quorum no longer than the lease.
     let config = Config {
         enable_heartbeat: false,
         enable_elect: false,
         heartbeat_interval: 100,
-        election_timeout_min: 101,
-        election_timeout_max: 102,
+        election_timeout_min: 1001,
+        election_timeout_max: 1002,
         ..Default::default()
     };
 
