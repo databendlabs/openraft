@@ -49,8 +49,11 @@ and neither loss breaks correctness. A lost `save_committed` record leaves the o
 marker on disk. `StorageHelper` re-applies logs at startup only through the marker that
 `read_committed()` returns, so startup re-applies fewer entries, and the rest are applied after
 this node learns the cluster's commit. A lost `truncate_after` record leaves the conflicting suffix
-in place, and openraft truncates it again after the restart. The records reach disk with the next
-`append`.
+in place. Records reach disk in the order they are written, so every `append` written after the
+truncation is lost with it: the log goes back to what it held before the truncation, and the
+leader replaces the conflicting suffix again. The records reach disk with the next `append`. Without
+that ordering, a store must not let an `append` reach disk before an earlier `truncate_after`; see
+`RaftLogStorage::truncate_after`.
 
 `purge` fsyncs, for the disk space rather than for the record. Losing a purge record is as harmless
 as losing the two above, but `raft-log` unlinks a purged chunk file only after the covering purge

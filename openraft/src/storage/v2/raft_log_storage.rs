@@ -224,6 +224,19 @@ where C: RaftTypeConfig
     /// - It must not leave a **hole** in logs: It is OK if the truncation is not done in
     ///   transaction, but it must not leave a **hole** in logs. In other words, a non-transactional
     ///   truncation removes log entries from the end backward to this `last_log_id`.
+    ///
+    /// - It need not be on disk when this method returns, but it must reach disk no later than any
+    ///   log write submitted after it: once the callback of a later [`append`](Self::append) is
+    ///   called, this truncation must be on disk as well.
+    ///
+    ///   A store that persists an append but loses the truncation before it can, after a crash,
+    ///   hold the new entries in front of the stale suffix that should have been removed. For
+    ///   example, a follower holding `T1-1, T1-2, T1-3` truncates after index 0 and appends a
+    ///   committed `T2-1`. If only the append survives, the log becomes `T2-1, T1-2, T1-3`, and
+    ///   its last log id looks like `T1-3`. After the restart this node may vote for a candidate
+    ///   that lacks the committed `T2-1`, and a committed entry can be lost. A store that writes
+    ///   every operation to one log in order, and makes a write durable only together with all
+    ///   writes before it, meets this requirement.
     #[since(version = "0.10.0")]
     async fn truncate_after(&mut self, last_log_id: Option<LogIdOf<C>>) -> Result<(), io::Error>;
 
