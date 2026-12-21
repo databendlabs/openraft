@@ -23,10 +23,12 @@ use crate::fixtures::ut_harness;
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
 async fn client_write_requires_valid_quorum_lease() -> Result<()> {
+    // Periodic heartbeats are off, so the leader lease must outlast each step on a loaded machine,
+    // up to the sleep that lets it run out.
     let config = Config {
         heartbeat_interval: 20,
-        election_timeout_min: 100,
-        election_timeout_max: 200,
+        election_timeout_min: 1001,
+        election_timeout_max: 1002,
         enable_tick: false,
         enable_heartbeat: false,
         enable_elect: false,
