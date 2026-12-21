@@ -472,3 +472,57 @@ fn vote_rejection_is_answered_at_once() {
     }];
     assert_eq!(expected, commands);
 }
+
+/// Entries that do not follow `prev_log_id` one index after another are dropped from the first
+/// break on: the follower neither leaves a hole in its log nor acknowledges entries it does not
+/// hold.
+#[test]
+fn test_append_entries_drops_entries_not_following_prev_log_id() -> anyhow::Result<()> {
+    let appended = |eng: &mut Engine<UTConfig>| -> Vec<u64> {
+        eng.output
+            .take_commands()
+            .into_iter()
+            .filter_map(|cmd| match cmd {
+                Command::AppendEntries { entries, .. } => {
+                    Some(entries.into_iter().map(|e| e.index()).collect::<Vec<_>>())
+                }
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    };
+
+    // A gap right after prev_log_id: nothing is appended, the reply acknowledges prev_log_id only.
+    {
+        let mut eng = eng();
+        let resp = eng.append_entries(
+            &Vote::new_committed(2, 1),
+            LogSegment::new(Some(log_id(2, 1, 3)), vec![
+                blank_ent::<UTConfig>(2, 1, 6),
+                blank_ent::<UTConfig>(2, 1, 7),
+            ]),
+        );
+
+        assert_eq!(Ok(Some(log_id(2, 1, 3))), resp);
+        assert_eq!(&[log_id(1, 1, 2), log_id(2, 1, 3)], eng.state.log_ids.key_log_ids());
+        assert_eq!(Vec::<u64>::new(), appended(&mut eng));
+    }
+
+    // A gap after the first entry: only the consecutive entry is appended and acknowledged.
+    {
+        let mut eng = eng();
+        let resp = eng.append_entries(
+            &Vote::new_committed(2, 1),
+            LogSegment::new(Some(log_id(2, 1, 3)), vec![
+                blank_ent::<UTConfig>(2, 1, 4),
+                blank_ent::<UTConfig>(2, 1, 6),
+            ]),
+        );
+
+        assert_eq!(Ok(Some(log_id(2, 1, 4))), resp);
+        assert_eq!(&[log_id(1, 1, 2), log_id(2, 1, 4)], eng.state.log_ids.key_log_ids());
+        assert_eq!(vec![4], appended(&mut eng));
+    }
+
+    Ok(())
+}
