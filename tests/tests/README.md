@@ -216,3 +216,20 @@ that were sent.
 CI runs the whole suite a second time with `OPENRAFT_NETWORK_SEND_DELAY=30`,
 which delays every RPC by 30 ms. A case must therefore never assume an RPC
 completes quickly.
+
+
+## Reproduce a failure that needs load
+
+A busy machine slows every step of a case, so a timer can fire, or a lease run
+out, between two steps that pass alone. `make stress-tests` runs test binaries
+again and again, and counts the failed cases with the first line of each
+error:
+
+```sh
+make stress-tests TESTS=client_api ROUNDS=10 COPIES=8 FILTER=t11_client_reads
+```
+
+One copy of a binary loads the machine as `cargo test` does, and `COPIES`
+runs that many at once. The output of every run is kept under
+`target/stress-tests/`, with the `_log/` directories of the first 5 runs that
+failed.
