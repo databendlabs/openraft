@@ -13,6 +13,7 @@ use pretty_assertions::assert_eq;
 use pretty_assertions::assert_ne;
 
 use crate::fixtures::RaftRouter;
+use crate::fixtures::long_lease;
 use crate::fixtures::timeout;
 use crate::fixtures::ut_harness;
 
@@ -24,7 +25,7 @@ async fn server_metrics_and_data_metrics() -> Result<()> {
     let config = Config {
         enable_heartbeat: false,
         enable_elect: false,
-        ..Default::default()
+        ..long_lease()
     };
     let mut router = RaftRouter::new(config)?;
 

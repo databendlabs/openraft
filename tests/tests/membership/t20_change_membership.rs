@@ -28,6 +28,7 @@ use openraft_memstore::MemNodeId;
 use openraft_memstore::TypeConfig;
 
 use crate::fixtures::RaftRouter;
+use crate::fixtures::long_lease;
 use crate::fixtures::rpc_kind::RpcKind;
 use crate::fixtures::rpc_request::RpcRequest;
 use crate::fixtures::timeout;
@@ -39,7 +40,7 @@ use crate::fixtures::ut_harness;
 async fn update_membership_state() -> anyhow::Result<()> {
     let config = Config {
         enable_heartbeat: false,
-        ..Default::default()
+        ..long_lease()
     };
     let mut router = RaftRouter::new(config)?;
 
@@ -115,7 +116,7 @@ async fn batch_removal_preserves_target_through_joint_consensus() -> anyhow::Res
             let config = Config {
                 enable_tick: false,
                 enable_elect: false,
-                ..Default::default()
+                ..long_lease()
             };
             let mut router = RaftRouter::new(config)?;
             let log_index = router.new_cluster([0, 1, 2], [3]).await?;
@@ -257,7 +258,7 @@ async fn change_with_turn_removed_voter_to_learner() -> anyhow::Result<()> {
 
     let config = Config {
         enable_heartbeat: false,
-        ..Default::default()
+        ..long_lease()
     };
     let mut router = RaftRouter::new(config)?;
     let timeout = Duration::from_millis(1000);

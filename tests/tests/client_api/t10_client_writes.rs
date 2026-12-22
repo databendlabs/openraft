@@ -17,6 +17,7 @@ use openraft_memstore::TypeConfig;
 use crate::fixtures::RaftRouter;
 use crate::fixtures::WriteSummary;
 use crate::fixtures::log_id;
+use crate::fixtures::long_lease;
 use crate::fixtures::ut_harness;
 
 /// - create a stable 3-node cluster.
@@ -128,7 +129,7 @@ async fn client_write_ff() -> Result<()> {
     let config = Config {
         enable_tick: false,
         enable_elect: false,
-        ..Default::default()
+        ..long_lease()
     };
 
     let mut router = RaftRouter::new(config)?;

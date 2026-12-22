@@ -10,6 +10,7 @@ use openraft_memstore::MemNodeId;
 
 use crate::fixtures::RaftRouter;
 use crate::fixtures::expect_timeout;
+use crate::fixtures::long_lease;
 use crate::fixtures::ut_harness;
 
 // --- change ---
@@ -132,7 +133,7 @@ async fn change_from_to(
     let config = Config {
         enable_heartbeat: false,
         enable_elect: false,
-        ..Default::default()
+        ..long_lease()
     };
     let mut router = RaftRouter::new(config)?;
 
@@ -331,7 +332,7 @@ async fn change_by_remove(
     let config = Config {
         enable_heartbeat: false,
         enable_elect: false,
-        ..Default::default()
+        ..long_lease()
     };
     let mut router = RaftRouter::new(config)?;
 

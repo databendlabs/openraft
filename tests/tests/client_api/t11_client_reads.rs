@@ -28,6 +28,7 @@ use crate::fixtures::RpcCall;
 use crate::fixtures::WAIT_TIMEOUT;
 use crate::fixtures::expect_timeout;
 use crate::fixtures::log_id;
+use crate::fixtures::long_lease;
 use crate::fixtures::rpc_kind::RpcKind;
 use crate::fixtures::rpc_request::RpcRequest;
 use crate::fixtures::rpc_rule::RpcRule;
@@ -117,14 +118,11 @@ async fn client_reads() -> Result<()> {
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
 async fn get_read_log_id() -> Result<()> {
-    // Periodic heartbeats are off, so the leader lease must outlast each step on a loaded machine.
     let config = Config {
         enable_heartbeat: false,
         enable_elect: false,
         heartbeat_interval: 100,
-        election_timeout_min: 1001,
-        election_timeout_max: 1002,
-        ..Default::default()
+        ..long_lease()
     };
 
     let mut router = RaftRouter::new(config)?;
@@ -234,14 +232,11 @@ async fn get_read_log_id() -> Result<()> {
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
 async fn ensure_linearizable_with_read_index() -> Result<()> {
-    // Periodic heartbeats are off, so the leader lease must outlast each step on a loaded machine.
     let config = Config {
         enable_heartbeat: false,
         enable_elect: false,
         heartbeat_interval: 100,
-        election_timeout_min: 1001,
-        election_timeout_max: 1002,
-        ..Default::default()
+        ..long_lease()
     };
 
     let mut router = RaftRouter::new(config)?;
@@ -377,14 +372,11 @@ async fn ensure_linearizable_with_wait_timeout() -> Result<()> {
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
 async fn ensure_linearizable_with_unrepresentable_wait_timeout() -> Result<()> {
-    // Periodic heartbeats are off, so the leader lease must outlast each step on a loaded machine.
     let config = Config {
         enable_heartbeat: false,
         enable_elect: false,
         heartbeat_interval: 100,
-        election_timeout_min: 1001,
-        election_timeout_max: 1002,
-        ..Default::default()
+        ..long_lease()
     };
 
     let mut router = RaftRouter::new(config.clone())?;
@@ -595,14 +587,11 @@ async fn linearizer_waits_for_periodic_heartbeat_when_immediate_heartbeat_disabl
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
 async fn ensure_linearizable_not_process_from_followers() -> Result<()> {
-    // Periodic heartbeats are off, so the leader lease must outlast each step on a loaded machine.
     let config = Config {
         enable_heartbeat: false,
         enable_elect: false,
         heartbeat_interval: 100,
-        election_timeout_min: 1001,
-        election_timeout_max: 1002,
-        ..Default::default()
+        ..long_lease()
     };
 
     let mut router = RaftRouter::new(config)?;
@@ -637,17 +626,11 @@ async fn ensure_linearizable_not_process_from_followers() -> Result<()> {
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
 async fn ensure_linearizable_process_from_followers() -> Result<()> {
-    // Periodic heartbeats are off, so only replication and the heartbeats of reads renew the leader
-    // lease, which lasts `election_timeout_max`. The lease must outlast each step of this test on a
-    // loaded machine: a leader whose lease has run out refuses writes with `LeaseExpired`, and a
-    // ReadIndex read waits for its quorum no longer than the lease.
     let config = Config {
         enable_heartbeat: false,
         enable_elect: false,
         heartbeat_interval: 100,
-        election_timeout_min: 1001,
-        election_timeout_max: 1002,
-        ..Default::default()
+        ..long_lease()
     };
 
     let mut router = RaftRouter::new(config)?;

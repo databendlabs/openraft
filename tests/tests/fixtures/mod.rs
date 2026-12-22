@@ -64,6 +64,7 @@ pub use held_flush_log_store::HeldFlushes;
 pub use held_flush_log_store::HeldVoteSave;
 pub use held_flush_log_store::Hold;
 mod lease;
+pub use lease::long_lease;
 pub use lease::wait_lease_expired;
 pub mod logging;
 mod network;

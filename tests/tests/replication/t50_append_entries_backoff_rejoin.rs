@@ -3,6 +3,7 @@ use openraft::Config;
 
 use crate::fixtures::Node;
 use crate::fixtures::RaftRouter;
+use crate::fixtures::long_lease;
 use crate::fixtures::timeout;
 use crate::fixtures::ut_harness;
 
@@ -14,12 +15,10 @@ use crate::fixtures::ut_harness;
 #[test_harness::test(harness = ut_harness)]
 async fn append_entries_backoff_rejoin() -> Result<()> {
     let config = Config {
-        election_timeout_min: 100,
-        election_timeout_max: 200,
         enable_elect: false,
         // Disable heartbeat to make the problem clear.
         enable_heartbeat: true,
-        ..Default::default()
+        ..long_lease()
     };
 
     let mut router = RaftRouter::new(config)?;

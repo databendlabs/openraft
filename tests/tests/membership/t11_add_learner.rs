@@ -21,6 +21,7 @@ use openraft_memstore::TypeConfig;
 use crate::fixtures::RaftRouter;
 use crate::fixtures::WAIT_TIMEOUT;
 use crate::fixtures::log_id;
+use crate::fixtures::long_lease;
 use crate::fixtures::rpc_kind::RpcKind;
 use crate::fixtures::rpc_rule::RpcRule;
 use crate::fixtures::timeout;
@@ -195,7 +196,7 @@ async fn add_learner_preserves_committed_joint_membership() -> Result<()> {
         enable_tick: false,
         enable_heartbeat: false,
         enable_elect: false,
-        ..Default::default()
+        ..long_lease()
     };
     let mut router = RaftRouter::new(config)?;
     let mut log_index = router.new_cluster([0, 1, 2], [3, 4]).await?;
@@ -271,7 +272,7 @@ async fn add_learner_with_set_nodes() -> Result<()> {
         replication_lag_threshold: 0,
         enable_tick: false,
         enable_elect: false,
-        ..Default::default()
+        ..long_lease()
     };
     let mut router = RaftRouter::new(config)?;
 
@@ -364,7 +365,7 @@ async fn check_learner_after_leader_transferred() -> Result<()> {
     // Setup test dependencies.
     let config = Config {
         enable_elect: false,
-        ..Default::default()
+        ..long_lease()
     };
     let mut router = RaftRouter::new(config)?;
 
