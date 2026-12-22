@@ -36,8 +36,8 @@ use crate::fixtures::ut_harness;
 ///     `Backoff` in place. Every subsequent RPC (one per client write, since quorum = 2 in this
 ///     2-node cluster) pays the ~200ms sleep until the session ends.
 ///
-/// Writing `n = 10` entries serially therefore takes roughly `n * 200ms = 2000ms`
-/// with the bug versus tens of ms without.
+/// Writing `n = 10` entries serially therefore takes at least `n * 200ms = 2000ms`
+/// longer with the bug than the same writes before the errors, and about as long without it.
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
 async fn backoff_cleared_after_success_in_stream() -> Result<()> {
@@ -52,6 +52,17 @@ async fn backoff_cleared_after_success_in_stream() -> Result<()> {
 
     tracing::info!("--- initializing 2-node cluster");
     router.new_cluster([0, 1], []).await?;
+
+    // A busy machine slows every write, so the writes after the recovery are compared with writes
+    // made before any error, on the same cluster.
+    let n: u64 = 10;
+    tracing::info!("--- write {} entries before any error, to time commit latency", n);
+    let baseline = {
+        let start = TypeConfig::now();
+        router.client_request_many(0, "before", n as usize).await?;
+        TypeConfig::now() - start
+    };
+    tracing::info!("--- {} writes before any error committed in {:?}", n, baseline);
 
     // Inject two transient `Unreachable` errors on AppendEntries to node 1. See the
     // doc comment above for why two are needed.
@@ -82,7 +93,6 @@ async fn backoff_cleared_after_success_in_stream() -> Result<()> {
     let what = "both injected errors to be consumed";
     poll_until(Duration::from_millis(1), Duration::from_secs(5), what, consumed).await?;
 
-    let n: u64 = 10;
     tracing::info!("--- write {} entries and time commit latency", n);
     let start = TypeConfig::now();
     router.client_request_many(0, "after", n as usize).await?;
@@ -91,14 +101,17 @@ async fn backoff_cleared_after_success_in_stream() -> Result<()> {
     tracing::info!("--- {} post-recovery writes committed in {:?}", n, elapsed);
 
     // With the bug: each commit waits ~200ms for the throttled follower, so n serial
-    // writes take on the order of n * 200ms = 2000ms (plus commit-update RPCs).
-    // Without the bug: writes complete in tens of ms.
+    // writes take at least n * 200ms = 2000ms longer than before the errors.
+    // Without the bug: they take about as long as before.
+    let bound = baseline + Duration::from_millis(n * 100);
     assert!(
-        elapsed < Duration::from_millis(1_000),
-        "{} post-recovery writes took {:?}; backoff is stuck after success \
-         (expected < 1000ms, buggy behavior is ~{}ms)",
+        elapsed < bound,
+        "{} post-recovery writes took {:?}, {:?} before the errors; backoff is stuck after \
+         success (expected < {:?}, buggy behavior adds at least {}ms)",
         n,
         elapsed,
+        baseline,
+        bound,
         n * 200,
     );
 
