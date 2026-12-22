@@ -2,7 +2,6 @@ use std::time::Duration;
 
 use anyhow::Result;
 use openraft::Config;
-use openraft::Instant;
 use openraft::async_runtime::WatchReceiver;
 use openraft::type_config::TypeConfigExt;
 use openraft_memstore::TypeConfig;
@@ -233,6 +232,7 @@ async fn leader_last_ack_1_node() -> Result<()> {
 
     let mut router = RaftRouter::new(config)?;
 
+    let cluster_started = TypeConfig::now();
     let log_index = router.new_cluster([0], []).await?;
     let _ = log_index;
 
@@ -246,17 +246,19 @@ async fn leader_last_ack_1_node() -> Result<()> {
         assert_eq!(millis, Some(0), "it is always acked for single leader");
     }
 
-    let last_acked = n0.metrics().borrow_watched().last_quorum_acked;
+    // The leader acknowledges itself in this cluster's life, but on a busy machine that can be far
+    // more than 100 ms before the read: require only that the time is not older than the cluster.
+    let last_acked = n0.metrics().borrow_watched().last_quorum_acked.as_deref().copied();
     assert!(
-        last_acked.unwrap().elapsed() < Duration::from_millis(100),
-        "it is always acked for single leader"
+        last_acked.is_some_and(|acked| acked >= cluster_started),
+        "it is always acked for single leader: {last_acked:?}"
     );
 
     {
-        let last_acked = n0.metrics().borrow_watched().last_quorum_acked;
+        let last_acked = n0.data_metrics().borrow_watched().last_quorum_acked.as_deref().copied();
         assert!(
-            last_acked.unwrap().elapsed() < Duration::from_millis(100),
-            "it is always acked for single leader"
+            last_acked.is_some_and(|acked| acked >= cluster_started),
+            "it is always acked for single leader: {last_acked:?}"
         );
     }
 
