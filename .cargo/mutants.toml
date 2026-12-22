@@ -13,6 +13,14 @@ examine_globs = [
     "membership/src/**",
 ]
 
+# Test code: a mutant there only weakens a test, which no test checks. cargo-mutants skips the
+# modules marked `#[cfg(test)]`, but not these: two are built only with `cfg(all(test, feature =
+# "serde"))`, and `engine/testing.rs` is built for the benchmarks too.
+exclude_globs = [
+    "**/*_test.rs",
+    "openraft/src/engine/testing.rs",
+]
+
 # The unit tests of the mutated crate, which test these modules directly, keep a mutant to seconds:
 # the integration tests of `tests` take minutes for each one.
 additional_cargo_test_args = ["--lib"]
@@ -21,7 +29,12 @@ additional_cargo_test_args = ["--lib"]
 # is not built survives every test.
 additional_cargo_args = ["--features", "serde"]
 
-# Accepted survivors: mutants that no test should kill, each with its reason. A regex matches the
-# mutant's name, as `cargo mutants --list` prints it.
+# Mutants left out of the run, each with its reason. A regex matches the mutant's name, as `cargo
+# mutants --list` prints it.
 exclude_re = [
+    # These make `LeaderLogIdsIter` endless for some ranges. The tests that collect it into a
+    # `Vec` then take gigabytes in a second, until the GitHub runner shuts down and the shard
+    # reports nothing.
+    'replace \+= with (-=|\*=) in <impl Iterator for LeaderLogIdsIter<CLID>>::next$',
+    'replace -= with (\+=|/=) in <impl DoubleEndedIterator for LeaderLogIdsIter<CLID>>::next_back$',
 ]
