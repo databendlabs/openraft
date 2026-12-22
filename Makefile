@@ -57,6 +57,16 @@ test:
 check-parallel:
 	./scripts/check-parallel.sh
 
+# Run the test binaries of `tests/` again and again, to reproduce failures that only show on a
+# loaded machine, and count the failed cases. TESTS names test targets [default: all], ROUNDS sets
+# the runs of each binary [default: 10], COPIES the copies of a binary that run at once [default:
+# 1], and FILTER selects cases by name. One copy loads the machine as `cargo test` does.
+# Example: make stress-tests TESTS=client_api ROUNDS=10 COPIES=8 FILTER=t11_client_reads
+.PHONY: stress-tests
+stress-tests:
+	./scripts/stress-tests.sh $(if $(ROUNDS),--rounds $(ROUNDS)) $(if $(COPIES),--copies $(COPIES)) \
+		$(if $(FILTER),--filter '$(FILTER)') $(TESTS)
+
 
 test-examples:
 	cargo test --manifest-path examples/app-http/Cargo.toml
