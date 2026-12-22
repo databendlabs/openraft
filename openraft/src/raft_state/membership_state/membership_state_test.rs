@@ -415,3 +415,13 @@ fn test_validate_append_membership_node_metadata() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn test_membership_state_display() {
+    let state = MembershipState::new(effmem(1, 1, m1()), effmem(2, 2, m12()));
+    assert_eq!(
+        "MembershipState{committed: {log_id:T1-N1.1, {voters:[{1:()}], learners:[]}}, \
+         effective: {log_id:T2-N1.2, {voters:[{1:(),2:()}], learners:[]}}}",
+        state.to_string()
+    );
+}

@@ -909,3 +909,17 @@ fn test_next_send_pipeline_fully_purged_caught_up() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn test_display() {
+    let pe = ProgressEntry::<UTConfig>::empty(0, StreamId::new(3), 20);
+    assert_eq!("{P(StreamId(3))[None, 20), inflight:None}", pe.to_string());
+
+    let pe = ProgressEntry::<UTConfig>::testing_new(0, Some(log_id(5))).with_inflight(Inflight::Snapshot {
+        inflight_id: InflightId::new(7),
+    });
+    assert_eq!(
+        "{P(StreamId(0))[T1-N1.5, 6), inflight:Snapshot, inflight_id:7}",
+        pe.to_string()
+    );
+}

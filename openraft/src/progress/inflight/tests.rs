@@ -382,3 +382,33 @@ fn test_inflight_cleared() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn test_display() {
+    let inflight_id = InflightId::new(7);
+    assert_eq!("None", Inflight::<UTConfig>::None.to_string());
+
+    let probe = Inflight::<UTConfig>::Probe {
+        log_id_range: LogIdRange::new(Some(log_id(5)), Some(log_id(10))),
+        inflight_id,
+    };
+    assert_eq!("Probe:(T1-N1.5, T1-N1.10], inflight_id:7", probe.to_string());
+
+    let logs_since = Inflight::<UTConfig>::LogsSince {
+        prev: Some(log_id(5)),
+        inflight_id,
+    };
+    assert_eq!(
+        format!("LogsSince:{:?}, inflight_id:7", Some(log_id(5))),
+        logs_since.to_string()
+    );
+
+    let snapshot = Inflight::<UTConfig>::Snapshot { inflight_id };
+    assert_eq!("Snapshot, inflight_id:7", snapshot.to_string());
+
+    let clear = Inflight::<UTConfig>::Clear {
+        prev: None,
+        inflight_id,
+    };
+    assert_eq!("Clear:None, inflight_id:7", clear.to_string());
+}

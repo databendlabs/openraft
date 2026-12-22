@@ -8,6 +8,16 @@ use crate::quorum::QuorumSet;
 use crate::type_config::alias::StoredMembershipOf;
 
 #[test]
+fn test_stored_membership_display() {
+    let membership = Membership::<u64, ()>::new_with_defaults(vec![btreeset! {1, 2}], [3]);
+    let stored = StoredMembership::new(Some(log_id(1, 2, 3)), membership);
+    assert_eq!(
+        "{log_id:T1-N2.3, {voters:[{1:(),2:()}], learners:[3:()]}}",
+        stored.to_string()
+    );
+}
+
+#[test]
 fn test_stored_membership_nodes_and_quorums() {
     let configs = vec![btreeset! {1, 2, 3}];
     let membership = Membership::<u64, ()>::new_with_defaults(configs.clone(), [4]);
