@@ -13,10 +13,12 @@ use crate::fixtures::RaftRouter;
 use crate::fixtures::rpc_error_type::RpcErrorType;
 use crate::fixtures::ut_harness;
 
-const ELECTION_TIMEOUT_MIN: u64 = 150;
-const ELECTION_TIMEOUT_MAX: u64 = 151;
+// As in `fixtures::long_lease()`: a lease of 151 ms ran out during the cluster setup on a busy
+// machine, although the heartbeats are on.
+const ELECTION_TIMEOUT_MIN: u64 = 1001;
+const ELECTION_TIMEOUT_MAX: u64 = 1002;
 const ELECTION_OBSERVATION: Duration = Duration::from_millis(ELECTION_TIMEOUT_MAX * 2);
-const WAIT_TIMEOUT: Duration = Duration::from_millis(2_000);
+const WAIT_TIMEOUT: Duration = Duration::from_millis(5_000);
 
 /// A follower must not campaign while it can still receive heartbeats, even if all of its
 /// outbound RPCs fail.

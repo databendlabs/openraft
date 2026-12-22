@@ -10,6 +10,7 @@ use openraft_memstore::TypeConfig;
 use tracing::Instrument;
 
 use crate::fixtures::RaftRouter;
+use crate::fixtures::long_lease;
 use crate::fixtures::ut_harness;
 
 /// Cluster concurrent_write_and_add_learner test.
@@ -44,7 +45,7 @@ async fn concurrent_write_and_add_learner() -> Result<()> {
     let config = Config {
         enable_tick: false,
         enable_elect: false,
-        ..Default::default()
+        ..long_lease()
     };
     let mut router = RaftRouter::new(config)?;
 

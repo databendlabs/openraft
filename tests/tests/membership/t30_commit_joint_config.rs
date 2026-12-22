@@ -17,6 +17,7 @@ use openraft_memstore::TypeConfig;
 
 use crate::fixtures::RaftRouter;
 use crate::fixtures::expect_timeout;
+use crate::fixtures::long_lease;
 use crate::fixtures::timeout;
 use crate::fixtures::ut_harness;
 
@@ -51,7 +52,7 @@ async fn commit_joint_config_during_012_to_234() -> Result<()> {
     let config = Config {
         enable_tick: false,
         enable_elect: false,
-        ..Default::default()
+        ..long_lease()
     };
     let mut router = RaftRouter::new(config)?;
 

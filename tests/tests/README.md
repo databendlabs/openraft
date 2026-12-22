@@ -80,6 +80,20 @@ unless `enable_elect` is off too. Set the flag before
 creating the router, and use `Raft::runtime_config()` only when the case must
 flip it in the middle of a run.
 
+A leader's lease lasts `election_timeout_max`, and with the heartbeat timer off
+only replication renews it. A leader whose lease has run out refuses writes
+with `ForwardReason::LeaseExpired`, and on a busy machine a lease of a few
+hundred milliseconds runs out between two steps of a case. Build the `Config`
+of such a case over `fixtures::long_lease()`, whose lease lasts about one
+second:
+
+```rust
+let config = Config {
+    enable_tick: false,
+    ..long_lease()
+};
+```
+
 `router.wait(&id)` uses the shared five-second deadline. Use
 `router.wait_with_timeout(&id, duration)` for a specific observation window.
 Direct Raft API calls can use `fixtures::timeout()`.

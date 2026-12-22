@@ -4,6 +4,7 @@ use openraft::type_config::TypeConfigExt;
 use openraft_memstore::TypeConfig;
 
 use crate::fixtures::RaftRouter;
+use crate::fixtures::long_lease;
 use crate::fixtures::timeout;
 use crate::fixtures::ut_harness;
 
@@ -19,7 +20,7 @@ async fn feature_loosen_follower_log_revert() -> Result<()> {
         // Make sure the replication is done in more than one steps
         max_payload_entries: 1,
         allow_log_reversion: Some(true),
-        ..Default::default()
+        ..long_lease()
     };
 
     let mut router = RaftRouter::new(config)?;

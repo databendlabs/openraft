@@ -21,6 +21,7 @@ use crate::fixtures::RaftRouter;
 use crate::fixtures::WAIT_TIMEOUT;
 use crate::fixtures::expect_timeout;
 use crate::fixtures::log_id;
+use crate::fixtures::long_lease;
 use crate::fixtures::timeout;
 use crate::fixtures::ut_harness;
 
@@ -523,7 +524,7 @@ async fn remove_leader_access_new_cluster() -> Result<()> {
         enable_elect: false,
         // Disable the automated step down, to keep the new cluster leaderless.
         removed_leader_step_down: StepDownPolicy::Never,
-        ..Default::default()
+        ..long_lease()
     };
     let mut router = RaftRouter::new(config)?;
 

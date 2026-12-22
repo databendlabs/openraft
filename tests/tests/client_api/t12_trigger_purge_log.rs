@@ -5,6 +5,7 @@ use openraft::storage::RaftLogStorage;
 
 use crate::fixtures::RaftRouter;
 use crate::fixtures::log_id;
+use crate::fixtures::long_lease;
 use crate::fixtures::ut_harness;
 
 /// A manual purge past the snapshot removes only snapshotted logs.
@@ -18,7 +19,7 @@ async fn trigger_purge_log() -> anyhow::Result<()> {
         snapshot_policy: SnapshotPolicy::Never,
         // Disable auto purge by policy.
         max_in_snapshot_log_to_keep: u64::MAX,
-        ..Default::default()
+        ..long_lease()
     };
 
     let mut router = RaftRouter::new(config)?;

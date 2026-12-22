@@ -4,6 +4,7 @@ use openraft::Config;
 use openraft::ServerState;
 
 use crate::fixtures::RaftRouter;
+use crate::fixtures::long_lease;
 use crate::fixtures::ut_harness;
 
 /// A removed voter may receive the removal entry, but not any subsequent writes.
@@ -15,7 +16,7 @@ async fn add_remove_voter() -> Result<()> {
 
     let config = Config {
         enable_heartbeat: false,
-        ..Default::default()
+        ..long_lease()
     };
     let mut router = RaftRouter::new(config)?;
 

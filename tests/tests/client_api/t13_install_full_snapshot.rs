@@ -7,6 +7,7 @@ use openraft_memstore::TypeConfig;
 
 use crate::fixtures::RaftRouter;
 use crate::fixtures::log_id;
+use crate::fixtures::long_lease;
 use crate::fixtures::ut_harness;
 
 #[tracing::instrument]
@@ -15,7 +16,7 @@ async fn install_full_snapshot() -> anyhow::Result<()> {
     let config = Config {
         enable_heartbeat: false,
         enable_elect: false,
-        ..Default::default()
+        ..long_lease()
     };
 
     let mut router = RaftRouter::new(config)?;

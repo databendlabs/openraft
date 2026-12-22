@@ -18,6 +18,7 @@ use crate::fixtures::MemRaft;
 use crate::fixtures::RaftRouter;
 use crate::fixtures::events::Events;
 use crate::fixtures::expect_timeout;
+use crate::fixtures::long_lease;
 use crate::fixtures::poll_until;
 use crate::fixtures::rpc_kind::RpcKind;
 use crate::fixtures::rpc_response::RpcResponse;
@@ -411,9 +412,7 @@ async fn transfer_leader_to_promoted_learner_without_promotion_log_does_not_pani
         enable_heartbeat: false,
         enable_tick: false,
         enable_elect: false,
-        election_timeout_min: 100,
-        election_timeout_max: 200,
-        ..Default::default()
+        ..long_lease()
     };
 
     let mut router = RaftRouter::new(config)?;

@@ -17,6 +17,7 @@ use openraft_memstore::TypeConfig;
 use crate::fixtures::RaftRouter;
 use crate::fixtures::expect_timeout;
 use crate::fixtures::log_id;
+use crate::fixtures::long_lease;
 use crate::fixtures::rpc_kind::RpcKind;
 use crate::fixtures::rpc_request::RpcRequest;
 use crate::fixtures::ut_harness;
@@ -57,7 +58,7 @@ async fn stale_stream_after_follower_revert_gives_way() -> Result<()> {
         // Purge only what this test asks for.
         snapshot_policy: SnapshotPolicy::Never,
         max_in_snapshot_log_to_keep: 0,
-        ..Default::default()
+        ..long_lease()
     };
     let mut router = RaftRouter::new(config)?;
 

@@ -13,8 +13,10 @@ use crate::fixtures::rpc_kind::RpcKind;
 use crate::fixtures::rpc_rule::RpcRule;
 use crate::fixtures::ut_harness;
 
-const ELECTION_TIMEOUT_MIN: u64 = 150;
-const ELECTION_TIMEOUT_MAX: u64 = 151;
+// As in `fixtures::long_lease()`: a lease of 151 ms ran out during the cluster setup on a busy
+// machine, although the heartbeats are on.
+const ELECTION_TIMEOUT_MIN: u64 = 1001;
+const ELECTION_TIMEOUT_MAX: u64 = 1002;
 /// Long enough for a Pre-Vote round and any election it could start to have shown up.
 const ELECTION_OBSERVATION: Duration = Duration::from_millis(ELECTION_TIMEOUT_MAX * 2);
 const WAIT_TIMEOUT: Duration = Duration::from_millis(5_000);

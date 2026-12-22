@@ -13,6 +13,7 @@ use openraft_memstore::TypeConfig;
 
 use crate::fixtures::Node;
 use crate::fixtures::RaftRouter;
+use crate::fixtures::long_lease;
 use crate::fixtures::ut_harness;
 
 /// Test Raft::is_leader() API
@@ -104,7 +105,7 @@ async fn api_learner_ids() -> Result<()> {
     let config = Config {
         enable_tick: false,
         enable_elect: false,
-        ..Default::default()
+        ..long_lease()
     };
     let mut router = RaftRouter::new(config)?;
 
@@ -283,7 +284,7 @@ async fn api_as_leader_after_removed_leader_steps_down() -> Result<()> {
         enable_heartbeat: false,
         enable_elect: false,
         removed_leader_step_down: StepDownPolicy::Never,
-        ..Default::default()
+        ..long_lease()
     };
     let mut router = RaftRouter::new(config)?;
 

@@ -24,6 +24,7 @@ use openraft::vote::RaftLeaderIdExt;
 use openraft_memstore::TypeConfig;
 
 use crate::fixtures::RaftRouter;
+use crate::fixtures::long_lease;
 use crate::fixtures::rpc_kind::RpcKind;
 use crate::fixtures::rpc_request::RpcRequest;
 use crate::fixtures::timeout;
@@ -36,7 +37,7 @@ fn config() -> Result<Config> {
         enable_tick: false,
         enable_heartbeat: false,
         enable_elect: false,
-        ..Default::default()
+        ..long_lease()
     }
     .validate()?;
     Ok(config)

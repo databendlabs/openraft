@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use openraft::Config;
 use openraft::Raft;
 use openraft::RaftTypeConfig;
 use openraft::async_runtime::WatchReceiver;
@@ -11,6 +12,22 @@ const CHECK_INTERVAL: Duration = Duration::from_millis(10);
 
 /// How long past the lease [`wait_lease_expired()`] keeps checking before it fails.
 const SLACK: Duration = Duration::from_secs(5);
+
+/// A `Config` whose leader lease lasts about one second.
+///
+/// The leader lease lasts `election_timeout_max`, and only an acknowledgment from a quorum renews
+/// it; with `enable_tick` or `enable_heartbeat` off, only replication does. A leader whose lease
+/// has run out refuses writes with `ForwardReason::LeaseExpired`. On a busy machine, such as under
+/// coverage instrumentation, a lease of a few hundred milliseconds runs out between two steps of a
+/// case, even with heartbeats on. Set the other fields over this one, as in
+/// `Config { enable_tick: false, ..long_lease() }`.
+pub fn long_lease() -> Config {
+    Config {
+        election_timeout_min: 1001,
+        election_timeout_max: 1002,
+        ..Default::default()
+    }
+}
 
 /// Waits until no lease on `raft` makes it refuse another candidate's vote request.
 ///
