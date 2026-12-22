@@ -74,6 +74,18 @@ mod tests {
     const NANO: Duration = Duration::from_nanos(1);
 
     #[test]
+    fn test_display() {
+        let deadline = ElectionDeadline::<Instant> {
+            lease_expires_at: None,
+            pre_vote_retry_at: None,
+        };
+        assert_eq!(
+            "ElectionDeadline{lease_expires_at: None, pre_vote_retry_at: None}",
+            deadline.to_string()
+        );
+    }
+
+    #[test]
     fn test_no_wait_is_due_at_once() {
         let deadline = ElectionDeadline::<Instant> {
             lease_expires_at: None,

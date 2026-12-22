@@ -203,6 +203,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_display() {
+        let mut progress = IOProgress::new_synchronized(Some(10), 1, "log");
+        progress.accept(12);
+        progress.submit(11);
+        assert_eq!(
+            "id=1      log:(flushed/submitted:(10, 11], accepted: 12)",
+            progress.to_string()
+        );
+    }
+
+    #[test]
     fn test_monotonic_updates() {
         let mut progress = IOProgress::new_synchronized(Some(10), 1, "test");
 

@@ -9,6 +9,50 @@ use crate::membership::RaftMembershipEdit;
 use crate::membership::RaftMembershipEditOps;
 
 #[test]
+fn test_display() {
+    let set = btreeset! {1, 2};
+    let nodes = btreemap! {1 => 10, 2 => 20};
+    assert_eq!(
+        "AddVoterIds([1,2])",
+        ChangeMembers::<u64, u64>::AddVoterIds(set.clone()).to_string()
+    );
+    assert_eq!(
+        "AddVoters(1:10,2:20)",
+        ChangeMembers::<u64, u64>::AddVoters(nodes.clone()).to_string()
+    );
+    assert_eq!(
+        "RemoveVoters([1,2])",
+        ChangeMembers::<u64, u64>::RemoveVoters(set.clone()).to_string()
+    );
+    assert_eq!(
+        "ReplaceAllVoters([1,2])",
+        ChangeMembers::<u64, u64>::ReplaceAllVoters(set.clone()).to_string()
+    );
+    assert_eq!(
+        "AddNodes(1:10,2:20)",
+        ChangeMembers::<u64, u64>::AddNodes(nodes.clone()).to_string()
+    );
+    assert_eq!(
+        "SetNodes(1:10,2:20)",
+        ChangeMembers::<u64, u64>::SetNodes(nodes.clone()).to_string()
+    );
+    assert_eq!(
+        "RemoveNodes([1,2])",
+        ChangeMembers::<u64, u64>::RemoveNodes(set.clone()).to_string()
+    );
+    assert_eq!(
+        "ReplaceAllNodes(1:10,2:20)",
+        ChangeMembers::<u64, u64>::ReplaceAllNodes(nodes).to_string()
+    );
+
+    let batch = ChangeMembers::<u64, u64>::Batch(vec![
+        ChangeMembers::AddVoterIds(btreeset! {1}),
+        ChangeMembers::RemoveNodes(btreeset! {2}),
+    ]);
+    assert_eq!("Batch([AddVoterIds([1]),RemoveNodes([2])])", batch.to_string());
+}
+
+#[test]
 fn nested_batch_applies_edits_in_order_before_finishing_target() {
     let add = ChangeMembers::AddNodes(btreemap! {1 => 10, 2 => 20});
     let voters = ChangeMembers::ReplaceAllVoters(btreeset! {1, 2});

@@ -85,6 +85,23 @@ mod tests {
     use crate::log_id_range::LogIdRange;
 
     #[test]
+    fn test_display() {
+        let range = LogIdRange::<UTConfig>::new(Some(log_id(1, 1, 52)), Some(log_id(1, 1, 60)));
+        assert_eq!(
+            "Probe{(T1-N1.52, T1-N1.60]}",
+            Payload::Probe { log_id_range: range }.to_string()
+        );
+
+        let logs_since = Payload::<UTConfig>::LogsSince {
+            prev: Some(log_id(1, 1, 52)),
+        };
+        assert_eq!("LogsSince{T1-N1.52}", logs_since.to_string());
+
+        let logs_since = Payload::<UTConfig>::LogsSince { prev: None };
+        assert_eq!("LogsSince{None}", logs_since.to_string());
+    }
+
+    #[test]
     fn probe_completes_after_any_request() {
         let range = LogIdRange::<UTConfig>::new(Some(log_id(1, 1, 52)), Some(log_id(1, 1, 60)));
         let payload = Payload::Probe { log_id_range: range };

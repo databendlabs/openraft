@@ -14,6 +14,7 @@ use crate::core::ServerState;
 use crate::declare_raft_types;
 use crate::engine::Command;
 use crate::engine::Engine;
+use crate::engine::EntryStamper;
 use crate::engine::Stamper;
 use crate::engine::testing::log_id;
 use crate::entry::RaftEntry;
@@ -563,4 +564,15 @@ fn test_an_entry_without_a_timestamp_ends_the_order_check() -> anyhow::Result<()
     }
 
     Ok(())
+}
+
+/// `Debug` of a stamper shows the last timestamp it gave out.
+#[test]
+fn test_stamper_debug_shows_the_last_timestamp() {
+    let mut stamper = Stamper::<TsConfig, _>::new(Clock::at(5));
+    assert_eq!("Stamper { last: 0, .. }", format!("{:?}", stamper));
+
+    let mut entry = stamped(log_id(1, 1, 1), 0);
+    stamper.stamp_first(&mut entry);
+    assert_eq!("Stamper { last: 5, .. }", format!("{:?}", stamper));
 }

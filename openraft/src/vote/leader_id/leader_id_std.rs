@@ -255,6 +255,11 @@ mod tests {
     use super::LeaderId;
     use crate::vote::RaftLeaderId;
 
+    #[test]
+    fn test_display() {
+        assert_eq!("T1-N2", LeaderId::<u64, u64>::new(1, 2).to_string());
+    }
+
     #[cfg(feature = "serde")]
     #[test]
     fn test_committed_leader_id_serde() -> anyhow::Result<()> {

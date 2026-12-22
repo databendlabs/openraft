@@ -139,6 +139,12 @@ mod tests {
     use crate::vote::leader_id_adv;
     use crate::vote::leader_id_std;
 
+    #[test]
+    fn test_display() {
+        let vote = CommittedVote::new(leader_id_adv::LeaderId::<u64, u64>::new(1, 2));
+        assert_eq!("<T1-N2:Q>", vote.to_string());
+    }
+
     /// `cmp()` and the derived `partial_cmp()` order committed votes as `Vote` orders the same
     /// votes, over terms and node IDs 0 to 2. `LogIOId` derives both of its comparisons from them.
     fn assert_order_follows_the_vote_order<LID>()
