@@ -217,6 +217,19 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn test_last_log_id() {
+        use crate::engine::testing::UTConfig;
+        use crate::engine::testing::log_id;
+        use crate::type_config::alias::SnapshotMetaOf;
+
+        let meta = SnapshotMetaOf::<UTConfig> {
+            last_log_id: Some(log_id(1, 2, 3)),
+            last_membership: Default::default(),
+            last_timestamp: Default::default(),
+        };
+        assert_eq!(Some(&log_id(1, 2, 3)), meta.last_log_id());
+    }
 
     /// Covers the field names and order, the empty `snapshot_id` that is written, and that a 0.9
     /// id is ignored on read. JSON drops the struct name, so this test does not cover it.

@@ -40,3 +40,27 @@ where
     C: RaftTypeConfig,
 {
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::engine::testing::UTConfig;
+    use crate::engine::testing::log_id;
+    use crate::entry::RaftEntry;
+    use crate::storage::RaftLogReader;
+    use crate::storage::RaftLogStorageExt;
+    use crate::storage::testing::MemLog;
+    use crate::type_config::TypeConfigExt;
+    use crate::type_config::alias::EntryOf;
+
+    #[test]
+    fn test_blocking_append_appends_the_entries() {
+        UTConfig::<()>::run(async {
+            let mut log = MemLog::default();
+            let entries = [1, 2].map(|i| EntryOf::<UTConfig>::new_blank(log_id(1, 1, i)));
+
+            log.blocking_append(entries.clone()).await.unwrap();
+
+            assert_eq!(entries.to_vec(), log.try_get_log_entries(..).await.unwrap());
+        });
+    }
+}

@@ -2097,3 +2097,6 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+mod suite_test;

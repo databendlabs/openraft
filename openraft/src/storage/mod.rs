@@ -37,6 +37,9 @@ mod snapshot_meta;
 mod snapshot_signature;
 pub(crate) mod v2;
 
+#[cfg(test)]
+pub(crate) mod testing;
+
 pub use self::callback::IOFlushed;
 pub use self::callback::LogApplied;
 #[allow(deprecated)]

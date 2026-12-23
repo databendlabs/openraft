@@ -594,3 +594,6 @@ where
         Ok(LogIdList::new(purged, log_ids))
     }
 }
+
+#[cfg(test)]
+mod helper_test;

@@ -157,10 +157,19 @@ fn test_purged_start_of_range() {
 
 #[test]
 fn test_range_past_the_last_entry() {
-    let mut log = ChunkLog::new(1..=10);
+    tracing::info!("--- an empty first chunk short of the range end reads the rest once");
+    {
+        let mut log = ChunkLog::new(1..=10);
+        assert_eq!(nothing(), log.stream(20..=100));
+        assert_eq!(vec![20..=83, 20..=100], log.reads);
+    }
 
-    assert_eq!(nothing(), log.stream(20..=100));
-    assert_eq!(vec![20..=83, 20..=100], log.reads);
+    tracing::info!("--- an empty first chunk that reaches the range end is the only read");
+    {
+        let mut log = ChunkLog::new(1..=10);
+        assert_eq!(nothing(), log.stream(20..=30));
+        assert_eq!(vec![20..=30], log.reads);
+    }
 }
 
 #[test]

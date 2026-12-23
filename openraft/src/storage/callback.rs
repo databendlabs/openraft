@@ -179,6 +179,30 @@ mod tests {
     use crate::vote::raft_vote::RaftVoteExt;
 
     #[test]
+    #[allow(deprecated)]
+    fn test_io_flushed_log_io_completed_reports_the_result() {
+        UTConfig::<()>::run(async {
+            let (tx, rx) = UTConfig::<()>::oneshot();
+            let callback = IOFlushed::<UTConfig>::signal(tx);
+            callback.log_io_completed(Err(io::Error::other("disk full")));
+
+            let result = rx.await.unwrap();
+            assert_eq!("disk full", result.unwrap_err().to_string());
+        });
+    }
+
+    #[test]
+    fn test_log_applied_sends_the_responses() {
+        UTConfig::<()>::run(async {
+            let (tx, rx) = UTConfig::<()>::oneshot();
+            let applied = LogApplied::<UTConfig>::new(log_id(1, 2, 3), tx);
+            applied.completed(Ok(vec![(), ()]));
+
+            assert_eq!(Ok((log_id(1, 2, 3), vec![(), ()])), rx.await.unwrap());
+        });
+    }
+
+    #[test]
     fn test_io_flushed_noop() {
         UTConfig::<()>::run(async {
             let callback = IOFlushed::<UTConfig>::noop();

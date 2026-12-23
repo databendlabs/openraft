@@ -37,4 +37,14 @@ exclude_re = [
     # reports nothing.
     'replace \+= with (-=|\*=) in <impl Iterator for LeaderLogIdsIter<CLID>>::next$',
     'replace -= with (\+=|/=) in <impl DoubleEndedIterator for LeaderLogIdsIter<CLID>>::next_back$',
+    # Equivalent mutants of `StorageHelper`, named by line, which must follow the code. In
+    # `get_initial_state()`, raising `committed` to `last_applied` (line 202) changes nothing,
+    # because only `last_applied < committed` reads it after; re-applying from `last_applied` to
+    # an equal `committed` (line 208) applies an empty range. In `reconcile_log_with_applied()`,
+    # a `last_log_id` at a smaller index than `last_applied` (line 380) never equals it.
+    'storage/helper\.rs:202:22: replace < with (==|<=) in ',
+    'storage/helper\.rs:208:25: replace < with <= in ',
+    'storage/helper\.rs:380:29: replace < with <= in ',
+    # Test code built for the tests and the benchmarks: a `()` state machine fails every call.
+    '<impl Raft(StateMachine|SnapshotBuilder)<C> for \(\)>::',
 ]

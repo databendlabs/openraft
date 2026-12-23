@@ -96,6 +96,16 @@ mod tests {
     }
 
     #[test]
+    fn repeated_append_completion_changes_nothing() {
+        let mut completed = IOCompletions::<UTConfig>::default();
+        let leader = Vote::new_committed(1, 1).to_committed();
+        let append = IOId::new_log_io(leader, Some(log_id(1, 1, 1)));
+
+        assert!(completed.update(append.clone(), AppendEntries));
+        assert!(!completed.update(append, AppendEntries));
+    }
+
+    #[test]
     fn late_append_is_kept_after_a_newer_vote() {
         let mut completed = IOCompletions::<UTConfig>::default();
         let candidate_vote = Vote::new(1, 1);
