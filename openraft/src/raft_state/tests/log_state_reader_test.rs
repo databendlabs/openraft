@@ -1,8 +1,10 @@
 use crate::RaftState;
 use crate::engine::LogIdList;
 use crate::engine::testing::UTConfig;
+use crate::raft_state::IOState;
 use crate::raft_state::LogStateReader;
 use crate::type_config::alias::LogIdOf;
+use crate::type_config::alias::VoteOf;
 
 fn log_id(term: u64, index: u64) -> LogIdOf<UTConfig> {
     crate::engine::testing::log_id(term, 0, index)
@@ -151,6 +153,19 @@ fn test_raft_state_last_purged_log_id() -> anyhow::Result<()> {
         ..Default::default()
     };
     assert_eq!(Some(log_id(1, 2)), rs.last_purged_log_id().copied());
+
+    Ok(())
+}
+
+/// `io_snapshot_last_log_id()` and `io_purged()` read the flushed snapshot and purge.
+#[test]
+fn test_raft_state_io_snapshot_and_purged() -> anyhow::Result<()> {
+    let mut rs = RaftState::<UTConfig>::default();
+    let vote = VoteOf::<UTConfig>::new_committed(1, 0);
+    *rs.io_state = IOState::new("0", &vote, Some(log_id(1, 3)), Some(log_id(1, 2)), Some(log_id(1, 1)));
+
+    assert_eq!(Some(&log_id(1, 2)), rs.io_snapshot_last_log_id());
+    assert_eq!(Some(&log_id(1, 1)), rs.io_purged());
 
     Ok(())
 }
