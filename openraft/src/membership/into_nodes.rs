@@ -66,3 +66,20 @@ where
         self.into_iter().collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use maplit::btreemap;
+    use maplit::btreeset;
+
+    use super::IntoNodes;
+
+    #[test]
+    fn test_node_ids_into_nodes() {
+        let nodes: BTreeMap<u64, ()> = btreeset! {1, 2}.into_nodes();
+
+        assert_eq!(btreemap! {1 => (), 2 => ()}, nodes);
+    }
+}

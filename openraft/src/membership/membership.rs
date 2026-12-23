@@ -417,4 +417,32 @@ mod tests {
         assert_eq!(Err(NodeNotFound::new(2, Operation::None)), res);
         Ok(())
     }
+
+    /// A set of node IDs converts to a membership whose only config holds them all.
+    #[test]
+    fn test_from_node_ids() {
+        let m = Membership::<u64, ()>::from(btreeset! {1, 2});
+
+        assert_eq!(vec![btreeset! {1, 2}], m.configs);
+        assert_eq!(btreemap! {1 => (), 2 => ()}, m.nodes);
+    }
+
+    /// The deprecated `learner_ids()` returns the nodes outside every config, as
+    /// `non_write_voter_ids()` does.
+    #[test]
+    #[allow(deprecated)]
+    fn test_learner_ids() {
+        let m = Membership::<u64, ()>::new_with_defaults(vec![btreeset! {1, 2}], [3, 4]);
+
+        assert_eq!(vec![3, 4], m.learner_ids().collect::<Vec<_>>());
+    }
+
+    /// `RaftMembershipExt::is_write_voter()` holds for the voters of the configs only.
+    #[test]
+    fn test_is_write_voter() {
+        let m = Membership::<u64, ()>::new_with_defaults(vec![btreeset! {1, 2}], [3]);
+
+        let write_voters = [1, 2, 3, 4].map(|id| RaftMembershipExt::is_write_voter(&m, &id));
+        assert_eq!([true, true, false, false], write_voters);
+    }
 }
