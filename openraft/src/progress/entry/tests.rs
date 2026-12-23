@@ -6,6 +6,7 @@ use crate::engine::EngineConfig;
 use crate::engine::LogIdList;
 use crate::engine::testing::UTConfig;
 use crate::log_id_range::LogIdRange;
+use crate::progress::VecProgressEntry;
 use crate::progress::entry::ProgressEntry;
 use crate::progress::inflight::Inflight;
 use crate::progress::inflight_id::InflightId;
@@ -243,6 +244,20 @@ fn test_update_conflicting_uses_the_one_shot_permission_only_to_revert() -> anyh
         expected.data.searching_end = 7;
 
         let applied = pe.new_updater(&engine_config).update_conflicting(7, None);
+
+        assert!(applied);
+        assert_eq!(expected, pe);
+    }
+
+    tracing::info!(
+        conflict = 6,
+        "a conflict right after matching keeps the permission and the probe"
+    );
+    {
+        let mut expected = pe.clone();
+        expected.data.searching_end = 6;
+
+        let applied = pe.new_updater(&engine_config).update_conflicting(6, None);
 
         assert!(applied);
         assert_eq!(expected, pe);
@@ -922,4 +937,14 @@ fn test_display() {
         "{P(StreamId(0))[T1-N1.5, 6), inflight:Snapshot, inflight_id:7}",
         pe.to_string()
     );
+}
+
+/// `progress_mut()` gives `VecProgress` write access to the matching log ID.
+#[test]
+fn test_progress_mut_writes_matching() {
+    let mut pe = ProgressEntry::<UTConfig>::empty(0, StreamId::new(0), 10);
+
+    *pe.progress_mut() = Some(log_id(5));
+
+    assert_eq!(Some(&log_id(5)), pe.matching());
 }
