@@ -22,6 +22,7 @@ use crate::progress::inflight_id::InflightId;
 use crate::progress::stream_id::StreamId;
 use crate::raft::VoteResponse;
 use crate::raft_state::IOId;
+use crate::raft_state::LogStateReader;
 use crate::replication::replicate::Replicate;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::EntryOf;
@@ -265,6 +266,14 @@ fn test_handle_vote_resp_seen_greater_log_until_caught_up() -> anyhow::Result<()
     eng.output.take_commands();
 
     assert!(!eng.is_there_greater_log());
+
+    tracing::info!("--- reject with a last_log_id equal to the local one records nothing");
+    {
+        let last_log_id = eng.state.last_log_id().cloned();
+        eng.handle_vote_resp(2, VoteResponse::new(Vote::new(2, 1), last_log_id, false));
+
+        assert_eq!(None, eng.seen_greater_log);
+    }
 
     tracing::info!("--- reject with a greater last_log_id records it for election backoff");
     {

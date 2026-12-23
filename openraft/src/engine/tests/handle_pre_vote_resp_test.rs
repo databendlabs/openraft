@@ -14,6 +14,7 @@ use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
 use crate::raft::VoteRequest;
 use crate::raft::VoteResponse;
+use crate::raft_state::LogStateReader;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::StoredMembershipOf;
 use crate::utime::Leased;
@@ -156,6 +157,14 @@ fn test_handle_pre_vote_resp_reject_seen_greater_log() -> anyhow::Result<()> {
     eng.new_pre_candidate(Vote::new(1, 1));
     eng.pre_candidate_mut().unwrap().grant_by(&1);
     eng.output.take_commands();
+
+    tracing::info!("--- pre-vote reject with a last_log_id equal to the local one records nothing");
+    {
+        let last_log_id = eng.state.last_log_id().cloned();
+        eng.handle_pre_vote_resp(2, VoteResponse::new(Vote::new(0, 0), last_log_id, false));
+
+        assert_eq!(None, eng.seen_greater_log);
+    }
 
     tracing::info!("--- pre-vote reject with a greater last_log_id records it for election backoff");
     {

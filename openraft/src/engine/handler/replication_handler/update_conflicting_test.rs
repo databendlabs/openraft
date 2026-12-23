@@ -657,6 +657,18 @@ fn hinted_first_sample_waits_for_durable_acknowledgement() {
     assert_eq!(None, quorum);
 }
 
+/// An empty hint means that the follower's log is empty: the next probe starts at index 0.
+#[test]
+fn empty_hint_probes_from_index_zero() {
+    let mut eng = hint_probe_engine();
+    let mut response = hinted_conflict();
+    response.hint = Some(ConflictHint::new(vec![]));
+
+    eng.replication_handler().update_progress(StreamId::new(2), response, Some(InflightId::new(7)));
+
+    assert_eq!(Some(0), entry(&eng, 2).data.probe_start);
+}
+
 #[test]
 fn hint_without_a_shared_log_id_only_narrows_the_search_range() {
     let mut eng = hint_probe_engine();
