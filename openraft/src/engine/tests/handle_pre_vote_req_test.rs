@@ -102,6 +102,19 @@ fn test_handle_pre_vote_req_rejected_by_quorum_ack_lease() -> anyhow::Result<()>
     Ok(())
 }
 
+/// Only a committed vote holds a leader lease: a vote this node granted to a candidate, however
+/// recent, does not stop it from granting a pre-vote.
+#[test]
+fn test_handle_pre_vote_req_granted_within_the_lease_of_a_non_committed_vote() -> anyhow::Result<()> {
+    let mut eng = eng();
+    eng.state.vote = Leased::new(UTConfig::<()>::now(), Duration::from_millis(500), Vote::new(2, 1));
+
+    let resp = eng.handle_pre_vote_req(VoteRequest::new(Vote::new(3, 0), Some(log_id(1, 1, 1))));
+
+    assert_eq!(VoteResponse::new(Vote::new(2, 1), Some(log_id(1, 1, 1)), true), resp);
+    Ok(())
+}
+
 #[test]
 fn test_handle_pre_vote_req_reject_smaller_last_log_id() -> anyhow::Result<()> {
     let mut eng = eng();

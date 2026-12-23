@@ -41,6 +41,8 @@ use crate::vote::raft_vote::RaftVoteExt;
 #[cfg(test)]
 mod append_membership_test;
 #[cfg(test)]
+mod leader_progress_test;
+#[cfg(test)]
 mod receive_logs_test;
 #[cfg(test)]
 mod try_purge_log_test;

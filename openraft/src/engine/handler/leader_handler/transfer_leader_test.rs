@@ -117,3 +117,37 @@ fn test_transfer_retry_keeps_original_deadline() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+/// `Engine::trigger_transfer_leader()` starts a transfer on a leader, and does nothing on a node
+/// that is not one.
+#[test]
+fn test_trigger_transfer_leader() -> anyhow::Result<()> {
+    tracing::info!("--- a leader starts the transfer");
+    {
+        let mut eng = eng();
+        eng.output.take_commands();
+
+        eng.trigger_transfer_leader(2);
+
+        assert_eq!(Some(&2), eng.leader.as_ref().unwrap().get_transfer_to());
+        assert_eq!(
+            vec![Command::BroadcastTransferLeader {
+                req: TransferLeaderRequest::new(Vote::new_committed(3, 1), 2, Some(log_id(2, 1, 3))),
+            }],
+            eng.output.take_commands()
+        );
+    }
+
+    tracing::info!("--- a node that is not a leader ignores it");
+    {
+        let mut eng = eng();
+        eng.leader = None;
+        eng.output.take_commands();
+
+        eng.trigger_transfer_leader(2);
+
+        assert_eq!(0, eng.output.take_commands().len());
+    }
+
+    Ok(())
+}
