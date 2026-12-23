@@ -37,4 +37,11 @@ exclude_re = [
     # reports nothing.
     'replace \+= with (-=|\*=) in <impl Iterator for LeaderLogIdsIter<CLID>>::next$',
     'replace -= with (\+=|/=) in <impl DoubleEndedIterator for LeaderLogIdsIter<CLID>>::next_back$',
+    # Equivalent mutants of the memberships. `()` converts to `btreemap! {}`, which is
+    # `BTreeMap::new()`; `NodeRole::Campaigner` is `1 << 0`, and `1 >> 0` is the same value; and
+    # the campaigners, read voters and write voters of `Membership` are the same nodes, so
+    # `is_learner()` gets the same answer from `||` and `&&` between them.
+    'replace <impl IntoNodes<NID, N> for \(\)>::into_nodes -> BTreeMap<NID, N> with BTreeMap::new\(\)$',
+    'membership/node_role\.rs:\d+:\d+: replace << with >>$',
+    'replace \|\| with && in Membership<NID, N>::is_learner$',
 ]

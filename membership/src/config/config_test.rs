@@ -89,6 +89,7 @@ fn test_new_checks_that_voters_have_nodes() {
     let config = TestConfig::new(rule.clone(), rule, nodes).unwrap();
     let want = btreemap! {1 => (10, None), 2 => (20, None), 3 => (30, None), 4 => (40, None)};
     assert_eq!(want, config.nodes);
+    assert_eq!(&want, config.nodes());
 }
 
 #[test]
