@@ -41,3 +41,13 @@ impl fmt::Display for StreamId {
         write!(f, "StreamId({})", self.id)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::StreamId;
+
+    #[test]
+    fn test_deref() {
+        assert_eq!(5, *StreamId::new(5));
+    }
+}

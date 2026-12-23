@@ -412,3 +412,17 @@ fn test_display() {
     };
     assert_eq!("Clear:None, inflight_id:7", clear.to_string());
 }
+
+/// Each `is_*()` predicate holds for its own variant only.
+#[test]
+fn test_variant_predicates() {
+    let id = InflightId::new(1);
+    let probe = Inflight::<UTConfig>::probe(None, Some(log_id(1)), id);
+    let logs_since = Inflight::<UTConfig>::logs_since(None, id);
+    let snapshot = Inflight::<UTConfig>::snapshot(id);
+    let all = [&probe, &logs_since, &snapshot, &Inflight::None];
+
+    assert_eq!([true, false, false, false], all.map(|x| x.is_probe()));
+    assert_eq!([false, true, false, false], all.map(|x| x.is_logs_since()));
+    assert_eq!([false, false, true, false], all.map(|x| x.is_sending_snapshot()));
+}
