@@ -221,3 +221,33 @@ fn test_trigger_purge_log_in_use_not_moved_back_by_snapshot() -> anyhow::Result<
 
     Ok(())
 }
+
+/// A purge up to the index right after the scheduled one moves the schedule forward.
+#[test]
+fn test_trigger_purge_log_right_after_the_scheduled_purge() -> anyhow::Result<()> {
+    let mut eng = eng();
+    eng.state.snapshot_meta = SnapshotMeta {
+        last_log_id: Some(log_id(1, 0, 3)),
+        last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 0, 1)), m12()),
+        last_timestamp: Default::default(),
+    };
+    eng.state.purge_upto = Some(log_id(1, 0, 2));
+    let snapshot_log_id = log_id(1, 0, 3);
+    eng.state.io_state.apply_progress.try_update_all(snapshot_log_id);
+    eng.state.io_state.snapshot.try_update_all(snapshot_log_id);
+    eng.state.purge_progress_mut().try_update_all(log_id(1, 0, 2));
+    eng.state.log_ids = LogIdList::new(Some(log_id(1, 0, 2)), [log_id(1, 0, 10)]);
+
+    eng.trigger_purge_log(3);
+
+    assert_eq!(Some(log_id(1, 0, 3)), eng.state.purge_upto);
+    assert_eq!(
+        vec![Command::PurgeLog {
+            upto: log_id(1, 0, 3),
+            can_postpone: true,
+        }],
+        eng.output.take_commands()
+    );
+
+    Ok(())
+}

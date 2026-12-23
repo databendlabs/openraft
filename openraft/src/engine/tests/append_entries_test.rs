@@ -526,3 +526,21 @@ fn test_append_entries_drops_entries_not_following_prev_log_id() -> anyhow::Resu
 
     Ok(())
 }
+
+/// An append accepted with the committed vote of another node records the contact with that
+/// leader.
+#[test]
+fn test_append_entries_records_leader_contact() -> anyhow::Result<()> {
+    let mut eng = eng();
+
+    let res = eng.append_entries(
+        &Vote::new_committed(2, 1),
+        LogSegment::new(Some(log_id(2, 1, 3)), vec![]),
+    );
+
+    assert!(res.is_ok());
+    assert!(eng.state.last_leader_contact.is_some());
+    assert_eq!(eng.state.vote_last_modified(), eng.state.last_leader_contact);
+
+    Ok(())
+}
