@@ -12,6 +12,7 @@ use crate::OptionalSend;
 use crate::RaftNetworkFactory;
 use crate::async_runtime::MpscReceiver;
 use crate::async_runtime::MpscSender;
+use crate::async_runtime::watch::WatchSender;
 use crate::core::SharedReplicateBatch;
 use crate::core::notification::Notification;
 use crate::core::sm::Command;
@@ -595,6 +596,109 @@ fn unreachable_transfer_waits_for_the_network_backoff() {
             let expected = vec![Some(log_id(1, 0, 5)), Some(log_id(1, 0, 6))];
             assert_eq!(expected, *sent.lock().unwrap());
             drop(senders);
+        }
+    });
+}
+
+/// The first 10 network errors in a row retry the transfer at once: only the 11th starts the
+/// network's backoff.
+#[test]
+fn network_errors_back_off_after_ten_immediate_retries() {
+    run_paused(async {
+        let delay = Duration::from_millis(300);
+        let network = StreamingError::Network(NetworkError::from_string("connection reset"));
+        let mut results = vec![Err(network); 11];
+        results.push(Ok(SnapshotResponse::new(leader_vote())));
+        let mut h = spawn_transmitter(results, Some(vec![delay; 2]));
+        let start = C::now();
+
+        tracing::info!("--- 11 transfers fail with a network error, then the 12th succeeds");
+        let mut asked_at = vec![];
+        for index in 1..=12 {
+            let tx = h.snapshot_request().await;
+            asked_at.push(C::now() - start);
+            tx.send(Some(snapshot(index))).unwrap();
+        }
+
+        tracing::info!("--- only the transfer after the 11th error waited for the backoff");
+        {
+            assert_eq!(vec![Duration::ZERO; 11], asked_at[..11].to_vec());
+            assert!(
+                asked_at[11] >= delay,
+                "expect a wait of {:?}, waited: {:?}",
+                delay,
+                asked_at[11]
+            );
+
+            let (matching, _) = expect_matching(h.next_notification().await);
+            assert_eq!(Some(log_id(1, 0, 12)), matching);
+            assert!(h.next_notification().await.is_none());
+            h.join().await;
+        }
+    });
+}
+
+/// A timeout retries the transfer at once: unlike an unreachable target, it starts no backoff.
+#[test]
+fn timeout_retries_without_backoff() {
+    run_paused(async {
+        let timeout = StreamingError::Timeout(Timeout {
+            action: RPCTypes::InstallSnapshot,
+            id: 0,
+            target: 1,
+            timeout: Duration::from_millis(10),
+        });
+        let succeed = Ok(SnapshotResponse::new(leader_vote()));
+        let mut h = spawn_transmitter([Err(timeout), succeed], Some(vec![Duration::from_millis(300)]));
+        let start = C::now();
+
+        tracing::info!("--- the first transfer times out, and the second is asked for at once");
+        {
+            h.snapshot_request().await.send(Some(snapshot(5))).unwrap();
+            let tx = h.snapshot_request().await;
+            assert_eq!(Duration::ZERO, C::now() - start);
+            tx.send(Some(snapshot(6))).unwrap();
+        }
+
+        tracing::info!("--- the second transfer credits log 6");
+        {
+            let (matching, _) = expect_matching(h.next_notification().await);
+            assert_eq!(Some(log_id(1, 0, 6)), matching);
+            assert!(h.next_notification().await.is_none());
+            h.join().await;
+        }
+    });
+}
+
+/// A leader that has lost its quorum sends nothing in a quiet period: the transmitter asks for the
+/// snapshot only once the period ends.
+#[test]
+fn quiet_period_holds_back_the_transfer() {
+    run_paused(async {
+        let quiet = Duration::from_millis(600);
+        let mut h = spawn_transmitter([Ok(SnapshotResponse::new(leader_vote()))], None);
+        let start = C::now();
+        let probe = QuorumLossProbe {
+            quorum_acked_at: start,
+            leader_lease: Duration::ZERO,
+            interval: quiet,
+        };
+        h.senders.1.send(Some(probe)).unwrap();
+
+        tracing::info!(?quiet, "--- the snapshot is asked for after the quiet period");
+        {
+            let tx = h.snapshot_request().await;
+            let waited = C::now() - start;
+            assert!(waited >= quiet, "expect a wait of {:?}, waited: {:?}", quiet, waited);
+            tx.send(Some(snapshot(5))).unwrap();
+        }
+
+        tracing::info!("--- the transfer credits log 5");
+        {
+            let (matching, _) = expect_matching(h.next_notification().await);
+            assert_eq!(Some(log_id(1, 0, 5)), matching);
+            assert!(h.next_notification().await.is_none());
+            h.join().await;
         }
     });
 }

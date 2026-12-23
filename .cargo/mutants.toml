@@ -37,4 +37,8 @@ exclude_re = [
     # reports nothing.
     'replace \+= with (-=|\*=) in <impl Iterator for LeaderLogIdsIter<CLID>>::next$',
     'replace -= with (\+=|/=) in <impl DoubleEndedIterator for LeaderLogIdsIter<CLID>>::next_back$',
+    # Equivalent mutants of replication: `SnapshotTransmitter::stream_snapshot()` counts its
+    # attempts in `ith` only for a log message. The names hold lines 115 and 117, which must follow
+    # the code.
+    'replication/snapshot_transmitter\.rs:(115:28: delete -|117:17: replace \+= with (\*=|-=)) in ',
 ]
