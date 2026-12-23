@@ -425,3 +425,15 @@ fn test_membership_state_display() {
         state.to_string()
     );
 }
+
+/// The committed membership cannot be after the effective one.
+#[test]
+fn test_membership_state_validate_rejects_committed_after_effective() {
+    let m = || Membership::<u64, ()>::new_with_defaults(vec![btreeset! {1, 2}], []);
+    let committed = Arc::new(StoredMembership::new(Some(log_id(1, 0, 3)), m()));
+    let effective = Arc::new(StoredMembership::new(Some(log_id(1, 0, 2)), m()));
+
+    let state = MembershipState::<UtClid, Membership<u64, ()>>::new(committed, effective);
+
+    assert!(validit::Validate::validate(&state).is_err());
+}

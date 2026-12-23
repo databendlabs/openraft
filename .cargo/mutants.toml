@@ -37,4 +37,11 @@ exclude_re = [
     # reports nothing.
     'replace \+= with (-=|\*=) in <impl Iterator for LeaderLogIdsIter<CLID>>::next$',
     'replace -= with (\+=|/=) in <impl DoubleEndedIterator for LeaderLogIdsIter<CLID>>::next_back$',
+    # Equivalent mutants of the raft state: they assign a value equal to the one held. An IO
+    # cursor advances to the value it holds, and a committed membership is replaced with one of
+    # the same log ID, which implies the same membership.
+    'replace < with <= in IOProgress<T>::try_(update_all|accept|submit|flush)$',
+    'replace > with >= in RaftState<C>::accept_log_io$',
+    'replace < with <= in MembershipState<CLID, Mem>::commit$',
+    'replace > with >= in MembershipState<CLID, Mem>::install_membership_snapshot$',
 ]
