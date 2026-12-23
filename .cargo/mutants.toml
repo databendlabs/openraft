@@ -47,4 +47,23 @@ exclude_re = [
     'storage/helper\.rs:380:29: replace < with <= in ',
     # Test code built for the tests and the benchmarks: a `()` state machine fails every call.
     '<impl Raft(StateMachine|SnapshotBuilder)<C> for \(\)>::',
+    # Equivalent mutants of the engine. `CommandScheduler::merge_front_append_entries()` counts the
+    # merged commands only for a debug log, `Engine::append_entries()` checks `dropped > 0` only to
+    # log an error, and `ServerStateHandler::update_server_state_if_changed()` computes `was_leader`
+    # and `is_leader`, on lines 46 and 47, which must follow the code, only to pick a log message.
+    'replace \+= with (\*=|-=) in CommandScheduler<.a, C, SM>::merge_front_append_entries$',
+    'replace > with (<|==|>=) in Engine<C, SM>::append_entries$',
+    'server_state_handler/mod\.rs:4[67]:\d+: replace == with != in ',
+    '(delete !|replace && with \|\|) in ServerStateHandler<.st, C>::update_server_state_if_changed$',
+    # These assign a value equal to the one held: the greater log ID seen, the index to purge up to,
+    # the scheduled purge, the last timestamp.
+    'replace > with >= in Engine<C, SM>::(set_greater_log|trigger_purge_log)$',
+    'replace < with <= in LogHandler<.x, C, SM>::schedule_policy_based_purge$',
+    'stamper\.rs:\d+:\d+: replace > with >= in raise$',
+    # A vote that passes `update_vote()` before `record_leader_contact()` is committed, and names
+    # another node: a vote of this node makes it a leader, and the follower handler that runs next
+    # asserts that it is not one. So the guard always holds.
+    'replace && with \|\| in Engine<C, SM>::record_leader_contact$',
+    # A candidate's vote is not committed, so it never equals the committed vote of a leader.
+    'replace > with >= in EstablishHandler<.x, C>::establish$',
 ]

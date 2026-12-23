@@ -413,6 +413,11 @@ fn test_log_id_list_last() -> anyhow::Result<()> {
     // 1 element, with purged
     let ids = LogIdList::<UtClid>::new(Some(log_id(1, 1, 2)), vec![log_id(1, 1, 5)]);
     assert_eq!(Some(&log_id(1, 1, 5)), ids.last());
+    assert_eq!(Some(log_id(1, 1, 5).to_ref()), ids.last_ref());
+    assert_eq!(
+        Some(log_id(1, 1, 5).committed_leader_id()),
+        ids.last_committed_leader_id()
+    );
 
     // 2 elements, no purged
     let ids = LogIdList::<UtClid>::new(None, vec![log_id(1, 1, 3), log_id(2, 1, 6)]);

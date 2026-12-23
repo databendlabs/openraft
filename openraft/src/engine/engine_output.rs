@@ -179,8 +179,11 @@ where
 #[cfg(test)]
 mod tests {
     use super::EngineOutput;
+    use crate::Config;
     use crate::batch::Batch;
+    use crate::core::notification::Notification;
     use crate::engine::Command;
+    use crate::engine::Condition;
     use crate::engine::Engine;
     use crate::engine::testing::UTConfig;
     use crate::engine::testing::UTLeaderId;
@@ -318,5 +321,52 @@ mod tests {
         assert_eq!(expected, commands);
         let retained_capacity = output.commands.capacity();
         assert_eq!(capacity, retained_capacity);
+    }
+
+    /// A postponed notification waits for its condition with the replies, out of the main queue.
+    #[test]
+    fn test_postpone_command_queues_notification_by_its_condition() {
+        let mut output: EngineOutput<UTConfig> = EngineOutput::default();
+        let cmd = Command::SendNotification {
+            when: Some(Condition::Snapshot {
+                log_id: log_id(1, 0, 5),
+            }),
+            notification: Notification::LogPurged { upto: log_id(1, 0, 3) },
+        };
+
+        assert_eq!(Ok(()), output.postpone_command(cmd));
+
+        assert_eq!(0, output.len());
+        assert_eq!(1, output.pending_responds.on_snapshot.len());
+    }
+
+    /// `len()` and `iter_commands()` see the queued commands in order.
+    #[test]
+    fn test_len_and_iter_commands() {
+        let mut output: EngineOutput<UTConfig> = EngineOutput::default();
+        output.push_command(append(1));
+        output.push_command(purge(1, true));
+
+        assert_eq!(2, output.len());
+        assert_eq!(
+            vec![&append(1), &purge(1, true)],
+            output.iter_commands().collect::<Vec<_>>()
+        );
+    }
+
+    /// `sched_commands()` merges the `AppendEntries` at the front of the queue.
+    #[test]
+    fn test_sched_commands_merges_front_append_entries() {
+        let mut output: EngineOutput<UTConfig> = EngineOutput::default();
+        output.push_command(append(1));
+        output.push_command(append(2));
+
+        output.sched_commands(&Config::default());
+
+        let merged = Command::AppendEntries {
+            committed_vote: Vote::<UTLeaderId>::new(1, 0).to_committed(),
+            entries: Batch::of([1, 2].map(|i| blank_ent::<UTConfig>(1, 0, i))),
+        };
+        assert_eq!(vec![merged], output.take_commands());
     }
 }

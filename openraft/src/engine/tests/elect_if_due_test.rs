@@ -95,6 +95,21 @@ fn test_election_without_pre_vote_starts_once_the_deadline_has_passed() {
     );
 }
 
+/// An election forgets the greater log ID that an earlier one saw: the next election waits for the
+/// normal timeout again.
+#[test]
+fn test_election_resets_the_seen_greater_log() {
+    let mut eng = eng();
+    let now = UTConfig::<()>::now();
+    eng.state.vote = Leased::new(now, Duration::ZERO, Vote::new(1, 2));
+    eng.seen_greater_log = Some(log_id(1, 1, 1));
+
+    eng.elect_if_due(now + eng.election_timeout() + ONE_NS, true, false);
+
+    assert_eq!(ServerState::Candidate, eng.state.server_state);
+    assert_eq!(None, eng.seen_greater_log);
+}
+
 /// A heartbeat that refreshes the leader lease moves the deadline later.
 #[test]
 fn test_stale_deadline_after_a_lease_refresh_is_rejected() {
