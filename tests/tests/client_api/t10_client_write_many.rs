@@ -26,6 +26,7 @@ use openraft_memstore::TypeConfig;
 use crate::fixtures::RaftRouter;
 use crate::fixtures::WAIT_TIMEOUT;
 use crate::fixtures::log_id;
+use crate::fixtures::long_lease;
 use crate::fixtures::rpc_kind::RpcKind;
 use crate::fixtures::rpc_request::RpcRequest;
 use crate::fixtures::rpc_rule::RpcRule;
@@ -54,7 +55,7 @@ async fn client_write_many() -> Result<()> {
     let config = Config {
         enable_tick: false,
         enable_elect: false,
-        ..Default::default()
+        ..long_lease()
     };
 
     let mut router = RaftRouter::new(config)?;
@@ -119,7 +120,7 @@ async fn client_write_many_expect_leader() -> Result<()> {
     let config = Config {
         enable_tick: false,
         enable_elect: false,
-        ..Default::default()
+        ..long_lease()
     };
     let mut router = RaftRouter::new(config)?;
 

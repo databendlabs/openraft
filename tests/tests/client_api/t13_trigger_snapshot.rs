@@ -2,6 +2,7 @@ use openraft::Config;
 
 use crate::fixtures::RaftRouter;
 use crate::fixtures::log_id;
+use crate::fixtures::long_lease;
 use crate::fixtures::ut_harness;
 
 /// Manually trigger a snapshot with `Raft::trigger_snapshot()` on Leader and Follower.
@@ -10,7 +11,7 @@ use crate::fixtures::ut_harness;
 async fn trigger_snapshot() -> anyhow::Result<()> {
     let config = Config {
         enable_heartbeat: false,
-        ..Default::default()
+        ..long_lease()
     };
 
     let mut router = RaftRouter::new(config)?;

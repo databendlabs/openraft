@@ -19,6 +19,7 @@ use crate::fixtures::RaftRouter;
 use crate::fixtures::WAIT_TIMEOUT;
 use crate::fixtures::expect_timeout;
 use crate::fixtures::log_id;
+use crate::fixtures::long_lease;
 use crate::fixtures::ut_harness;
 
 /// How long a node is observed to show that it does not apply an entry.
@@ -127,7 +128,7 @@ async fn relaxed_reads_skip_the_committed_tail() -> Result<()> {
             enable_local_lease_read: Some(local),
             enable_tick: false,
             enable_elect: false,
-            ..Default::default()
+            ..long_lease()
         };
         let mut router = RaftRouter::new(config)?;
         tracing::info!(local, "--- initialize a leader and pause its apply worker");

@@ -242,7 +242,7 @@ async fn remove_leader_manual_step_down() -> Result<()> {
         enable_heartbeat: false,
         enable_elect: false,
         removed_leader_step_down: StepDownPolicy::Never,
-        ..Default::default()
+        ..long_lease()
     };
     let mut router = RaftRouter::new(config)?;
 
@@ -291,7 +291,7 @@ async fn remove_leader_fenced_step_down() -> Result<()> {
         enable_heartbeat: false,
         enable_elect: false,
         removed_leader_step_down: StepDownPolicy::Never,
-        ..Default::default()
+        ..long_lease()
     };
     let mut router = RaftRouter::new(config)?;
 

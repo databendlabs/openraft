@@ -21,6 +21,7 @@ use openraft_memstore::TypeConfig;
 use crate::fixtures::MemRaft;
 use crate::fixtures::RaftRouter;
 use crate::fixtures::log_id;
+use crate::fixtures::long_lease;
 use crate::fixtures::timeout;
 use crate::fixtures::ut_harness;
 
@@ -52,11 +53,9 @@ fn last_log_id_mismatch(expected: LogIdOf<TypeConfig>, actual: LogIdOf<TypeConfi
 async fn write_expecting_a_refused_write_is_rejected() -> Result<()> {
     let config = Config {
         heartbeat_interval: 20,
-        election_timeout_min: 100,
-        election_timeout_max: 200,
         enable_heartbeat: false,
         enable_elect: false,
-        ..Default::default()
+        ..long_lease()
     };
     let mut router = RaftRouter::new(config.clone())?;
 
