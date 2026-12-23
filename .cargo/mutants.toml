@@ -32,6 +32,10 @@ additional_cargo_args = ["--features", "serde"]
 # Mutants left out of the run, each with its reason. A regex matches the mutant's name, as `cargo
 # mutants --list` prints it.
 exclude_re = [
+    # Equivalent mutants of replication: `SnapshotTransmitter::stream_snapshot()` counts its
+    # attempts in `ith` only for a log message. The names hold lines 115 and 117, which must follow
+    # the code.
+    'replication/snapshot_transmitter\.rs:(115:28: delete -|117:17: replace \+= with (\*=|-=)) in ',
     # These make `LeaderLogIdsIter` endless for some ranges. The tests that collect it into a
     # `Vec` then take gigabytes in a second, until the GitHub runner shuts down and the shard
     # reports nothing.
