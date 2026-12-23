@@ -233,4 +233,13 @@ mod tests {
         assert!(!uncommitted_user.committed);
         assert_eq!(uncommitted_user.leader_id, Vote::<UTLeaderId>::new(8, 10).leader_id);
     }
+
+    /// `try_to_committed()` converts a committed vote and only a committed one.
+    #[test]
+    fn test_try_to_committed() {
+        let committed = Vote::<UTLeaderId>::new_committed(7, 9);
+        assert_eq!(Some(committed.to_committed()), committed.try_to_committed());
+
+        assert_eq!(None, Vote::<UTLeaderId>::new(7, 9).try_to_committed());
+    }
 }

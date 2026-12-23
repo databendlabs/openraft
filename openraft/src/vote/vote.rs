@@ -170,6 +170,19 @@ mod tests {
 
             Ok(())
         }
+
+        /// `is_committed()` reads the `committed` flag, which the deprecated `commit()` sets.
+        #[test]
+        #[allow(deprecated)]
+        fn test_is_committed_and_commit() {
+            assert!(Vote::<UTLeaderId>::new_committed(1, 2).is_committed());
+
+            let mut vote = Vote::<UTLeaderId>::new(1, 2);
+            assert!(!vote.is_committed());
+
+            vote.commit();
+            assert_eq!(Vote::<UTLeaderId>::new_committed(1, 2), vote);
+        }
     }
 
     mod feature_single_term_leader {
