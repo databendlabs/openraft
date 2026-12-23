@@ -30,3 +30,17 @@ fn test_raft_state_validate_snapshot_is_none() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+/// The scheduled purge cannot be behind the logs already purged.
+#[test]
+fn test_raft_state_validate_rejects_purge_upto_behind_purged() -> anyhow::Result<()> {
+    let rs = RaftState::<UTConfig> {
+        log_ids: LogIdList::new(Some(log_id(1, 1)), vec![log_id(3, 4)]),
+        purge_upto: None,
+        ..Default::default()
+    };
+
+    assert!(rs.validate().is_err());
+
+    Ok(())
+}

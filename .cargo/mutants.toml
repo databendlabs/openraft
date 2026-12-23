@@ -52,6 +52,13 @@ exclude_re = [
     'storage/helper\.rs:202:22: replace < with (==|<=) in ',
     'storage/helper\.rs:208:25: replace < with <= in ',
     'storage/helper\.rs:380:29: replace < with <= in ',
+    # Equivalent mutants of the raft state: they assign a value equal to the one held. An IO
+    # cursor advances to the value it holds, and a committed membership is replaced with one of
+    # the same log ID, which implies the same membership.
+    'replace < with <= in IOProgress<T>::try_(update_all|accept|submit|flush)$',
+    'replace > with >= in RaftState<C>::accept_log_io$',
+    'replace < with <= in MembershipState<CLID, Mem>::commit$',
+    'replace > with >= in MembershipState<CLID, Mem>::install_membership_snapshot$',
     # Test code built for the tests and the benchmarks: a `()` state machine fails every call.
     '<impl Raft(StateMachine|SnapshotBuilder)<C> for \(\)>::',
     # Equivalent mutants of the engine. `CommandScheduler::merge_front_append_entries()` counts the

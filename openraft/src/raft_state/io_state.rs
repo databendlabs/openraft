@@ -245,6 +245,8 @@ where T: PartialOrd + fmt::Debug + fmt::Display + Clone {
 
 #[cfg(test)]
 mod tests {
+    use validit::Validate;
+
     use super::IOState;
     use crate::engine::testing::UTConfig;
     use crate::engine::testing::log_id;
@@ -272,6 +274,27 @@ mod tests {
             let actual = state.calculate_local_committed();
             assert_eq!(expected, actual);
         }
+    }
+
+    #[test]
+    fn test_snapshot_is_the_flushed_snapshot() {
+        let vote = VoteOf::<UTConfig>::new_committed(1, 0);
+        let state = IOState::<UTConfig>::new("0", &vote, Some(log_id(1, 0, 3)), Some(log_id(1, 0, 2)), None);
+
+        assert_eq!(Some(&log_id(1, 0, 2)), state.snapshot());
+    }
+
+    /// A cursor of an `IOProgress` flushed past what it submitted makes the whole state invalid.
+    #[test]
+    fn test_validate_rejects_flushed_ahead_of_submitted() {
+        let mut state = IOState::<UTConfig>::default();
+        assert!(state.validate().is_ok());
+
+        // `Valid` would panic on the next access; this test checks what `validate()` returns.
+        state.apply_progress.enable_validation(false);
+        state.apply_progress.flush(log_id(1, 0, 2));
+
+        assert!(state.validate().is_err());
     }
 
     #[test]
