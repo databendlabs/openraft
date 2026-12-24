@@ -7,7 +7,7 @@ If [`RaftLogStorage::append`][] takes longer than the election timeout, heartbea
 trigger elections.
 
 **Solution**: Increase both [`Config::election_timeout_min`][] and [`Config::election_timeout_max`][].
-Ensure `heartbeat_interval < election_timeout_min / 2` and that election timeout is at least
+Keep `election_timeout_min` at least 3× `heartbeat_interval`, as the defaults do, and at least
 10× your typical [`RaftLogStorage::append`][] latency.
 
 [`RaftMetrics::current_leader`]: `crate::metrics::RaftMetrics::current_leader`

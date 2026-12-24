@@ -2,7 +2,9 @@
 
 The simplest and most appropriate way to initialize a cluster is to call
 `Raft::initialize()` on **exactly one node**. The other nodes should remain
-empty and wait for the initialized node to replicate logs to them.
+empty and wait for the initialized node to replicate logs to them. Calling it
+on several nodes with an identical configuration is also safe, but different
+configurations can split the cluster; see [cluster formation][`cluster_formation`].
 
 Assuming there are three nodes `n1, n2, n3`, there are two approaches:
 
@@ -19,3 +21,5 @@ Assuming there are three nodes `n1, n2, n3`, there are two approaches:
 
 The incremental method provides flexibility to start with a single-node
 cluster for testing and expand it later for production.
+
+[`cluster_formation`]: `crate::docs::cluster_control::cluster_formation`

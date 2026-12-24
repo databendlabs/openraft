@@ -4,7 +4,9 @@
 
 The simplest and most appropriate way to initialize a cluster is to call
 `Raft::initialize()` on **exactly one node**. The other nodes should remain
-empty and wait for the initialized node to replicate logs to them.
+empty and wait for the initialized node to replicate logs to them. Calling it
+on several nodes with an identical configuration is also safe, but different
+configurations can split the cluster; see [cluster formation][`cluster_formation`].
 
 Assuming there are three nodes `n1, n2, n3`, there are two approaches:
 
@@ -22,6 +24,8 @@ Assuming there are three nodes `n1, n2, n3`, there are two approaches:
 The incremental method provides flexibility to start with a single-node
 cluster for testing and expand it later for production.
 
+[`cluster_formation`]: `crate::docs::cluster_control::cluster_formation`
+
 
 ### Are there any issues with running a single node service?
 
@@ -31,16 +35,6 @@ Running a cluster with just one node is a standard approach for testing or as an
 
 A single node functions exactly the same as cluster mode.
 It will consistently maintain the `Leader` status and never transition to `Candidate` or `Follower` states.
-
-
-### Can I call `initialize()` on multiple nodes?
-
-Calling `initialize()` on multiple nodes with **identical configuration** is
-acceptable and will not cause consistency issues — the Raft voting protocol
-ensures that only one leader will be elected.
-
-However, calling `initialize()` with **different configurations** on different
-nodes may lead to a split-brain condition and must be avoided.
 
 
 ## Core Concepts
@@ -168,12 +162,15 @@ This generalization rolls out in phases:
 
 ### Why is log id a tuple of `(term, node_id, log_index)`?
 
-In standard Raft log id is `(term, log_index)`, in Openraft he log id `(term,
-node_id, log_index)` is used to minimize the chance of election conflicts.
-This way in every term there could be more than one leader elected, and the last one is valid.
+In standard Raft, a log id is `(term, log_index)`. Openraft's default leader
+ID, [`leader_id_adv`][], adds the node ID, so that more than one leader can be
+elected in a term and the greatest `(term, node_id)` wins. This minimizes the
+chance of election conflicts. With [`leader_id_std`][], a log id is
+`(term, log_index)`, as in standard Raft.
 See: [`leader-id`](`crate::docs::data::leader_id`) for details.
 
-[`leader-id`]: `crate::docs::data::leader_id`
+[`leader_id_adv`]: `crate::impls::leader_id_adv`
+[`leader_id_std`]: `crate::impls::leader_id_std`
 
 
 ## Configuration & Tuning
@@ -264,7 +261,7 @@ If [`RaftLogStorage::append`][] takes longer than the election timeout, heartbea
 trigger elections.
 
 **Solution**: Increase both [`Config::election_timeout_min`][] and [`Config::election_timeout_max`][].
-Ensure `heartbeat_interval < election_timeout_min / 2` and that election timeout is at least
+Keep `election_timeout_min` at least 3× `heartbeat_interval`, as the defaults do, and at least
 10× your typical [`RaftLogStorage::append`][] latency.
 
 [`RaftMetrics::current_leader`]: `crate::metrics::RaftMetrics::current_leader`
@@ -562,19 +559,8 @@ impl RaftStateMachine<TypeConfig> for MyStateMachine {
 }
 ```
 
-2. **Use [`Raft::with_state_machine`][] to call your custom methods:**
-
-```rust,ignore
-// On follower: receive and save snapshot from leader
-let snapshot_data = receive_snapshot_from_leader().await?;
-
-raft.with_state_machine(|sm: &mut MyStateMachine| {
-    Box::pin(async move {
-        // Call YOUR custom method
-        sm.force_save_snapshot(snapshot_data).await
-    })
-}).await??;
-```
+2. **Call them through [`Raft::with_state_machine`][]**, as `receive_snapshot()` in the
+   example below does.
 
 **Example: Custom snapshot distribution:**
 
@@ -1077,13 +1063,29 @@ Use `MyRaftConfig` in your Raft setup to utilize the custom node structure.
 
 **Symptom**: [`ClientWriteError::ForwardToLeader`][] is returned but the `leader_id` field is `None`
 
-**Cause**: The current leader is no longer in the cluster's membership configuration.
-This occurs after a membership change that removes the leader node.
+**Cause**: The node cannot name a leader to forward the write to. The error's
+[`reason`][`ForwardToLeader::reason`] tells the cases apart:
 
-**Solution**: If `leader_id` is `None`, query [`RaftMetrics::current_leader`][] to find the new
-leader, or retry the membership query after the new leader is elected.
+- `NotLeader`: the node knows no established leader, for example during an
+  election, or the leader it knows is no longer in its membership, for example
+  after a membership change removed that leader.
+- `LeaseExpired`: the node is the leader, and still reports
+  [`ServerState::Leader`][], but no quorum has acknowledged it within the
+  leader lease, so it cannot confirm that it may accept writes. It does not
+  step down: it keeps sending heartbeats and accepts writes again once a quorum
+  acknowledges it. See [CheckQuorum][].
+- `LeadershipTransfer`: the leader is handing leadership over, and the target
+  is not in its membership, so the error cannot name it.
+
+**Solution**: Retry after a delay, on the node that
+[`RaftMetrics::current_leader`][] names once a leader is known. A write that
+was accepted before the lease expired may still commit, so if the application
+times it out, it must treat the result as unknown.
 
 [`ClientWriteError::ForwardToLeader`]: `crate::error::ClientWriteError::ForwardToLeader`
+[`ForwardToLeader::reason`]: `crate::errors::ForwardToLeader::reason`
+[`ServerState::Leader`]: `crate::ServerState::Leader`
+[CheckQuorum]: `crate::docs::protocol::check_quorum`
 [`RaftMetrics::current_leader`]: `crate::metrics::RaftMetrics::current_leader`
 
 
@@ -1108,28 +1110,6 @@ See: <https://github.com/databendlabs/openraft/issues/1357>
 [`Raft::shutdown`]: `crate::Raft::shutdown`
 
 [`Raft::try_shutdown`]: `crate::Raft::try_shutdown`
-
-
-### Why can a Leader reject a client write?
-
-A node may still report [`ServerState::Leader`][] while returning
-[`ForwardToLeader`][] with no target for a new write. This means its last quorum
-acknowledgement is older than the leader lease, so it cannot currently confirm
-that it still has authority to accept new proposals.
-
-The node does not step down. It continues heartbeat and replication traffic so
-that it can renew its lease if quorum communication recovers. Once a quorum
-acknowledges it again, new writes are accepted automatically.
-
-Writes accepted before the lease expired remain pending and may still commit.
-If an application times them out, it must treat their result as unknown.
-
-See [CheckQuorum][] for the protocol and its difference from conventional
-self-demotion.
-
-[`ServerState::Leader`]: crate::ServerState::Leader
-[`ForwardToLeader`]: crate::errors::ForwardToLeader
-[CheckQuorum]: crate::docs::protocol::check_quorum
 
 
 ### How to restore a cluster from a snapshot backup?
@@ -1284,13 +1264,17 @@ node.
 
 ## Troubleshooting & Safety
 
-### Panic: "assertion failed: self.internal_server_state.is_following()"
+### Panic: "assertion failed: self.leader.is_none()"
 
-**Symptom**: Node crashes with `panicked at 'assertion failed: self.internal_server_state.is_following()'`
+**Symptom**: After a node becomes leader, a build with debug assertions panics
+with `assertion failed: self.leader.is_none()`. Openraft 0.9.13 and earlier
+report `assertion failed: self.internal_server_state.is_following()` instead.
 
-**Cause**: [`RaftNetworkFactory`][] creates a connection from a node to itself. When this node
-becomes leader, it sends replication messages to itself, but Openraft expects only followers to
-receive replication messages.
+**Cause**: [`RaftNetworkFactory`][] creates a connection from a node to itself,
+usually because two node IDs map to one address. The leader then sends
+replication messages to itself, and Openraft expects only followers to receive
+them. Openraft, like standard Raft, cannot detect a wrong address, and builds
+without debug assertions do not check for this.
 
 **Solution**: In [`RaftNetworkFactory::new_client`][], ensure the target node ID never equals
 the local node's ID. Each node ID in [`Membership`][] must map to a different node.
@@ -1397,29 +1381,6 @@ sequence safe either, as long as the wiped node rejoins under its old ID. See:
 [Can I reuse the ID of a removed node for a new node?](#can-i-reuse-the-id-of-a-removed-node-for-a-new-node)
 
 [`Config::allow_log_reversion`]: `crate::config::Config::allow_log_reversion`
-
-
-### Is Openraft resilient to incorrectly configured clusters?
-
-No, Openraft, like standard raft, cannot identify errors in cluster configuration.
-
-A common error is the assigning incorrect network addresses to a node. In such
-a scenario, if this node becomes the leader, it will attempt to replicate
-logs to itself. This will cause Openraft to panic because replication
-messages can only be received by a follower.
-
-```text
-thread 'main' panicked at openraft/src/engine/engine_impl.rs:793:9:
-assertion failed: self.internal_server_state.is_following()
-```
-
-```ignore
-// openraft/src/engine/engine_impl.rs:793
-pub(crate) fn following_handler(&mut self) -> FollowingHandler<C> {
-    debug_assert!(self.internal_server_state.is_following());
-    // ...
-}
-```
 
 
 ### Excessive "RPCError err=NetworkError" in logs when a node is offline

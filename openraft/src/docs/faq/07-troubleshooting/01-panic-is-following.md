@@ -1,10 +1,14 @@
-### Panic: "assertion failed: self.internal_server_state.is_following()"
+### Panic: "assertion failed: self.leader.is_none()"
 
-**Symptom**: Node crashes with `panicked at 'assertion failed: self.internal_server_state.is_following()'`
+**Symptom**: After a node becomes leader, a build with debug assertions panics
+with `assertion failed: self.leader.is_none()`. Openraft 0.9.13 and earlier
+report `assertion failed: self.internal_server_state.is_following()` instead.
 
-**Cause**: [`RaftNetworkFactory`][] creates a connection from a node to itself. When this node
-becomes leader, it sends replication messages to itself, but Openraft expects only followers to
-receive replication messages.
+**Cause**: [`RaftNetworkFactory`][] creates a connection from a node to itself,
+usually because two node IDs map to one address. The leader then sends
+replication messages to itself, and Openraft expects only followers to receive
+them. Openraft, like standard Raft, cannot detect a wrong address, and builds
+without debug assertions do not check for this.
 
 **Solution**: In [`RaftNetworkFactory::new_client`][], ensure the target node ID never equals
 the local node's ID. Each node ID in [`Membership`][] must map to a different node.

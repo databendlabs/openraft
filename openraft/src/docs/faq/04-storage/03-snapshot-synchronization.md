@@ -42,19 +42,8 @@ impl RaftStateMachine<TypeConfig> for MyStateMachine {
 }
 ```
 
-2. **Use [`Raft::with_state_machine`][] to call your custom methods:**
-
-```rust,ignore
-// On follower: receive and save snapshot from leader
-let snapshot_data = receive_snapshot_from_leader().await?;
-
-raft.with_state_machine(|sm: &mut MyStateMachine| {
-    Box::pin(async move {
-        // Call YOUR custom method
-        sm.force_save_snapshot(snapshot_data).await
-    })
-}).await??;
-```
+2. **Call them through [`Raft::with_state_machine`][]**, as `receive_snapshot()` in the
+   example below does.
 
 **Example: Custom snapshot distribution:**
 
