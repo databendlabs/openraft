@@ -229,11 +229,6 @@ check_missing_doc:
 	# Warn about missing doc for public API
 	RUSTDOCFLAGS="-W missing_docs" cargo doc --all --no-deps
 
-guide:
-	mdbook build
-	@echo "doc is built in:"
-	@echo "./guide/book/index.html"
-
 test-turmoil: test-turmoil-default test-turmoil-threshold
 
 test-turmoil-default:
@@ -481,7 +476,7 @@ clean:
 	cargo clean --manifest-path jepsen/openraft-test-app/Cargo.toml
 	rm -rf tests/_log
 
-.PHONY: test test-runtime test-turmoil test-turmoil-default test-turmoil-threshold verify verify-full verify-timing basic_check fmt fmt_check fix clippy-basic clippy lint clean doc docs-check guide detsim detsim-threshold typos
+.PHONY: test test-runtime test-turmoil test-turmoil-default test-turmoil-threshold verify verify-full verify-timing basic_check fmt fmt_check fix clippy-basic clippy lint clean doc docs-check detsim detsim-threshold typos
 
 # Focused validation for the optional core-loop occupancy timer.
 .PHONY: test-core-busy-time

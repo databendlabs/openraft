@@ -1,6 +1,5 @@
 
 # Directory Ignores ##########################################################
-guide/book
 target
 vendor
 .idea
