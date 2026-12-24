@@ -55,6 +55,20 @@ A commit message starting with these keywords needs attention:
   that names them without it keeps compiling for a config without timestamps. A config with
   timestamps names its timestamp type there, or uses the aliases `SnapshotMetaOf<C>` and
   `SnapshotOf<C, SD>`, which are unchanged.
+- `RaftTypeConfig::Entry` and the `Entry` option of `declare_raft_types!` are removed. Every log
+  entry is now an [`Entry`](crate::impls::Entry) of the configured `Payload`, which
+  `EntryOf<C>` names; `DefaultEntryOf<C>`, the same type, is deprecated. Remove `Entry = ...`
+  from `declare_raft_types!` and from bounds such as `C: RaftTypeConfig<Entry = ...>`, remove
+  `type Entry` from a `RaftTypeConfig` written by hand, and replace `C::Entry` with `EntryOf<C>`,
+  in bounds too.
+- An application with its own `RaftEntry` type converts its entries to and from `EntryOf<C>` in
+  its log store and network, which keeps the format of the entries it stores and sends. The
+  `raft-kv-memstore-grpc` example converts its protobuf `Entry` this way. A type that derives
+  serde's traits and holds only `log_id: LogIdOf<C>` followed by `payload: C::Payload` needs no
+  conversion: with the `serde` feature, `Entry` serializes the same way, so the `raft-kv-rkyv`
+  example replaced its type with `Entry`. Other data that the type stored, such as a timestamp,
+  moves into the payload: `Entry` implements `Timestamped` by forwarding to a payload that
+  implements it.
 
 ## Upgrade from v0.10.1 to v0.10.2
 

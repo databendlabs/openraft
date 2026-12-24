@@ -45,6 +45,7 @@ use crate::entry::RaftEntry;
 use crate::storage::RaftLogStorage;
 use crate::storage::RaftStateMachine;
 use crate::testing::log::StoreBuilder;
+use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::VoteOf;
 use crate::vote::raft_vote::RaftVoteExt;
@@ -194,8 +195,8 @@ where
                 let log_id = model.leader_log_id(index);
                 let ids = membership.then(|| BTreeSet::from([1, 2, 3 + index % 3]));
                 entries.push(match &ids {
-                    Some(ids) => C::Entry::new_membership(log_id.clone(), membership_of::<C>(ids)),
-                    None => C::Entry::new_blank(log_id.clone()),
+                    Some(ids) => EntryOf::<C>::new_membership(log_id.clone(), membership_of::<C>(ids)),
+                    None => EntryOf::<C>::new_blank(log_id.clone()),
                 });
                 model.entries.push((log_id, ids));
             }
@@ -317,7 +318,7 @@ where
 }
 
 /// The log ID and the membership of each entry.
-fn parts<C>(entries: Vec<C::Entry>) -> Vec<(LogIdOf<C>, Option<C::Membership>)>
+fn parts<C>(entries: Vec<EntryOf<C>>) -> Vec<(LogIdOf<C>, Option<C::Membership>)>
 where C: RaftTypeConfig {
     entries.into_iter().map(|entry| (entry.log_id(), entry.get_membership())).collect()
 }

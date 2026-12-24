@@ -1,7 +1,7 @@
-//! Define the configuration of types used by the Raft, such as [`NodeId`], log [`Entry`], etc.
+//! Define the configuration of types used by the Raft, such as [`NodeId`], log [`Payload`], etc.
 //!
 //! [`NodeId`]: `RaftTypeConfig::NodeId`
-//! [`Entry`]: `RaftTypeConfig::Entry`
+//! [`Payload`]: `RaftTypeConfig::Payload`
 
 pub mod async_runtime;
 pub(crate) mod util;
@@ -20,7 +20,6 @@ use crate::NodeId;
 use crate::OptionalSend;
 use crate::OptionalSync;
 use crate::batch::Batch;
-use crate::entry::RaftEntry;
 use crate::entry::RaftPayload;
 use crate::errors::ErrorSource;
 use crate::membership::RaftMembership;
@@ -69,10 +68,6 @@ use crate::vote::raft_vote::RaftVote;
 ///         MembershipEdit   = openraft::impls::ChangeMembers<Self::NodeId, Self::Node>,
 ///         Timestamp        = openraft::impls::NoTimestamp,
 ///         Payload          = openraft::impls::EntryPayload<Self::D, Self::Membership>,
-///         Entry            = openraft::impls::Entry<
-///             <Self::LeaderId as openraft::vote::RaftLeaderId>::Committed,
-///             Self::Payload,
-///         >,
 ///         Responder<T>     = openraft::impls::OneshotResponder<Self, T>,
 ///         Batch<T>         = openraft::impls::InlineBatch<T>,
 ///         AsyncRuntime     = openraft::impls::TokioRuntime,
@@ -94,6 +89,7 @@ use crate::vote::raft_vote::RaftVote;
 ///
 /// [`Raft`]: crate::Raft
 /// [`declare_raft_types!`]: crate::declare_raft_types
+#[since(version = "0.10.3", change = "removed `Entry` associated type")]
 #[since(version = "0.10.3", change = "added `Timestamp` associated type")]
 #[since(version = "0.10.0", change = "added `MembershipEdit` associated type")]
 #[since(version = "0.10.0", change = "added `Membership` associated type")]
@@ -199,16 +195,11 @@ pub trait RaftTypeConfig:
     type Timestamp: RaftTimestamp;
 
     /// Raft log entry payload.
+    ///
+    /// A log entry is an [`Entry`](crate::impls::Entry) that holds its log ID and this payload;
+    /// [`EntryOf<C>`](crate::type_config::alias::EntryOf) names it.
     #[since(version = "0.10.0", change = "added configurable log payload type")]
     type Payload: RaftPayload<D = Self::D, Membership = Self::Membership>;
-
-    /// Raft log entry with the configured payload.
-    #[since(version = "0.10.0", change = "link entry payload to configured `Payload`")]
-    #[since(
-        version = "0.10.0",
-        change = "from `RaftEntry<Self>` to `RaftEntry` with associated type constraints"
-    )]
-    type Entry: RaftEntry<CommittedLeaderId = <Self::LeaderId as RaftLeaderId>::Committed, Payload = Self::Payload>;
 
     /// Asynchronous runtime type.
     type AsyncRuntime: AsyncRuntime;
@@ -307,9 +298,11 @@ pub mod alias {
     pub type QuorumSetOf<C> = <MembershipOf<C> as RaftMembership>::QuorumSet;
     #[since(version = "0.10.0")]
     pub type PayloadOf<C> = <C as RaftTypeConfig>::Payload;
-    pub type EntryOf<C> = <C as RaftTypeConfig>::Entry;
-    /// The timestamp type of `C`, which entries that implement
-    /// [`Timestamped`](crate::timestamp::Timestamped) must store to get stamped.
+    /// The log entry of `C`: an [`Entry`](crate::impls::Entry) of the configured payload.
+    #[since(version = "0.10.3", change = "name `Entry<CommittedLeaderIdOf<C>, PayloadOf<C>>`")]
+    pub type EntryOf<C> = crate::impls::Entry<CommittedLeaderIdOf<C>, PayloadOf<C>>;
+    /// The timestamp type of `C`, which a payload that implements
+    /// [`Timestamped`](crate::timestamp::Timestamped) must store for its entries to get stamped.
     #[since(version = "0.10.3")]
     pub type TimestampOf<C> = <C as RaftTypeConfig>::Timestamp;
     pub type SnapshotDataOf<C, SM> = <SM as RaftStateMachine<C>>::SnapshotData;
@@ -356,8 +349,10 @@ pub mod alias {
     pub type CommittedLeaderIdOf<C> = <LeaderIdOf<C> as RaftLeaderId>::Committed;
     pub(crate) type RefLogIdOf<'a, C> = crate::log_id::ref_log_id::RefLogId<'a, CommittedLeaderIdOf<C>>;
     pub type EntryPayloadOf<C> = EntryPayload<DOf<C>, MembershipOf<C>>;
+    #[since(version = "0.10.3", change = "deprecated, use `EntryOf`")]
     #[since(version = "0.10.0", change = "use configured payload type")]
-    pub type DefaultEntryOf<C> = crate::impls::Entry<CommittedLeaderIdOf<C>, PayloadOf<C>>;
+    #[deprecated(since = "0.10.3", note = "use `EntryOf` instead")]
+    pub type DefaultEntryOf<C> = EntryOf<C>;
     pub type StoredMembershipOf<C> = crate::StoredMembership<CommittedLeaderIdOf<C>, MembershipOf<C>>;
     pub type SnapshotSignatureOf<C> = crate::storage::SnapshotSignature<CommittedLeaderIdOf<C>>;
     pub type SnapshotMetaOf<C> = crate::storage::SnapshotMeta<CommittedLeaderIdOf<C>, MembershipOf<C>, TimestampOf<C>>;

@@ -19,6 +19,7 @@ use crate::storage::RaftStateMachine;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::BatchOf;
 use crate::type_config::alias::CommittedLeaderIdOf;
+use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::InstantOf;
 use crate::type_config::alias::PayloadOf;
 
@@ -111,7 +112,7 @@ where
             .enumerate()
             .map(|(i, (payload, log_id))| {
                 tracing::debug!("assign log id: {}", log_id);
-                let mut entry = C::Entry::new(log_id, payload);
+                let mut entry = EntryOf::<C>::new(log_id, payload);
                 // One reading of the clock stamps the batch: `now()` stamps its first entry, and
                 // `next()` of the previous timestamp each later one.
                 if let Some(stamper) = self.stamper.as_mut() {
