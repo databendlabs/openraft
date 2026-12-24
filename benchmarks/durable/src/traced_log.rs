@@ -5,6 +5,7 @@ use std::io;
 use openraft::LogState;
 use openraft::OptionalSend;
 use openraft::RaftTypeConfig;
+use openraft::alias::EntryOf;
 use openraft::alias::LogIdOf;
 use openraft::alias::VoteOf;
 use openraft::entry::RaftEntry;
@@ -60,7 +61,7 @@ where
 
     async fn append<I>(&mut self, entries: I, callback: IOFlushed<C>) -> Result<(), io::Error>
     where
-        I: IntoIterator<Item = C::Entry> + OptionalSend,
+        I: IntoIterator<Item = EntryOf<C>> + OptionalSend,
         I::IntoIter: OptionalSend,
     {
         if !write_trace::enabled() {

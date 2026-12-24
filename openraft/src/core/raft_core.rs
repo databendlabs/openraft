@@ -141,6 +141,7 @@ use crate::type_config::alias::BatchOf;
 use crate::type_config::alias::ChangeMembershipErrorOf;
 use crate::type_config::alias::CommittedLeaderIdOf;
 use crate::type_config::alias::CommittedVoteOf;
+use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::InstantOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::MembershipEditOf;
@@ -2858,7 +2859,7 @@ where
     async fn run_append_entries(
         &mut self,
         committed_vote: CommittedVoteOf<C>,
-        entries: BatchOf<C, C::Entry>,
+        entries: BatchOf<C, EntryOf<C>>,
     ) -> Result<(), StorageError<C>> {
         let last_log_id = entries.last().unwrap().log_id();
         let last_log_index = last_log_id.index();
