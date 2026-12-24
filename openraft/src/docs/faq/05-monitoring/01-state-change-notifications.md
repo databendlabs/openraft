@@ -28,65 +28,12 @@ loop {
 }
 ```
 
-The second example calls a function once when the current node becomes the leader.
-Every metrics update wakes `changed()`, such as a new log entry, a heartbeat, or a membership change,
-so a loop that calls the function whenever the state is `Leader` calls it on every update while this node leads.
-This loop keeps the leader ID that the previous pass saw this node leading under,
-and calls the function only for a leader ID that the previous pass did not show:
-
-```ignore
-use openraft::ServerState;
-use openraft::async_runtime::WatchReceiver;
-use openraft::vote::RaftLeaderId;
-// Needed where the vote type is generic, such as `C::Vote`.
-use openraft::vote::RaftVote;
-
-let mut rx = raft.metrics();
-
-// The leader ID that the previous pass saw this node leading under, if any.
-let mut prev_leading = None;
-loop {
-    let leading = {
-        let m = rx.borrow_and_update();
-        let leader_id = m.vote.leader_id();
-        let leads = m.running_state.is_ok()
-            && m.state == ServerState::Leader
-            && m.vote.is_committed()
-            && leader_id.node_id() == &m.id
-            && leader_id.term() == m.current_term;
-        leads.then(|| leader_id.clone())
-    };
-
-    if leading.is_some() && leading != prev_leading {
-        app_init_leader();
-    }
-    prev_leading = leading;
-
-    rx.changed().await?;
-}
-```
-
-The loop follows these rules:
-
-- **Leadership**. The report shows local leadership when the node is running as `Leader`
-  and the flushed committed `vote` matches the node ID and `current_term`.
-  A quorum of peer grants can elect the node before the new committed vote appears in metrics.
-  The term check ensures the loop waits for that vote.
-- **Initial metrics**: the first pass reads the current metrics without waiting,
-  so a node that already leads when the loop starts is initialized at once.
-- **Repeated observations**: updates that keep the same leadership,
-  such as a new log entry, a heartbeat, or a membership change, call nothing.
-  A leader ID includes the term, so leading in a later term calls the function again.
-- **Missed transitions**: the receiver keeps only the latest metrics,
-  so the loop can miss intermediate transitions:
-  a leadership that begins and ends between two reads calls nothing.
-
-[`Raft::on_leader_change()`][] follows the same rules,
-and also calls a callback when the leadership ends.
+To run code when this node becomes the leader and when it stops, use
+[`Raft::on_leader_change()`][]; see
+[How to start/stop services when a node becomes leader?](#how-to-startstop-services-when-a-node-becomes-leader)
 
 [`Raft::server_metrics()`][] publishes [`RaftServerMetrics`][] for fields such as the server state,
-flushed vote, and membership. Use the full [`RaftMetrics`][] for the leadership loop above,
-which needs `current_term` alongside the flushed vote.
+flushed vote, and membership.
 [`Raft::data_metrics()`][] publishes [`RaftDataMetrics`][] for fields such as the log and snapshot.
 
 [`RaftMetrics`]: `crate::metrics::RaftMetrics`

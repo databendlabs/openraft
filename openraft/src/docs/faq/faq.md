@@ -766,65 +766,12 @@ loop {
 }
 ```
 
-The second example calls a function once when the current node becomes the leader.
-Every metrics update wakes `changed()`, such as a new log entry, a heartbeat, or a membership change,
-so a loop that calls the function whenever the state is `Leader` calls it on every update while this node leads.
-This loop keeps the leader ID that the previous pass saw this node leading under,
-and calls the function only for a leader ID that the previous pass did not show:
-
-```ignore
-use openraft::ServerState;
-use openraft::async_runtime::WatchReceiver;
-use openraft::vote::RaftLeaderId;
-// Needed where the vote type is generic, such as `C::Vote`.
-use openraft::vote::RaftVote;
-
-let mut rx = raft.metrics();
-
-// The leader ID that the previous pass saw this node leading under, if any.
-let mut prev_leading = None;
-loop {
-    let leading = {
-        let m = rx.borrow_and_update();
-        let leader_id = m.vote.leader_id();
-        let leads = m.running_state.is_ok()
-            && m.state == ServerState::Leader
-            && m.vote.is_committed()
-            && leader_id.node_id() == &m.id
-            && leader_id.term() == m.current_term;
-        leads.then(|| leader_id.clone())
-    };
-
-    if leading.is_some() && leading != prev_leading {
-        app_init_leader();
-    }
-    prev_leading = leading;
-
-    rx.changed().await?;
-}
-```
-
-The loop follows these rules:
-
-- **Leadership**. The report shows local leadership when the node is running as `Leader`
-  and the flushed committed `vote` matches the node ID and `current_term`.
-  A quorum of peer grants can elect the node before the new committed vote appears in metrics.
-  The term check ensures the loop waits for that vote.
-- **Initial metrics**: the first pass reads the current metrics without waiting,
-  so a node that already leads when the loop starts is initialized at once.
-- **Repeated observations**: updates that keep the same leadership,
-  such as a new log entry, a heartbeat, or a membership change, call nothing.
-  A leader ID includes the term, so leading in a later term calls the function again.
-- **Missed transitions**: the receiver keeps only the latest metrics,
-  so the loop can miss intermediate transitions:
-  a leadership that begins and ends between two reads calls nothing.
-
-[`Raft::on_leader_change()`][] follows the same rules,
-and also calls a callback when the leadership ends.
+To run code when this node becomes the leader and when it stops, use
+[`Raft::on_leader_change()`][]; see
+[How to start/stop services when a node becomes leader?](#how-to-startstop-services-when-a-node-becomes-leader)
 
 [`Raft::server_metrics()`][] publishes [`RaftServerMetrics`][] for fields such as the server state,
-flushed vote, and membership. Use the full [`RaftMetrics`][] for the leadership loop above,
-which needs `current_term` alongside the flushed vote.
+flushed vote, and membership.
 [`Raft::data_metrics()`][] publishes [`RaftDataMetrics`][] for fields such as the log and snapshot.
 
 [`RaftMetrics`]: `crate::metrics::RaftMetrics`
@@ -875,43 +822,23 @@ answers which question.
 
 ### How to detect which nodes are currently down or unreachable?
 
-To monitor node availability in your Raft cluster, use [`RaftMetrics`][] from
-the leader node via [`Raft::metrics()`][]. This provides real-time visibility
-into node reachability without requiring membership changes.
+On the leader, read two fields of the [`RaftMetrics`][] that
+[`Raft::metrics()`][] returns:
 
-There are two primary approaches to detect unreachable nodes:
+- [`RaftMetrics::heartbeat`][]: when each node last acknowledged the leader.
+  A time far in the past means the node is likely down or unreachable.
+- [`RaftMetrics::replication`][]: the last log each node holds. A node far
+  behind [`RaftMetrics::last_log_index`][] is lagging or down.
 
-**Method 1: Monitor replication lag**
-Check the field [`RaftMetrics::replication`][], which contains a
-`BTreeMap<NodeId, Option<LogId>>` showing the last replicated log for each node.
-If a node's replication significantly lags behind
-[`RaftMetrics::last_log_index`][], it indicates replication issues and the node
-may be down.
-
-**Method 2: Monitor heartbeat timestamps (since OpenRaft 0.10)**
-Use the field [`RaftMetrics::heartbeat`][], which stores `BTreeMap<NodeId, Option<SerdeInstant>>`
-containing the timestamp of the last acknowledgment from each node. If a
-timestamp is significantly behind the current time, the node is likely
-unreachable.
-
-Both methods provide "unreachable from leader" perspective, which is typically
-what matters for cluster health monitoring. This approach allows you to maintain
-a list of active nodes without modifying cluster membership.
+Both show reachability from the leader, and need no membership change.
+[Detecting node failures][`detecting`] shows code for both checks.
 
 [`RaftMetrics`]: `crate::metrics::RaftMetrics`
 [`Raft::metrics()`]: `crate::Raft::metrics`
 [`RaftMetrics::replication`]: `crate::metrics::RaftMetrics::replication`
 [`RaftMetrics::last_log_index`]: `crate::metrics::RaftMetrics::last_log_index`
 [`RaftMetrics::heartbeat`]: `crate::metrics::RaftMetrics::heartbeat`
-
-
-### How to minimize error logging when a follower is offline
-
-Excessive error logging, like `ERROR openraft::replication: 248: RPCError err=NetworkError: ...`, occurs when a follower node becomes unresponsive. To alleviate this, implement a mechanism within [`RaftNetworkV2`][] that returns a [`Unreachable`][] error instead of a [`NetworkError`][] when immediate replication retries to the affected node are not advised.
-
-[`RaftNetworkV2`]: `crate::network::RaftNetworkV2`
-[`Unreachable`]: `crate::error::Unreachable`
-[`NetworkError`]: `crate::error::NetworkError`
+[`detecting`]: `crate::docs::cluster_control::monitoring_maintenance#detecting-node-failures`
 
 
 ### How to start/stop services when a node becomes leader?
@@ -989,36 +916,15 @@ this node), use [`Raft::on_cluster_leader_change()`][] instead.
 
 **Important considerations**:
 
-- **Committed leadership**: `start` only fires when the metrics show this node
-  running as the leader with a committed vote, acknowledged by a quorum. It does
-  not fire while the node is a candidate, or for a committed vote that the node
-  keeps after a restart, a removal, or a shutdown.
-
-- **Stop when leadership ends**: `stop` fires once the metrics stop showing
-  that leadership: the node follows another leader, campaigns again, steps down
-  as a removed leader, or stops. Closing the watch handle ends the callbacks
-  without a `stop` call, so stop a service that still runs yourself, as the
-  example does after `close()` returns.
-
-- **Alternating callbacks**: The `start` and `stop` callbacks are guaranteed
-  to be called in alternating order: `start` → `stop` → `start` → `stop` → ...
-  Even if a node transitions directly from leader in Term 1 to leader in Term 2,
-  `stop` will be called with the old `leader_id` before `start` is called with
-  the new one. This ensures proper resource cleanup between leadership terms.
-
-- **Local observations**: The callbacks follow the local metrics, which keep
-  only the latest update, so a short leadership can pass without a callback,
-  and a callback runs after the change it reports. A leader cut off from a
-  quorum keeps its role, so the services of an old and a new leader can run at
-  the same time. Do not use the callbacks to authorize reads or to keep an old
-  leader from acting.
-
-- **Idempotent operations**: Ensure your start/stop logic is idempotent.
-
-- **Async callbacks**: The future that a callback returns is awaited before the
-  watch reads the metrics again. Unless the `single-threaded` feature is
-  enabled, the future must be `Send`, so it cannot hold a
-  `std::sync::MutexGuard` across an `await`.
+- [`Raft::on_leader_change()`][] documents when each callback fires: `start`
+  for a committed leadership of this node in the current term, `stop` when
+  that leadership ends or the node stops, always in alternating order. Closing
+  the handle calls no `stop`, so stop a service that still runs yourself, as
+  the example does after `close()` returns.
+- The callbacks follow the local metrics and authorize nothing. A leader cut
+  off from its quorum keeps its role, so the services of an old and a new
+  leader can run at the same time.
+- Make the start and stop logic idempotent.
 
 [`Raft::on_leader_change()`]: `crate::Raft::on_leader_change`
 [`Raft::on_cluster_leader_change()`]: `crate::Raft::on_cluster_leader_change`

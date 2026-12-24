@@ -73,36 +73,15 @@ this node), use [`Raft::on_cluster_leader_change()`][] instead.
 
 **Important considerations**:
 
-- **Committed leadership**: `start` only fires when the metrics show this node
-  running as the leader with a committed vote, acknowledged by a quorum. It does
-  not fire while the node is a candidate, or for a committed vote that the node
-  keeps after a restart, a removal, or a shutdown.
-
-- **Stop when leadership ends**: `stop` fires once the metrics stop showing
-  that leadership: the node follows another leader, campaigns again, steps down
-  as a removed leader, or stops. Closing the watch handle ends the callbacks
-  without a `stop` call, so stop a service that still runs yourself, as the
-  example does after `close()` returns.
-
-- **Alternating callbacks**: The `start` and `stop` callbacks are guaranteed
-  to be called in alternating order: `start` → `stop` → `start` → `stop` → ...
-  Even if a node transitions directly from leader in Term 1 to leader in Term 2,
-  `stop` will be called with the old `leader_id` before `start` is called with
-  the new one. This ensures proper resource cleanup between leadership terms.
-
-- **Local observations**: The callbacks follow the local metrics, which keep
-  only the latest update, so a short leadership can pass without a callback,
-  and a callback runs after the change it reports. A leader cut off from a
-  quorum keeps its role, so the services of an old and a new leader can run at
-  the same time. Do not use the callbacks to authorize reads or to keep an old
-  leader from acting.
-
-- **Idempotent operations**: Ensure your start/stop logic is idempotent.
-
-- **Async callbacks**: The future that a callback returns is awaited before the
-  watch reads the metrics again. Unless the `single-threaded` feature is
-  enabled, the future must be `Send`, so it cannot hold a
-  `std::sync::MutexGuard` across an `await`.
+- [`Raft::on_leader_change()`][] documents when each callback fires: `start`
+  for a committed leadership of this node in the current term, `stop` when
+  that leadership ends or the node stops, always in alternating order. Closing
+  the handle calls no `stop`, so stop a service that still runs yourself, as
+  the example does after `close()` returns.
+- The callbacks follow the local metrics and authorize nothing. A leader cut
+  off from its quorum keeps its role, so the services of an old and a new
+  leader can run at the same time.
+- Make the start and stop logic idempotent.
 
 [`Raft::on_leader_change()`]: `crate::Raft::on_leader_change`
 [`Raft::on_cluster_leader_change()`]: `crate::Raft::on_cluster_leader_change`
