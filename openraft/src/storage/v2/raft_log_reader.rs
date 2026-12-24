@@ -280,7 +280,7 @@ where C: RaftTypeConfig
     async fn try_get_log_entries<RB: RangeBounds<u64> + Clone + Debug + OptionalSend>(
         &mut self,
         range: RB,
-    ) -> Result<Vec<C::Entry>, io::Error>;
+    ) -> Result<Vec<EntryOf<C>>, io::Error>;
 
     /// Return the last saved vote by [`RaftLogStorage::save_vote`].
     ///
@@ -329,7 +329,7 @@ where C: RaftTypeConfig
     /// [`RaftLogStorage::append`]: crate::storage::RaftLogStorage::append
     /// [`RaftLogStorage::purge`]: crate::storage::RaftLogStorage::purge
     #[since(version = "0.10.0")]
-    async fn limited_get_log_entries(&mut self, start: u64, end: u64) -> Result<Vec<C::Entry>, io::Error> {
+    async fn limited_get_log_entries(&mut self, start: u64, end: u64) -> Result<Vec<EntryOf<C>>, io::Error> {
         self.try_get_log_entries(start..end).await
     }
 

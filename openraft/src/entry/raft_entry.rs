@@ -11,6 +11,9 @@ use crate::vote::RaftCommittedLeaderId;
 
 /// Defines operations on an entry.
 ///
+/// Openraft uses one implementation, [`Entry`](crate::impls::Entry): every log entry is an `Entry`,
+/// and an application calls these methods on it.
+///
 /// # Methods to inherit
 ///
 /// An implementation defines [`new`](Self::new), [`log_id_parts`](Self::log_id_parts)

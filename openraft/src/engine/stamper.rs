@@ -6,6 +6,7 @@ use crate::engine::EntryStamper;
 use crate::entry::RaftEntry;
 use crate::timestamp::TimestampSource;
 use crate::timestamp::Timestamped;
+use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::SnapshotMetaOf;
 use crate::type_config::alias::TimestampOf;
 
@@ -13,7 +14,7 @@ use crate::type_config::alias::TimestampOf;
 pub(crate) struct Stamper<C, S>
 where
     C: RaftTypeConfig,
-    C::Entry: Timestamped<Timestamp = TimestampOf<C>>,
+    EntryOf<C>: Timestamped<Timestamp = TimestampOf<C>>,
 {
     source: S,
 
@@ -27,7 +28,7 @@ where
 impl<C, S> Stamper<C, S>
 where
     C: RaftTypeConfig,
-    C::Entry: Timestamped<Timestamp = TimestampOf<C>>,
+    EntryOf<C>: Timestamped<Timestamp = TimestampOf<C>>,
 {
     pub(crate) fn new(source: S) -> Self {
         Self {
@@ -38,7 +39,7 @@ where
     }
 
     /// Store `timestamp` in `entry`, and set `last` to it.
-    fn store(&mut self, entry: &mut C::Entry, timestamp: TimestampOf<C>) {
+    fn store(&mut self, entry: &mut EntryOf<C>, timestamp: TimestampOf<C>) {
         entry.set_timestamp(timestamp.clone());
         self.last = timestamp;
     }
@@ -48,7 +49,7 @@ where
 impl<C, S> fmt::Debug for Stamper<C, S>
 where
     C: RaftTypeConfig,
-    C::Entry: Timestamped<Timestamp = TimestampOf<C>>,
+    EntryOf<C>: Timestamped<Timestamp = TimestampOf<C>>,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Stamper").field("last", &self.last).finish_non_exhaustive()
@@ -58,10 +59,10 @@ where
 impl<C, S> EntryStamper<C> for Stamper<C, S>
 where
     C: RaftTypeConfig,
-    C::Entry: Timestamped<Timestamp = TimestampOf<C>>,
+    EntryOf<C>: Timestamped<Timestamp = TimestampOf<C>>,
     S: TimestampSource<TimestampOf<C>>,
 {
-    fn stamp_first(&mut self, entry: &mut C::Entry) {
+    fn stamp_first(&mut self, entry: &mut EntryOf<C>) {
         let last = &self.last;
         let now = self.source.now(last);
         debug_assert!(
@@ -73,7 +74,7 @@ where
         self.store(entry, timestamp);
     }
 
-    fn stamp_next(&mut self, entry: &mut C::Entry) {
+    fn stamp_next(&mut self, entry: &mut EntryOf<C>) {
         // `stamp_first()` has set `last` to the timestamp of the first entry of the batch.
         let prev = &self.last;
         let next = self.source.next(prev);
@@ -86,7 +87,7 @@ where
         self.store(entry, timestamp);
     }
 
-    fn observe(&mut self, entry: &C::Entry) {
+    fn observe(&mut self, entry: &EntryOf<C>) {
         raise(&mut self.last, entry.get_timestamp());
     }
 
@@ -94,7 +95,7 @@ where
         raise(&mut self.last, meta.last_timestamp.clone());
     }
 
-    fn assert_ascending(&self, entries: &[C::Entry]) {
+    fn assert_ascending(&self, entries: &[EntryOf<C>]) {
         // Reading a timestamp clones it, so release builds skip the loop.
         if !cfg!(debug_assertions) {
             return;

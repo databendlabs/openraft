@@ -189,10 +189,6 @@ use crate::vote::raft_vote::RaftVoteExt;
 ///        Vote           = openraft::impls::Vote<Self::LeaderId>,
 ///        Membership     = openraft::impls::Membership<Self::NodeId, Self::Node>,
 ///        Payload        = openraft::impls::EntryPayload<Self::D, Self::Membership>,
-///        Entry          = openraft::impls::Entry<
-///            <Self::LeaderId as openraft::vote::RaftLeaderId>::Committed,
-///            Self::Payload,
-///        >,
 ///        Responder<T>   = openraft::impls::OneshotResponder<Self, T>,
 ///        AsyncRuntime   = openraft::impls::TokioRuntime,
 /// );
@@ -221,7 +217,6 @@ use crate::vote::raft_vote::RaftVoteExt;
 /// - `MembershipEdit`: `::openraft::impls::ChangeMembers<Self::NodeId, Self::Node>`
 /// - `Timestamp`:      `::openraft::impls::NoTimestamp`
 /// - `Payload`:        `::openraft::impls::EntryPayload<Self::D, Self::Membership>`
-/// - `Entry`:          `::openraft::alias::DefaultEntryOf<Self>`
 /// - `Responder<T>`:   `::openraft::impls::ProgressResponder<Self, T>`
 /// - `Batch<T>`:       `::openraft::impls::InlineBatch<T>`
 /// - `AsyncRuntime`:   `::openraft::impls::TokioRuntime`
@@ -281,7 +276,6 @@ macro_rules! declare_raft_types {
                 (MembershipEdit , , , $crate::impls::ChangeMembers<Self::NodeId, Self::Node> ),
                 (Timestamp      , , , $crate::impls::NoTimestamp                    ),
                 (Payload        , , , $crate::impls::EntryPayload<Self::D, Self::Membership> ),
-                (Entry          , , , $crate::impls::Entry<<Self::LeaderId as $crate::vote::RaftLeaderId>::Committed, Self::Payload> ),
                 (Responder      , <T>, , $crate::impls::ProgressResponder<Self, T> where T: $crate::OptionalSend + 'static ),
                 (Batch          , <T>, , $crate::impls::InlineBatch<T> where T: $crate::OptionalSend + 'static ),
                 (AsyncRuntime   , , , $crate::impls::TokioRuntime                  ),

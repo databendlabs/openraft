@@ -5,9 +5,9 @@
 //!
 //! ## Key Types
 //!
-//! - [`Entry`] - Default log entry implementation containing log ID and payload
+//! - [`Entry`] - The log entry, containing a log ID and a payload
 //! - [`EntryPayload`] - Payload types: application data, membership config, or blank
-//! - [`RaftEntry`] - Trait that log entries must implement
+//! - [`RaftEntry`] - Operations on a log entry, which [`Entry`] implements
 //! - [`RaftPayload`] - Trait for entry payload types
 //!
 //! ## Overview
@@ -30,8 +30,8 @@
 //! - **Membership entries**: Record cluster configuration changes
 //! - **Blank entries**: No-op entries appended by new leaders
 //!
-//! Applications typically use the default [`Entry`] type, or implement [`RaftEntry`] for custom
-//! behavior.
+//! Every log entry is an [`Entry`]. To change what an entry carries, set
+//! [`RaftTypeConfig::Payload`].
 
 #[cfg(doc)]
 use crate::RaftTypeConfig;

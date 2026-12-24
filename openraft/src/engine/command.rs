@@ -27,6 +27,7 @@ use crate::replication::replicate::Replicate;
 use crate::storage::RaftStateMachine;
 use crate::type_config::alias::BatchOf;
 use crate::type_config::alias::CommittedVoteOf;
+use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::OneshotSenderOf;
 use crate::type_config::alias::VoteOf;
@@ -66,7 +67,7 @@ where
         /// [`LogIOId`]: crate::raft_state::io_state::io_id::IOId
         committed_vote: CommittedVoteOf<C>,
 
-        entries: BatchOf<C, C::Entry>,
+        entries: BatchOf<C, EntryOf<C>>,
     },
 
     /// Send `committed` to other nodes as `leader_commit`, the log ID they may apply up to.
@@ -343,8 +344,8 @@ impl<C, SM> PartialEq for Command<C, SM>
 where
     C: RaftTypeConfig,
     SM: RaftStateMachine<C>,
-    C::Entry: PartialEq,
-    BatchOf<C, C::Entry>: PartialEq,
+    EntryOf<C>: PartialEq,
+    BatchOf<C, EntryOf<C>>: PartialEq,
 {
     #[rustfmt::skip]
     fn eq(&self, other: &Self) -> bool {

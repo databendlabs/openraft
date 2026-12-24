@@ -9,6 +9,7 @@ use crate::RaftLogReader;
 use crate::RaftTypeConfig;
 use crate::storage::IOFlushed;
 use crate::storage::LogState;
+use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::VoteOf;
 
@@ -214,7 +215,7 @@ where C: RaftTypeConfig
     ///   correctness.
     async fn append<I>(&mut self, entries: I, callback: IOFlushed<C>) -> Result<(), io::Error>
     where
-        I: IntoIterator<Item = C::Entry> + OptionalSend,
+        I: IntoIterator<Item = EntryOf<C>> + OptionalSend,
         I::IntoIter: OptionalSend;
 
     /// Truncate logs after `last_log_id`, exclusive

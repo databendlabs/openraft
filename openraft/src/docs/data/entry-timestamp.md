@@ -70,9 +70,9 @@ openraft::declare_raft_types!(
 - The timestamp type, such as `u64` milliseconds since the Unix epoch, implements
   [`RaftTimestamp`]. `Default` stands for no timestamp, so it must not be greater than a real one,
   as `0` is not. A float is no timestamp, because its `NaN` breaks `Eq`.
-- The payload implements [`Timestamped`] with the same type, and the default [`Entry`] forwards it
-  to its payload. The default [`EntryPayload`] stores no timestamp. A custom [`RaftEntry`]
-  implements [`Timestamped`] itself. The [integration test] has a complete config.
+- The payload implements [`Timestamped`] with the same type, and [`Entry`] forwards it to its
+  payload. The default [`EntryPayload`] stores no timestamp. The [integration test] has a complete
+  config.
 - Each node gets its own [`TimestampSource`], installed before the node starts:
 
 ```ignore
@@ -150,7 +150,6 @@ return at least `last`, so:
 [`TimestampSource::next()`]: `crate::timestamp::TimestampSource::next`
 [`Entry`]: `crate::impls::Entry`
 [`EntryPayload`]: `crate::impls::EntryPayload`
-[`RaftEntry`]: `crate::entry::RaftEntry`
 [`Raft::new()`]: `crate::Raft::new`
 [`Raft::initialize()`]: `crate::Raft::initialize`
 [`apply()`]: `crate::storage::RaftStateMachine::apply`

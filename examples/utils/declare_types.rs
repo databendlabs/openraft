@@ -8,7 +8,7 @@ pub use super::TypeConfig;
 pub type Vote = <TypeConfig as openraft::RaftTypeConfig>::Vote;
 pub type LeaderId = <TypeConfig as openraft::RaftTypeConfig>::LeaderId;
 pub type LogId = openraft::alias::LogIdOf<TypeConfig>;
-pub type Entry = <TypeConfig as openraft::RaftTypeConfig>::Entry;
+pub type Entry = openraft::alias::EntryOf<TypeConfig>;
 pub type EntryPayload = openraft::alias::EntryPayloadOf<TypeConfig>;
 pub type Membership = openraft::membership::Membership<
     <TypeConfig as openraft::RaftTypeConfig>::NodeId,

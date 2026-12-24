@@ -10,6 +10,7 @@ use std::sync::Arc;
 use futures::lock::Mutex;
 use openraft::LogState;
 use openraft::RaftTypeConfig;
+use openraft::alias::EntryOf;
 use openraft::alias::LogIdOf;
 use openraft::alias::VoteOf;
 use openraft::entry::RaftEntry;
@@ -27,7 +28,7 @@ pub struct LogStoreInner<C: RaftTypeConfig> {
     last_purged_log_id: Option<LogIdOf<C>>,
 
     /// The Raft log.
-    log: BTreeMap<u64, C::Entry>,
+    log: BTreeMap<u64, EntryOf<C>>,
 
     /// The commit log id.
     committed: Option<LogIdOf<C>>,
@@ -51,9 +52,9 @@ impl<C: RaftTypeConfig> LogStoreInner<C> {
     async fn try_get_log_entries<RB: RangeBounds<u64> + Clone + Debug>(
         &mut self,
         range: RB,
-    ) -> Result<Vec<C::Entry>, io::Error>
+    ) -> Result<Vec<EntryOf<C>>, io::Error>
     where
-        C::Entry: Clone,
+        EntryOf<C>: Clone,
     {
         let response = self.log.range(range.clone()).map(|(_, val)| val.clone()).collect::<Vec<_>>();
         Ok(response)
@@ -94,7 +95,7 @@ impl<C: RaftTypeConfig> LogStoreInner<C> {
     }
 
     async fn append<I>(&mut self, entries: I, callback: IOFlushed<C>) -> Result<(), io::Error>
-    where I: IntoIterator<Item = C::Entry> {
+    where I: IntoIterator<Item = EntryOf<C>> {
         // Simple implementation that calls the flush-before-return `append_to_log`.
         for entry in entries {
             self.log.insert(entry.index(), entry);
@@ -146,6 +147,7 @@ mod impl_log_store {
     use openraft::LogState;
     use openraft::RaftLogReader;
     use openraft::RaftTypeConfig;
+    use openraft::alias::EntryOf;
     use openraft::alias::LogIdOf;
     use openraft::alias::VoteOf;
     use openraft::storage::IOFlushed;
@@ -154,12 +156,12 @@ mod impl_log_store {
     use crate::log_store::LogStore;
 
     impl<C: RaftTypeConfig> RaftLogReader<C> for LogStore<C>
-    where C::Entry: Clone
+    where EntryOf<C>: Clone
     {
         async fn try_get_log_entries<RB: RangeBounds<u64> + Clone + Debug>(
             &mut self,
             range: RB,
-        ) -> Result<Vec<C::Entry>, io::Error> {
+        ) -> Result<Vec<EntryOf<C>>, io::Error> {
             let mut inner = self.inner.lock().await;
             inner.try_get_log_entries(range).await
         }
@@ -171,7 +173,7 @@ mod impl_log_store {
     }
 
     impl<C: RaftTypeConfig> RaftLogStorage<C> for LogStore<C>
-    where C::Entry: Clone
+    where EntryOf<C>: Clone
     {
         type LogReader = Self;
 
@@ -196,7 +198,7 @@ mod impl_log_store {
         }
 
         async fn append<I>(&mut self, entries: I, callback: IOFlushed<C>) -> Result<(), io::Error>
-        where I: IntoIterator<Item = C::Entry> {
+        where I: IntoIterator<Item = EntryOf<C>> {
             let mut inner = self.inner.lock().await;
             inner.append(entries, callback).await
         }
