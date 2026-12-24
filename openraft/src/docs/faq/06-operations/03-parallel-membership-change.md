@@ -40,24 +40,14 @@ For example, if two requests attempt to change the config to `{a,b,c}` and
 `{x,y,z}` respectively, the result may end up being one or the
 other—unpredictable from each individual caller's perspective.
 
-This behavior is by design, as it provides several advantages:
+This behavior is by design:
 
-- **Simplifies recovery**: If the leader crashes after the first step, a new
-  leader can continue operating from the joint state without requiring special
-  recovery procedures.
+- **Simple recovery**: if the leader crashes after the first step, a new
+  leader continues from the joint config, and processes new membership
+  changes from it, without a special recovery procedure.
 
-- **Supports dynamic flexibility**: The cluster can adapt to changing conditions
-  without being locked into a specific membership transition.
-
-OpenRaft intentionally supports this behavior because:
-
-- When a leader crashes after establishing a joint configuration, the new leader
-  can seamlessly resume from this state and process new membership changes as
-  needed.
-
-- The system can adapt if nodes in the target configuration become unstable. For
-  example, if transitioning from `{a,b,c}` to `{b,c,d}` but node `d` becomes
-  unreliable when it finished phase-1 and the config is `[{a,b,c}, {b,c,d}]`,
-  the leader can pivot to include a different node (e.g., change membership
-  config to `[{a,b,c}, {b,c,d}, {b,c,x}]` then to `{b,c,x}`) or revert to the original
-  configuration `{a,b,c}`.
+- **Flexibility**: the leader can change course while a joint config is in
+  place. For example, if node `d` becomes unreliable after the first step of
+  a change from `{a,b,c}` to `{b,c,d}`, which leaves `[{a,b,c}, {b,c,d}]`,
+  the leader can include a different node instead, going through
+  `[{a,b,c}, {b,c,d}, {b,c,x}]` to `{b,c,x}`, or revert to `{a,b,c}`.

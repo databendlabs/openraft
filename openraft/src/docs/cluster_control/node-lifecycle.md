@@ -42,7 +42,9 @@ One consideration is that nodes, such as `1,2`, are unaware of their removal fro
 
     - The nodes in the functioning cluster have more logs; thus, the election will never succeed.
 
-    - The leader will not attempt to communicate with the removed nodes, so it will not see their higher `term`.
+    - Their vote requests reach the cluster, but while the leader keeps a quorum, the leader and its
+      followers reject them under the [leader lease][`leader_lease`], without adopting the
+      higher `term`.
 
 - Removed nodes should eventually be shut down. Regardless of whether the leader
   replicates the membership without these removed nodes to them, an external process should
@@ -53,3 +55,4 @@ One consideration is that nodes, such as `1,2`, are unaware of their removal fro
 [`Raft::add_learner()`]: `crate::Raft::add_learner`
 [`Raft::change_membership()`]: `crate::Raft::change_membership`
 [`extended_membership`]: `crate::docs::data::extended_membership`
+[`leader_lease`]: `crate::docs::protocol::replication::leader_lease`
