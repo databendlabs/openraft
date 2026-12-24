@@ -11,6 +11,7 @@ use crate::engine::LogIdList;
 use crate::errors::ForwardToLeader;
 use crate::log_id::raft_log_id::RaftLogId;
 use crate::type_config::alias::CommittedLeaderIdOf;
+use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::RefLogIdOf;
 use crate::type_config::alias::SnapshotMetaOf;
 use crate::utime::Leased;
@@ -27,8 +28,6 @@ pub(crate) use log_state_reader::LogStateReader;
 pub use membership_state::MembershipState;
 
 use crate::base::shared_id_generator::SharedIdGenerator;
-use crate::entry::RaftEntry;
-use crate::entry::raft_entry_ext::RaftEntryExt;
 use crate::membership::RaftMembershipExt;
 use crate::progress::inflight_id::InflightId;
 use crate::proposer::Leader;
@@ -395,8 +394,7 @@ where C: RaftTypeConfig
 
     /// Find the first entry in the input that does not exist on local raft-log,
     /// by comparing the log id.
-    pub(crate) fn first_conflicting_index<Ent>(&self, entries: &[Ent]) -> usize
-    where Ent: RaftEntry<CommittedLeaderId = CommittedLeaderIdOf<C>> {
+    pub(crate) fn first_conflicting_index(&self, entries: &[EntryOf<C>]) -> usize {
         let l = entries.len();
 
         for (i, ent) in entries.iter().enumerate() {

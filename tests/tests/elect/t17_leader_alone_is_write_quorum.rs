@@ -10,7 +10,6 @@ use openraft::ServerState;
 use openraft::SnapshotPolicy;
 use openraft::alias::AsyncRuntimeOf;
 use openraft::alias::EntryOf;
-use openraft::entry::RaftEntry;
 use openraft::testing::log_id;
 use openraft::type_config::TypeConfigExt;
 

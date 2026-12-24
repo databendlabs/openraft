@@ -33,7 +33,6 @@ use crate::core::sm::worker::work::Work;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
 use crate::engine::testing::run_paused;
-use crate::entry::RaftEntry;
 use crate::impls::OneshotResponder;
 use crate::raft::ClientWriteResult;
 use crate::raft::responder::core_responder::CoreResponder;

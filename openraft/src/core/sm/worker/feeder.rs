@@ -9,7 +9,6 @@ use crate::async_runtime::mpsc::PeekableReceiver;
 use crate::core::sm::Command;
 use crate::core::sm::apply_batch::ApplyBatch;
 use crate::core::sm::command_receiver::CommandReceiver;
-use crate::entry::RaftEntry;
 use crate::storage::RaftStateMachine;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::EntryOf;

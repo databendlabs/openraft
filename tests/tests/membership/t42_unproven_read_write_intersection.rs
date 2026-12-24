@@ -8,7 +8,6 @@ use maplit::btreeset;
 use openraft::EntryPayload;
 use openraft::SnapshotPolicy;
 use openraft::alias::AsyncRuntimeOf;
-use openraft::entry::RaftEntry;
 use openraft::errors::MembershipError;
 use openraft::impls::ChangeMembers;
 use openraft::impls::Membership;

@@ -89,7 +89,6 @@ where
 mod tests {
     use log_mem::LogStore;
     use openraft::RaftLogReader;
-    use openraft::entry::RaftEntry;
     use openraft::storage::RaftLogStorage;
     use openraft::storage::RaftLogStorageExt;
     use openraft::testing::blank_ent;

@@ -15,7 +15,6 @@ use openraft::StorageError;
 use openraft::UnstartedRaft;
 use openraft::alias::EntryOf;
 use openraft::alias::TimestampOf;
-use openraft::entry::RaftEntry;
 use openraft::errors::Fatal;
 use openraft::errors::RPCError;
 use openraft::network::RPCOption;

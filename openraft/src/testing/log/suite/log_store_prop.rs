@@ -41,7 +41,6 @@ use super::voters;
 use crate::LogIdOptionExt;
 use crate::RaftLogReader;
 use crate::RaftTypeConfig;
-use crate::entry::RaftEntry;
 use crate::storage::RaftLogStorage;
 use crate::storage::RaftStateMachine;
 use crate::testing::log::StoreBuilder;

@@ -407,7 +407,6 @@ mod tests {
     use super::RaftLogReader;
     use crate::engine::testing::UTConfig;
     use crate::engine::testing::log_id;
-    use crate::entry::RaftEntry;
     use crate::errors::LeaderChanged;
     use crate::type_config::TypeConfigExt;
     use crate::type_config::alias::EntryOf;

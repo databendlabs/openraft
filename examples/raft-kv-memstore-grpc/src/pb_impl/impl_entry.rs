@@ -73,7 +73,6 @@ impl TryFrom<pb::Entry> for Entry {
 mod tests {
     use maplit::btreemap;
     use maplit::btreeset;
-    use openraft::entry::RaftEntry;
 
     use crate::pb;
     use crate::typ::Entry;

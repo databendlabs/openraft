@@ -185,8 +185,6 @@ fn payload_bytes(entry: &EntryOf<TypeConfig>) -> u64 {
 mod tests {
     use std::sync::Mutex;
 
-    use openraft::entry::RaftEntry;
-
     use super::*;
 
     type Events = Arc<Mutex<Vec<PipelineEvent>>>;

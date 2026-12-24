@@ -117,7 +117,6 @@ use openraft::base::OptionalSync as BaseOptionalSync;
 // =============================================================================
 use openraft::entry::Entry as EntryModule;
 use openraft::entry::EntryPayload as EntryPayloadModule;
-use openraft::entry::RaftEntry;
 use openraft::entry::RaftPayload;
 // =============================================================================
 // error module exports

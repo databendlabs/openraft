@@ -22,7 +22,6 @@ use openraft::alias::LogIdOf;
 use openraft::alias::SnapshotMetaOf;
 use openraft::alias::SnapshotOf;
 use openraft::alias::StoredMembershipOf;
-use openraft::entry::RaftEntry;
 use openraft::impls::EntryPayload;
 use openraft::impls::Vote;
 use openraft::storage::EntryResponder;

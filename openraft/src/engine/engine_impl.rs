@@ -24,7 +24,6 @@ use crate::engine::handler::replication_handler::ReplicationHandler;
 use crate::engine::handler::server_state_handler::ServerStateHandler;
 use crate::engine::handler::snapshot_handler::SnapshotHandler;
 use crate::engine::handler::vote_handler::VoteHandler;
-use crate::entry::RaftEntry;
 use crate::entry::RaftPayload;
 use crate::errors::ForwardToLeader;
 use crate::errors::InitializeError;

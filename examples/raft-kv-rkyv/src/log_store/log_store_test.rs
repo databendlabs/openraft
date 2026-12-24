@@ -4,7 +4,6 @@ use std::ops::Bound;
 use openraft::RaftLogReader;
 use openraft::StorageError;
 use openraft::alias::VoteOf;
-use openraft::entry::RaftEntry;
 use openraft::storage::RaftLogStorage;
 use openraft::storage::RaftLogStorageExt;
 use openraft::testing::log::StoreBuilder;

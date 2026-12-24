@@ -69,7 +69,6 @@ use crate::engine::TargetProgress;
 use crate::engine::handler::leader_handler::LeaderHandler;
 use crate::engine::leader_log_ids::LeaderLogIds;
 use crate::engine::quorum_loss_probe::QuorumLossProbe;
-use crate::entry::RaftEntry;
 use crate::entry::RaftPayload;
 use crate::errors::AllowNextRevertError;
 use crate::errors::ClientWriteError;

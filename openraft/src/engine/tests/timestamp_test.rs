@@ -17,7 +17,6 @@ use crate::engine::Engine;
 use crate::engine::EntryStamper;
 use crate::engine::Stamper;
 use crate::engine::testing::log_id;
-use crate::entry::RaftEntry;
 use crate::entry::RaftPayload;
 use crate::raft::LogSegment;
 use crate::raft_state::LogStateReader;

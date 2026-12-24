@@ -5,7 +5,6 @@ use crate::engine::Command;
 use crate::engine::engine_output::EngineOutput;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::UTLeaderId;
-use crate::entry::RaftEntry;
 use crate::impls::Vote;
 use crate::testing::log_id;
 use crate::type_config::alias::EntryOf;

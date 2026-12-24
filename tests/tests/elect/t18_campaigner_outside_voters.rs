@@ -9,7 +9,6 @@ use openraft::Vote;
 use openraft::alias::AsyncRuntimeOf;
 use openraft::alias::EntryOf;
 use openraft::async_runtime::WatchReceiver;
-use openraft::entry::RaftEntry;
 use openraft::membership::NodeRole;
 use openraft::raft::VoteResponse;
 use openraft::testing::log_id;

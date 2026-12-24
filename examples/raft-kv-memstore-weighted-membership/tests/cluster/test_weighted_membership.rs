@@ -9,7 +9,6 @@ use openraft::LogIdOptionExt;
 use openraft::LogIndexOptionExt;
 use openraft::NodeInfo;
 use openraft::async_runtime::WatchReceiver;
-use openraft::entry::RaftEntry;
 use openraft::errors::ClientWriteError;
 use openraft::errors::InitializeError;
 use openraft::membership::QuorumSet;

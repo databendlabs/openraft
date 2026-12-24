@@ -8,7 +8,6 @@ use openraft::SnapshotPolicy;
 use openraft::alias::AsyncRuntimeOf;
 use openraft::alias::MembershipOf;
 use openraft::async_runtime::WatchReceiver;
-use openraft::entry::RaftEntry;
 use openraft::errors::ChangeMembershipError;
 use openraft::errors::ClientWriteError;
 use openraft::errors::EmptyMembership;

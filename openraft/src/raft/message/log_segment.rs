@@ -5,7 +5,6 @@ use display_more::DisplaySliceExt;
 
 use crate::LogIdOptionExt;
 use crate::RaftTypeConfig;
-use crate::entry::RaftEntry;
 use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::LogIdOf;
 

@@ -13,7 +13,6 @@ use openraft::RaftTypeConfig;
 use openraft::alias::EntryOf;
 use openraft::alias::LogIdOf;
 use openraft::alias::VoteOf;
-use openraft::entry::RaftEntry;
 use openraft::storage::IOFlushed;
 
 /// RaftLogStore implementation with a in-memory storage
@@ -222,7 +221,6 @@ mod impl_log_store {
 #[cfg(test)]
 mod tests {
     use openraft::RaftLogReader;
-    use openraft::entry::RaftEntry;
     use openraft::storage::IOFlushed;
     use openraft::storage::RaftLogStorage;
     use openraft::testing::blank_ent;

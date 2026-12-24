@@ -4,7 +4,6 @@ use crate::Membership;
 use crate::Vote;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
-use crate::entry::RaftEntry;
 use crate::raft_state::LogStateReader;
 use crate::storage::RaftLogStorage;
 use crate::storage::RaftLogStorageExt;

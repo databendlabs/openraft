@@ -5,7 +5,6 @@ use display_more::DisplaySliceExt;
 use openraft_macros::since;
 
 use crate::RaftTypeConfig;
-use crate::entry::RaftEntry;
 use crate::log_id_range::LogIdRange;
 use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::LogIdOf;
