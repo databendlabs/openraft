@@ -21,7 +21,7 @@ pub type EntryResponder<C> = (EntryOf<C>, Option<ApplyResponder<C>>);
 /// This is an internal implementation detail. User code works with the public
 /// [`EntryResponder`] type alias directly.
 pub(crate) struct EntryResponderBuilder<C: RaftTypeConfig> {
-    pub(crate) entry: C::Entry,
+    pub(crate) entry: EntryOf<C>,
     pub(crate) responder: Option<CoreResponder<C>>,
 }
 
@@ -33,7 +33,7 @@ impl<C: RaftTypeConfig> EntryResponderBuilder<C> {
     ///
     /// This method extracts the log_id and membership from the entry to construct
     /// the appropriate [`ApplyResponder`] wrapper when a responder is present.
-    pub(crate) fn into_parts(self) -> (C::Entry, Option<ApplyResponder<C>>) {
+    pub(crate) fn into_parts(self) -> (EntryOf<C>, Option<ApplyResponder<C>>) {
         let responder = match self.responder {
             None => return (self.entry, None),
             Some(r) => r,

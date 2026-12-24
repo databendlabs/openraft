@@ -39,13 +39,8 @@ impl MockLogReader {
 }
 
 impl RaftLogReader<UTConfig> for MockLogReader {
-    async fn try_get_log_entries<RNG>(
-        &mut self,
-        range: RNG,
-    ) -> Result<Vec<<UTConfig as crate::RaftTypeConfig>::Entry>, std::io::Error>
-    where
-        RNG: std::ops::RangeBounds<u64> + Clone + std::fmt::Debug + crate::OptionalSend,
-    {
+    async fn try_get_log_entries<RNG>(&mut self, range: RNG) -> Result<Vec<EntryOf<UTConfig>>, std::io::Error>
+    where RNG: std::ops::RangeBounds<u64> + Clone + std::fmt::Debug + crate::OptionalSend {
         use std::ops::Bound;
 
         let index = match (range.start_bound(), range.end_bound()) {

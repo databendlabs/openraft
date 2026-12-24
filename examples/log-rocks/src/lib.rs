@@ -184,7 +184,7 @@ where C: RaftTypeConfig
     async fn try_get_log_entries<RB: RangeBounds<u64> + Clone + Debug + OptionalSend>(
         &mut self,
         range: RB,
-    ) -> Result<Vec<C::Entry>, io::Error> {
+    ) -> Result<Vec<EntryOf<C>>, io::Error> {
         self.range_entries(range).collect()
     }
 

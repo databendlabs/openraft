@@ -33,6 +33,7 @@ use crate::storage::RaftStateMachine;
 use crate::storage::StorageHelper;
 use crate::testing::log::StoreBuilder;
 use crate::type_config::TypeConfigExt;
+use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::StoredMembershipOf;
 use crate::type_config::alias::VoteOf;
@@ -65,7 +66,7 @@ where C: RaftTypeConfig
     }
 
     /// Proxy method to invoke [`RaftLogReaderExt::try_get_log_entry`].
-    async fn try_get_log_entry(&mut self, log_index: u64) -> Result<Option<C::Entry>, StorageError<C>> {
+    async fn try_get_log_entry(&mut self, log_index: u64) -> Result<Option<EntryOf<C>>, StorageError<C>> {
         self.get_log_reader().await.try_get_log_entry(log_index).await
     }
 
@@ -73,7 +74,7 @@ where C: RaftTypeConfig
     async fn try_get_log_entries<RB: RangeBounds<u64> + Clone + Debug + OptionalSend>(
         &mut self,
         range: RB,
-    ) -> Result<Vec<C::Entry>, io::Error> {
+    ) -> Result<Vec<EntryOf<C>>, io::Error> {
         self.get_log_reader().await.try_get_log_entries(range).await
     }
 
@@ -83,7 +84,7 @@ where C: RaftTypeConfig
     }
 
     /// Proxy method to invoke [`RaftLogReader::limited_get_log_entries`].
-    async fn limited_get_log_entries(&mut self, start: u64, end: u64) -> Result<Vec<C::Entry>, io::Error> {
+    async fn limited_get_log_entries(&mut self, start: u64, end: u64) -> Result<Vec<EntryOf<C>>, io::Error> {
         self.get_log_reader().await.limited_get_log_entries(start, end).await
     }
 
@@ -1873,12 +1874,12 @@ where
 }
 
 /// Create a blank log entry with node_id 0 for test.
-fn blank_ent_0<C: RaftTypeConfig>(term: u64, index: u64) -> C::Entry
+fn blank_ent_0<C: RaftTypeConfig>(term: u64, index: u64) -> EntryOf<C>
 where
     C::Term: From<u64>,
     C::NodeId: From<u64>,
 {
-    C::Entry::new_blank(log_id::<C>(term, 0, index))
+    EntryOf::<C>::new_blank(log_id::<C>(term, 0, index))
 }
 
 /// Build a membership in which every ID of `ids` is a voter with a default node.
@@ -1894,14 +1895,14 @@ where
 }
 
 /// Create a membership entry with node_id 0 for test.
-fn membership_ent_0<C>(term: impl Into<C::Term>, index: u64, bs: BTreeSet<C::NodeId>) -> C::Entry
+fn membership_ent_0<C>(term: impl Into<C::Term>, index: u64, bs: BTreeSet<C::NodeId>) -> EntryOf<C>
 where
     C: RaftTypeConfig,
     C::Membership: From<BTreeMap<C::NodeId, C::Node>>,
     C::NodeId: From<u64>,
     C::Node: Default,
 {
-    C::Entry::new_membership(log_id_0::<C>(term, index), voters::<C>(bs))
+    EntryOf::<C>::new_membership(log_id_0::<C>(term, index), voters::<C>(bs))
 }
 
 /// Build a `RaftLogStorage` and `RaftStateMachine` implementation and run a test on it.
@@ -1923,7 +1924,7 @@ async fn apply<C, SM, I>(sm: &mut SM, entries: I) -> Result<(), io::Error>
 where
     C: RaftTypeConfig,
     SM: RaftStateMachine<C>,
-    I: IntoIterator<Item = C::Entry> + OptionalSend,
+    I: IntoIterator<Item = EntryOf<C>> + OptionalSend,
     I::IntoIter: OptionalSend,
 {
     let apply_items = entries.into_iter().map(|entry| Ok((entry, None)));
@@ -1941,7 +1942,7 @@ async fn append<C, LS, I>(store: &mut LS, entries: I) -> Result<(), io::Error>
 where
     C: RaftTypeConfig,
     LS: RaftLogStorage<C>,
-    I: IntoIterator<Item = C::Entry> + OptionalSend,
+    I: IntoIterator<Item = EntryOf<C>> + OptionalSend,
     I::IntoIter: OptionalSend,
 {
     let (tx, rx) = C::oneshot();

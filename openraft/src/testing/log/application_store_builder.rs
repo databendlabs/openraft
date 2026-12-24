@@ -9,6 +9,7 @@ use crate::RaftTypeConfig;
 use crate::storage::RaftLogStorage;
 use crate::storage::RaftStateMachine;
 use crate::testing::log::StoreBuilder;
+use crate::type_config::alias::EntryOf;
 
 /// Application fixtures for the optional [`ApplicationSuite`](super::ApplicationSuite).
 ///
@@ -39,7 +40,7 @@ where
 
     /// Return a fresh copy of the workload for each grouping.
     #[since(version = "0.10.1")]
-    fn entries(&self) -> Vec<C::Entry>;
+    fn entries(&self) -> Vec<EntryOf<C>>;
 
     /// Return the independently expected response for every workload entry.
     #[since(version = "0.10.1")]

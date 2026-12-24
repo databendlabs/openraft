@@ -46,6 +46,8 @@ This example implements:
   - `api_service.rs` - Application APIs (read/write) and management
   - `raft_service.rs` - Raft internal protocol RPCs
 - Protocol definitions: `proto/` - Protocol Buffer specifications
+- Protobuf conversions: `src/pb_impl/` - converts protobuf messages to and from OpenRaft types,
+  such as `pb::Entry` to and from OpenRaft's `Entry` at the RPC boundary
 - Storage implementation: `src/store/mod.rs`
 
 ## Running
