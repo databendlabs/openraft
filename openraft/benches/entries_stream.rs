@@ -44,7 +44,7 @@ use openraft::testing::log_id;
 
 openraft::declare_raft_types!(TypeConfig: D = String, R = ());
 
-type Entry = <TypeConfig as RaftTypeConfig>::Entry;
+type Entry = openraft::type_config::alias::EntryOf<TypeConfig>;
 type Vote = <TypeConfig as RaftTypeConfig>::Vote;
 
 /// Entries in the log.

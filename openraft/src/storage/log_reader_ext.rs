@@ -9,6 +9,7 @@ use crate::StorageError;
 use crate::entry::RaftEntry;
 use crate::errors::StorageIOResult;
 use crate::type_config::TypeConfigExt;
+use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::StoredMembershipOf;
 
@@ -20,7 +21,7 @@ where C: RaftTypeConfig
     /// Try to get a log entry.
     ///
     /// It does not return an error if the log entry at `log_index` is not found.
-    async fn try_get_log_entry(&mut self, log_index: u64) -> Result<Option<C::Entry>, StorageError<C>> {
+    async fn try_get_log_entry(&mut self, log_index: u64) -> Result<Option<EntryOf<C>>, StorageError<C>> {
         let mut res = self.try_get_log_entries(log_index..=log_index).await.sto_read_logs()?;
         Ok(res.pop())
     }
