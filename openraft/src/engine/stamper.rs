@@ -14,7 +14,7 @@ use crate::type_config::alias::TimestampOf;
 pub(crate) struct Stamper<C, S>
 where
     C: RaftTypeConfig,
-    EntryOf<C>: Timestamped<Timestamp = TimestampOf<C>>,
+    C::Payload: Timestamped<Timestamp = TimestampOf<C>>,
 {
     source: S,
 
@@ -28,7 +28,7 @@ where
 impl<C, S> Stamper<C, S>
 where
     C: RaftTypeConfig,
-    EntryOf<C>: Timestamped<Timestamp = TimestampOf<C>>,
+    C::Payload: Timestamped<Timestamp = TimestampOf<C>>,
 {
     pub(crate) fn new(source: S) -> Self {
         Self {
@@ -40,7 +40,7 @@ where
 
     /// Store `timestamp` in `entry`, and set `last` to it.
     fn store(&mut self, entry: &mut EntryOf<C>, timestamp: TimestampOf<C>) {
-        entry.set_timestamp(timestamp.clone());
+        entry.payload.set_timestamp(timestamp.clone());
         self.last = timestamp;
     }
 }
@@ -49,7 +49,7 @@ where
 impl<C, S> fmt::Debug for Stamper<C, S>
 where
     C: RaftTypeConfig,
-    EntryOf<C>: Timestamped<Timestamp = TimestampOf<C>>,
+    C::Payload: Timestamped<Timestamp = TimestampOf<C>>,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Stamper").field("last", &self.last).finish_non_exhaustive()
@@ -59,7 +59,7 @@ where
 impl<C, S> EntryStamper<C> for Stamper<C, S>
 where
     C: RaftTypeConfig,
-    EntryOf<C>: Timestamped<Timestamp = TimestampOf<C>>,
+    C::Payload: Timestamped<Timestamp = TimestampOf<C>>,
     S: TimestampSource<TimestampOf<C>>,
 {
     fn stamp_first(&mut self, entry: &mut EntryOf<C>) {
@@ -88,7 +88,7 @@ where
     }
 
     fn observe(&mut self, entry: &EntryOf<C>) {
-        raise(&mut self.last, entry.get_timestamp());
+        raise(&mut self.last, entry.payload.get_timestamp());
     }
 
     fn observe_snapshot(&mut self, meta: &SnapshotMetaOf<C>) {
@@ -103,8 +103,8 @@ where
 
         let unset = TimestampOf::<C>::default();
         for pair in entries.windows(2) {
-            let prev = pair[0].get_timestamp();
-            let timestamp = pair[1].get_timestamp();
+            let prev = pair[0].payload.get_timestamp();
+            let timestamp = pair[1].payload.get_timestamp();
             if prev == unset || timestamp == unset {
                 continue;
             }

@@ -65,8 +65,8 @@ Commit messages start with a keyword indicating the type of change:
   `entry.payload`. A type that derives serde's traits and holds only `log_id: LogIdOf<C>` followed
   by `payload: C::Payload` needs no conversion: with the `serde` feature, `Entry` serializes the
   same way, so the `raft-kv-rkyv` example replaced its type with `Entry`. Other data that the type
-  stored, such as a timestamp, moves into the payload: `Entry` implements `Timestamped` by
-  forwarding to a payload that implements it.
+  stored, such as a timestamp, moves into the payload: a payload that stores a timestamp
+  implements `Timestamped`.
 
 ## Upgrade from v0.10.1 to v0.10.2
 

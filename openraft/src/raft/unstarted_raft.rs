@@ -11,7 +11,6 @@ use crate::engine::Stamper;
 use crate::storage::RaftStateMachine;
 use crate::timestamp::TimestampSource;
 use crate::timestamp::Timestamped;
-use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::TimestampOf;
 
 /// Holds the stamper that [`UnstartedRaft::with_timestamp_source()`] creates, until the start
@@ -158,7 +157,7 @@ where
     #[since(version = "0.10.3")]
     pub fn with_timestamp_source<S>(self, source: S) -> Self
     where
-        EntryOf<C>: Timestamped<Timestamp = TimestampOf<C>>,
+        C::Payload: Timestamped<Timestamp = TimestampOf<C>>,
         S: TimestampSource<TimestampOf<C>>,
     {
         let stamper: Box<dyn EntryStamper<C>> = Box::new(Stamper::<C, S>::new(source));

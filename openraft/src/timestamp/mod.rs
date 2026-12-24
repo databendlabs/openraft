@@ -6,8 +6,7 @@
 //!
 //! A payload type that implements [`Timestamped`] stores a timestamp of a type that implements
 //! [`RaftTimestamp`], such as `u64` milliseconds. The trait is optional: the default
-//! [`EntryPayload`] stores no timestamp, and [`Entry`] implements [`Timestamped`] when its payload
-//! does.
+//! [`EntryPayload`] stores no timestamp. An [`Entry`] stores its timestamp in its payload.
 //!
 //! A node stamps the entries it appends as leader once a [`TimestampSource`] is installed with
 //! [`UnstartedRaft::with_timestamp_source()`].

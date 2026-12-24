@@ -138,7 +138,7 @@ fn m1() -> Membership<u64, ()> {
 /// An entry of normal data, stamped with `timestamp`.
 fn stamped(log_id: LogIdOf<TsConfig>, timestamp: u64) -> EntryOf<TsConfig> {
     let mut entry = EntryOf::<TsConfig>::new_normal(log_id, 0);
-    entry.set_timestamp(timestamp);
+    entry.payload.set_timestamp(timestamp);
     entry
 }
 
@@ -146,7 +146,9 @@ fn stamped(log_id: LogIdOf<TsConfig>, timestamp: u64) -> EntryOf<TsConfig> {
 fn take_appended_timestamps(eng: &mut Engine<TsConfig>) -> Vec<Vec<u64>> {
     let commands = eng.output.take_commands();
     let appended = commands.into_iter().filter_map(|command| match command {
-        Command::AppendEntries { entries, .. } => Some(entries.into_iter().map(|e| e.get_timestamp()).collect()),
+        Command::AppendEntries { entries, .. } => {
+            Some(entries.into_iter().map(|e| e.payload.get_timestamp()).collect())
+        }
         _ => None,
     });
     appended.collect()
@@ -466,7 +468,7 @@ impl TimestampSource<u64> for MaxClock {
 fn stamp_one(eng: &mut Engine<TsConfig>) -> u64 {
     let mut entry = EntryOf::<TsConfig>::new_blank(log_id(9, 1, 9));
     eng.stamper.as_mut().unwrap().stamp_first(&mut entry);
-    entry.get_timestamp()
+    entry.payload.get_timestamp()
 }
 
 /// The metadata of a snapshot that includes the log up to `last_log_id`.

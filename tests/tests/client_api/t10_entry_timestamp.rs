@@ -115,7 +115,7 @@ impl TimestampSource<u64> for Clock {
 
 /// The timestamps of the entries that `node_id` applied, in log order.
 fn applied_timestamps(cluster: &TestCluster<TypeConfig>, node_id: u64) -> Vec<u64> {
-    cluster.applied(node_id).iter().map(|entry| entry.get_timestamp()).collect()
+    cluster.applied(node_id).iter().map(|entry| entry.payload.get_timestamp()).collect()
 }
 
 /// A leader whose clock is behind continues from the greatest timestamp in its log: timestamps

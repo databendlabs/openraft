@@ -2,12 +2,12 @@ use openraft_macros::since;
 
 use crate::timestamp::RaftTimestamp;
 
-/// Read and write access to the timestamp that a log entry or its payload stores.
+/// Read and write access to the timestamp that the payload of a log entry stores.
 ///
 /// The trait is optional. Implement it for the payload of a config whose entries carry a
-/// timestamp: [`Entry`] implements it by forwarding to its payload. The default [`EntryPayload`]
-/// stores no timestamp and does not implement it. With a [`TimestampSource`] installed, the leader
-/// calls `set_timestamp()` on each entry it appends, and each node calls `get_timestamp()` on the
+/// timestamp. Neither [`Entry`] nor the default [`EntryPayload`], which stores no timestamp,
+/// implements it. With a [`TimestampSource`] installed, the leader calls `set_timestamp()` on the
+/// payload of each entry it appends, and each node calls `get_timestamp()` on the payload of the
 /// last entry of each batch it receives. [`UnstartedRaft::with_timestamp_source()`] requires
 /// `Timestamp` to be the [`RaftTypeConfig::Timestamp`] of the config.
 ///

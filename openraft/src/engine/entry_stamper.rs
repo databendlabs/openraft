@@ -8,7 +8,7 @@ use crate::type_config::alias::SnapshotMetaOf;
 /// Stamps the entries that the Engine appends, and tracks the greatest timestamp in the log.
 ///
 /// The Engine holds it as `Box<dyn EntryStamper<C>>`. No method needs
-/// `EntryOf<C>: Timestamped`, so the Engine calls it without that bound: [`Stamper`], which
+/// `C::Payload: Timestamped`, so the Engine calls it without that bound: [`Stamper`], which
 /// implements it, is created where the bound holds.
 ///
 /// [`Stamper`]: crate::engine::Stamper
