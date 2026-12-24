@@ -9,6 +9,9 @@ use openraft_memstore::TypeConfig;
 
 use crate::fixtures::RaftRouter;
 use crate::fixtures::log_id;
+use crate::fixtures::rpc_kind::RpcKind;
+use crate::fixtures::rpc_request::RpcRequest;
+use crate::fixtures::rpc_rule::RpcRule;
 use crate::fixtures::timeout;
 use crate::fixtures::ut_harness;
 
@@ -29,6 +32,21 @@ async fn append_sees_higher_vote() -> Result<()> {
     let log_index = router.new_cluster([0, 1, 2], []).await?;
 
     let n0 = router.get_raft_handle(&0)?;
+
+    tracing::info!(
+        log_index,
+        "--- block heartbeats from node-0 to node-1, so that node-0 sees the higher vote only in the reply to the write's entries"
+    );
+    {
+        let rule = RpcRule::new(0, 1, RpcKind::AppendEntries).matching(|request| {
+            let RpcRequest::AppendEntries(request) = request else {
+                return false;
+            };
+            request.entries.is_empty()
+        });
+        router.add_rpc_rule(rule);
+    }
+
     router.set_unreachable(1, true);
 
     tracing::info!(log_index, "--- upgrade vote on node-1");
