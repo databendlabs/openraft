@@ -6,6 +6,7 @@ use display_more::DisplaySliceExt;
 use crate::LogIdOptionExt;
 use crate::RaftTypeConfig;
 use crate::entry::RaftEntry;
+use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::LogIdOf;
 
 /// A contiguous segment of log entries, anchored by the entry immediately preceding it.
@@ -16,14 +17,14 @@ where C: RaftTypeConfig
     /// very beginning of the log.
     pub prev_log_id: Option<LogIdOf<C>>,
     /// The entries in this segment, each consecutive to the previous.
-    pub entries: Vec<C::Entry>,
+    pub entries: Vec<EntryOf<C>>,
 }
 
 impl<C> LogSegment<C>
 where C: RaftTypeConfig
 {
     /// Creates a segment of `entries` that follows the entry at `prev_log_id`.
-    pub fn new(prev_log_id: Option<LogIdOf<C>>, entries: Vec<C::Entry>) -> Self {
+    pub fn new(prev_log_id: Option<LogIdOf<C>>, entries: Vec<EntryOf<C>>) -> Self {
         Self { prev_log_id, entries }
     }
 

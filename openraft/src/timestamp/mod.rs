@@ -4,10 +4,10 @@
 //! [`NoTimestamp`], and [`SnapshotMeta`] records the greatest timestamp of the entries a snapshot
 //! includes.
 //!
-//! An entry or payload type that implements [`Timestamped`] stores a timestamp of a type that
-//! implements [`RaftTimestamp`], such as `u64` milliseconds. The trait is optional: the default
-//! [`EntryPayload`] stores no timestamp, and the default [`Entry`] implements [`Timestamped`] when
-//! its payload does.
+//! A payload type that implements [`Timestamped`] stores a timestamp of a type that implements
+//! [`RaftTimestamp`], such as `u64` milliseconds. The trait is optional: the default
+//! [`EntryPayload`] stores no timestamp, and [`Entry`] implements [`Timestamped`] when its payload
+//! does.
 //!
 //! A node stamps the entries it appends as leader once a [`TimestampSource`] is installed with
 //! [`UnstartedRaft::with_timestamp_source()`].

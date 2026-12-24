@@ -7,7 +7,6 @@ mod codec;
 mod command;
 mod connection;
 mod disk_state;
-mod entry;
 mod log_store;
 mod network;
 mod payload;
@@ -18,13 +17,13 @@ use openraft::ReadPolicy;
 
 use crate::archive_buffer::ArchiveBuffer;
 use crate::cluster::Cluster;
-use crate::entry::Entry;
 use crate::log_store::LogStore;
 use crate::payload::Payload;
 use crate::state_machine::StateMachine;
 
 type CommittedLeaderId = openraft::impls::leader_id_adv::LeaderId<u64, u64>;
 type LogId = openraft::impls::LogId<CommittedLeaderId>;
+type Entry = openraft::impls::Entry<CommittedLeaderId, Payload>;
 type Membership = openraft::impls::Membership<u64, openraft::impls::EmptyNode>;
 type StoredMembership = openraft::StoredMembership<CommittedLeaderId, Membership>;
 type SnapshotMeta = openraft::SnapshotMeta<CommittedLeaderId, Membership>;
@@ -37,7 +36,6 @@ openraft::declare_raft_types!(
         R = (),
         Node = openraft::impls::EmptyNode,
         Payload = Payload,
-        Entry = Entry,
 );
 
 #[tokio::main]

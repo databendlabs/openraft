@@ -7,6 +7,7 @@ use openraft_macros::since;
 use crate::RaftTypeConfig;
 use crate::entry::RaftEntry;
 use crate::log_id_range::LogIdRange;
+use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::VoteOf;
 
@@ -17,7 +18,6 @@ use crate::type_config::alias::VoteOf;
 /// which is always valid. Because `prev_log_id` is used to assert `entries` to be consecutive with
 /// the previous log entries, and `prev_log_id=None` is the very beginning position and there are no
 /// previous log entries.
-#[derive(Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
 pub struct AppendEntriesRequest<C: RaftTypeConfig> {
     /// The leader's current vote.
@@ -30,7 +30,7 @@ pub struct AppendEntriesRequest<C: RaftTypeConfig> {
     ///
     /// This may be empty when the leader is sending heartbeats. Entries
     /// are batched for efficiency.
-    pub entries: Vec<C::Entry>,
+    pub entries: Vec<EntryOf<C>>,
 
     /// The log id up to which the leader lets the receiver apply entries.
     ///
@@ -51,6 +51,23 @@ pub struct AppendEntriesRequest<C: RaftTypeConfig> {
     /// [read protocol]: crate::docs::protocol::read#followers-apply-only-what-the-leader-has-applied
     /// [`RaftLogStorage::append`]: crate::storage::RaftLogStorage::append
     pub leader_commit: Option<LogIdOf<C>>,
+}
+
+/// Written by hand, because a derive adds no bound for the alias `EntryOf<C>`, while an entry is
+/// `Clone` only when its payload is.
+impl<C> Clone for AppendEntriesRequest<C>
+where
+    C: RaftTypeConfig,
+    EntryOf<C>: Clone,
+{
+    fn clone(&self) -> Self {
+        Self {
+            vote: self.vote.clone(),
+            prev_log_id: self.prev_log_id.clone(),
+            entries: self.entries.clone(),
+            leader_commit: self.leader_commit.clone(),
+        }
+    }
 }
 
 impl<C: RaftTypeConfig> fmt::Debug for AppendEntriesRequest<C> {

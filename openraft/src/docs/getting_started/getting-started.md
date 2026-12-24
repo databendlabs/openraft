@@ -121,8 +121,9 @@ The macro call above leaves each of them at its default value, and
 >   memberships of `openraft-membership`, and the
 >   [`raft-kv-memstore-weighted-membership`] example runs this application with
 >   a `WeightedMembership`.
-> - `Entry` is the log entry type that will be stored in the raft log,
->   which includes the payload and log id, which implements [`RaftEntry`] trait.
+> - `Payload` is the payload of a log entry, which implements [`RaftPayload`]
+>   trait. Each entry stored in the raft log is an [`Entry`] that holds the
+>   payload and its log id.
 > - `Responder<T>` is the type that will be used to send responses to the client,
 >   which implements [`Responder`] trait.
 > - `AsyncRuntime` is the async runtime that will be used to run the raft
@@ -130,7 +131,7 @@ The macro call above leaves each of them at its default value, and
 
 Openraft provides default implementations for mostly used types:
 - `Node`: [`EmptyNode`], [`BasicNode`] and [`NodeInfo`],
-- log `Entry`: [`Entry`],
+- log entry `Payload`: [`EntryPayload`],
 - `AsyncRuntime`: [`openraft_rt_tokio::TokioRuntime`], which is a wrapper of tokio runtime,
 - `Responder`: [`ProgressResponder`], the default, which notifies the caller both when the entry is committed and when it is applied;
   and [`OneshotResponder`], which is a wrapper of oneshot sender and receiver provided by [`AsyncRuntime`].
@@ -230,7 +231,7 @@ Most of the APIs are quite straightforward, except three indirect APIs:
     ```text
     // Abbreviated; see `RaftLogReader` for the full signature.
     trait RaftLogReader<C: RaftTypeConfig> {
-        async fn try_get_log_entries<RB: RangeBounds<u64>>(&mut self, range: RB) -> Result<Vec<C::Entry>, ..>;
+        async fn try_get_log_entries<RB: RangeBounds<u64>>(&mut self, range: RB) -> Result<Vec<EntryOf<C>>, ..>;
         async fn read_vote(&mut self) -> Result<Option<Vote<C::NodeId>>, ..>;
     }
     ```
@@ -829,7 +830,7 @@ library suite does not verify application storage or network adapters.
 [`AsyncRuntime`]:                       `crate::AsyncRuntime`
 [`AppData`]:                            `crate::AppData`
 [`AppDataResponse`]:                    `crate::AppDataResponse`
-[`RaftEntry`]:                          `crate::entry::RaftEntry`
+[`RaftPayload`]:                        `crate::entry::RaftPayload`
 [`Node`]:                               `crate::node::Node`
 [`NodeId`]:                             `crate::node::NodeId`
 [`Responder`]:                          `crate::raft::responder::Responder`
@@ -848,6 +849,7 @@ library suite does not verify application storage or network adapters.
 [`BasicNode`]:                          `crate::BasicNode`
 [`NodeInfo`]:                           `crate::NodeInfo`
 [`Entry`]:                              `crate::entry::Entry`
+[`EntryPayload`]:                       `crate::entry::EntryPayload`
 [`Vote`]:                               `crate::vote::Vote`
 [`LogState`]:                           `crate::storage::LogState`
 

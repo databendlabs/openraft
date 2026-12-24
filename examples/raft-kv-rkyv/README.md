@@ -50,11 +50,11 @@ node 3: hello = archive-backed world
   or its `String` fields; safe access revalidates the archive.
 - [`Payload`](src/payload.rs) implements `RaftPayload`: normal data is an
   `ArchiveBuffer`, while blank entries and membership entries remain native.
-- [`Entry`](src/entry.rs) implements `RaftEntry`: the log ID is ordinary native
-  metadata, separate from the immutable application archive. Assigning a log ID
-  does not rewrite the archive.
+- OpenRaft's `Entry` stores the payload beside its log ID, which is ordinary
+  native metadata, separate from the immutable application archive. Assigning a
+  log ID does not rewrite the archive.
 
-`RaftTypeConfig` selects these application types. `C::Entry` is an owning wrapper
+`RaftTypeConfig` selects these application types. An entry is an owning wrapper
 around archived data, **not necessarily a fully deserialized application object**.
 The application-owned [`LogStore`](src/log_store.rs) retains these entries and
 returns clones of archive handles to replication and apply. Without `--data-dir`
@@ -65,9 +65,9 @@ each mutation.
 
 ```text
 Command --rkyv::to_bytes--> ArchiveBuffer
-    → custom Payload and Entry
+    → custom Payload in OpenRaft's Entry
     → leader's archive-backed log store
-    → Vec<C::Entry> in AppendEntriesRequest
+    → Vec<EntryOf<C>> in AppendEntriesRequest
     → versioned bincode frame containing the existing archive bytes
     → fresh aligned buffer, archive validation
     → follower's archive-backed log store
