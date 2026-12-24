@@ -71,10 +71,14 @@ state machine implementation in [`RaftStateMachine`].
 
 Openraft is a generic implementation of Raft. It requires the application to define
 concrete types for its generic arguments. Most types are parameterized by
-[`RaftTypeConfig`], as [`Raft`] itself is:
+[`RaftTypeConfig`], as [`Raft`] itself is, along with the state machine type:
 
 ```text
-pub struct Raft<C: RaftTypeConfig> { .. }
+pub struct Raft<C, SM = ()>
+where
+    C: RaftTypeConfig,
+    SM: RaftStateMachine<C>,
+{ .. }
 ```
 
 The simplest way to define your types config for example `TypeConfig`
@@ -223,7 +227,9 @@ Most of the APIs are quite straightforward, except three indirect APIs:
     }
     ```
 
-    [`RaftLogReader`] defines the APIs to read logs, and is an also super trait of [`RaftLogStorage`] :
+    [`RaftLogReader`] defines the APIs to read logs and the vote. [`RaftLogStorage`]
+    does not extend it: Openraft reads them through the reader that
+    [`get_log_reader()`] returns.
     - [`try_get_log_entries()`] get log entries in a range;
     - [`read_vote()`] read vote;
 
@@ -231,7 +237,7 @@ Most of the APIs are quite straightforward, except three indirect APIs:
     // Abbreviated; see `RaftLogReader` for the full signature.
     trait RaftLogReader<C: RaftTypeConfig> {
         async fn try_get_log_entries<RB: RangeBounds<u64>>(&mut self, range: RB) -> Result<Vec<C::Entry>, ..>;
-        async fn read_vote(&mut self) -> Result<Option<Vote<C::NodeId>>, ..>;
+        async fn read_vote(&mut self) -> Result<Option<VoteOf<C>>, ..>;
     }
     ```
 
@@ -358,7 +364,7 @@ pub trait RaftNetworkV2<C: RaftTypeConfig>: Send + Sync + 'static {
 
     async fn append_entries(&mut self, rpc: AppendEntriesRequest<C>, option: RPCOption) -> Result<..>;
     async fn vote(&mut self, rpc: VoteRequest<C>, option: RPCOption) -> Result<..>;
-    async fn full_snapshot(&mut self, vote: Vote<C::NodeId>, snapshot: SnapshotOf<C, Self::SnapshotData>, cancel: impl Future<..>, option: RPCOption) -> Result<..>;
+    async fn full_snapshot(&mut self, vote: VoteOf<C>, snapshot: SnapshotOf<C, Self::SnapshotData>, cancel: impl Future<..>, option: RPCOption) -> Result<..>;
 
     // Optional: override for pipelined replication
     fn stream_append(&mut self, input: impl Stream<Item = AppendEntriesRequest<C>>, option: RPCOption) -> BoxFuture<Result<BoxStream<AppendResult<C>>>>;
@@ -644,7 +650,7 @@ pub async fn start_example_raft_node(node_id: NodeId, api_addr: String, raft_add
     let app_server = app_http::Server::new(app)
         .add_openraft_routes()
         .post("/read", http_api::read)
-        .post("/linearizable_read", http_api::linearizable_read)
+        .post_raft("/linearizable_read", http_api::linearizable_read)
         .post("/follower_read", http_api::follower_read)
         .run(api_addr);
 
@@ -656,7 +662,7 @@ pub async fn start_example_raft_node(node_id: NodeId, api_addr: String, raft_add
 `add_openraft_routes()` registers the admin and write endpoints that every
 example shares, defined in
 [app-http](https://github.com/databendlabs/openraft/blob/main/examples/app-http/src/app.rs);
-the three `post()` calls add `raft-kv-memstore`'s own read endpoints from
+the three route calls after it add `raft-kv-memstore`'s own read endpoints from
 [http_api.rs](https://github.com/databendlabs/openraft/blob/main/examples/raft-kv-memstore/src/http_api.rs).
 
 ## 6. Run the cluster
@@ -701,11 +707,10 @@ and links the trait, protocol page, or test suite that defines it.
   it read back, every log entry written before the crash must reach disk with
   it, even if that entry is still only in the page cache.
 
-- **Storage conformance.** Run `Suite::test_all(builder)` from the
-  [storage test suite][`LogSuite`] against the store the deployment actually
-  uses, passing a [`StoreBuilder`] that constructs that store, as the
-  [`sm-rocks` test](https://github.com/databendlabs/openraft/blob/main/examples/sm-rocks/src/test.rs)
-  does.
+- **Storage conformance.** Run the storage test suite against the store the
+  deployment actually uses, as
+  [Ensure the storage implementation is correct](#ensure-the-storage-implementation-is-correct)
+  describes.
 
 - **Snapshot persistence and restart recovery.** After a restart,
   [`get_current_snapshot()`] must return the snapshot the node last built or

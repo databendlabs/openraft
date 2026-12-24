@@ -152,9 +152,10 @@ replication progress for each Follower/Learner.
 ```rust,ignore
 pub(crate) struct ProgressEntry<C> {
     // Left bound
-    pub(crate) matching: Option<LogId<C::NodeId>>,
-    // Right bound
-    pub(crate) searching_end: u64,
+    pub(crate) matching: Option<LogIdOf<C>>,
+    // Holds the right bound, `searching_end: u64`
+    pub(crate) data: ProgressData<C>,
+    // ...
 }
 ```
 

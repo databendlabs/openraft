@@ -389,11 +389,11 @@ pub enum ReadPolicy {
 ///
 /// // Read linearizably
 /// raft.ensure_linearizable(ReadPolicy::ReadIndex).await?;
-/// let data = raft.with_state_machine(|sm| { sm.read("key") }).await?;
+/// let data = raft.with_state_machine(|sm| Box::pin(async move { sm.read("key") })).await?;
 ///
 /// // Monitor metrics
-/// let metrics = raft.metrics().borrow_watched();
-/// println!("Current leader: {:?}", metrics.current_leader);
+/// let current_leader = raft.metrics().borrow_watched().current_leader.clone();
+/// println!("Current leader: {:?}", current_leader);
 /// ```
 ///
 /// # See Also
