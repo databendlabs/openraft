@@ -768,9 +768,9 @@ and links the trait, protocol page, or test suite that defines it.
 
 - **On-disk compatibility before an upgrade.** Data written by one Openraft
   version is not automatically readable by the next. Before upgrading, read the
-  [upgrade guide][`docs::upgrade`]: a `DataChange:` entry in the change log for
-  the target version means the stored format changed and a migration is
-  required.
+  [upgrade guide][`docs::upgrade`]: the "Upgrade tips" of the target version's
+  release notes list the changes to the stored format and the migration each
+  needs.
 
 Application commands and snapshots have their own persisted schemas, independently
 of Openraft's metadata. Preserve old-data fixtures for the production encoding;

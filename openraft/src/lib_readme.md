@@ -13,14 +13,8 @@
 **Openraft API is currently unstable**.
 Incompatibilities may arise in upgrades prior to `1.0.0`.
 Refer to our [Change-Log](https://github.com/databendlabs/openraft/blob/main/change-log.md) for details.
-[Upgrade Guides](crate::docs::upgrade_guide) explains how to upgrade.
-
-Each commit message begins with a keyword indicating the type of change:
-
-- `DataChange:` Changes to on-disk data types, possibly requiring manual upgrade.
-- `Change:` Introduces incompatible API changes.
-- `Feature:` Adds compatible, non-breaking new features.
-- `Fix:` Addresses bug fixes.
+[Upgrade Guides](crate::docs::upgrade_guide) explains how to upgrade, and which
+commit types need attention.
 
 ## Feature flags
 
@@ -49,7 +43,8 @@ Openraft supports several feature flags to customize functionality:
 
 **Compatibility**:
 - `compat` - Provide basic compatible types for upgrades
-- `type-alias` - Enable `openraft::alias::*` type shortcuts (unstable)
+- `type-alias` - Export the `openraft::type_config::alias` type shortcuts as
+  `openraft::alias` (unstable)
 
 [Feature flags](crate::docs::feature_flags) describes every flag, including the
 ones not listed here.

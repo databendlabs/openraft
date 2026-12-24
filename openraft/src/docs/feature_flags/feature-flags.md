@@ -230,7 +230,8 @@ See: [tracing doc: emitting-log-records](https://docs.rs/tracing/latest/tracing/
 
 ## feature-flag `type-alias`
 
-Enable this feature to use type shortcuts defined in `openraft::alias::*`
+The type shortcuts in `openraft::type_config::alias` are always available. This
+feature also exports them under the shorter path `openraft::alias`.
 
 For example:
 ```rust,ignore
@@ -238,7 +239,7 @@ use openraft::alias::SnapshotDataOf;
 
 struct MyTypeConfig;
 struct MyStateMachine;
-impl RaftTypeconfig For MyTypeConfig { /*...*/ }
+impl RaftTypeConfig for MyTypeConfig { /*...*/ }
 impl RaftStateMachine<MyTypeConfig> for MyStateMachine { /*...*/ }
 
 // The following two lines are equivalent:
