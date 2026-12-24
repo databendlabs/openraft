@@ -124,14 +124,18 @@ code.
 ## Type config
 
 A type config declared with [`declare_raft_types!`][] gets a default for each
-new associated type, and needs two changes:
+new associated type, and needs these changes:
 
 - Remove `SnapshotData`: the state machine declares it now; see
   [Snapshots](#snapshots).
+- Remove `Entry`, if set: since 0.10.3 every log entry is
+  `openraft::impls::Entry`, which stores the configured `Payload`; see
+  [Custom entry and payload types](#custom-entry-and-payload-types).
 - The application data type `D` implements `Debug` and `Display`.
 
-A manual [`RaftTypeConfig`][] impl also removes `SnapshotData` and adds the
-new types. These are the defaults that `declare_raft_types!` uses:
+A manual [`RaftTypeConfig`][] impl also removes `SnapshotData` and
+`Entry`, and adds the new types. These are the defaults that
+`declare_raft_types!` uses:
 
 ```ignore
 impl openraft::RaftTypeConfig for TypeConfig {
@@ -146,10 +150,6 @@ impl openraft::RaftTypeConfig for TypeConfig {
     type MembershipEdit = openraft::impls::ChangeMembers<Self::NodeId, Self::Node>;
     type Timestamp = openraft::impls::NoTimestamp;
     type Payload = openraft::impls::EntryPayload<Self::D, Self::Membership>;
-    type Entry = openraft::impls::Entry<
-        <Self::LeaderId as openraft::vote::RaftLeaderId>::Committed,
-        Self::Payload,
-    >;
     type Responder<T> = openraft::impls::ProgressResponder<Self, T>
     where T: openraft::OptionalSend + 'static;
     type Batch<T> = openraft::impls::InlineBatch<T>
@@ -229,13 +229,12 @@ EffectiveMembership<NID, N> --> StoredMembership<CLID, Mem>
 SnapshotMeta<NID, N>        --> SnapshotMeta<CLID, Mem>        // SnapshotMetaOf<C>
 SnapshotSignature<NID>      --> SnapshotSignature<CLID>        // SnapshotSignatureOf<C>
 Snapshot<C>                 --> Snapshot<CLID, Mem, SD>        // SnapshotOf<C, SD>
-Entry<C>                    --> Entry<CLID, P>                 // DefaultEntryOf<C>
+Entry<C>                    --> Entry<CLID, P>                 // EntryOf<C>
 EntryPayload<C>             --> EntryPayload<D, Mem>           // EntryPayloadOf<C>
 ```
 
 `Membership<NID, N>`, `ChangeMembers<NID, N>` and `LearnerNotFound<NID>` are
-unchanged. `RaftEntry` and `RaftPayload` no longer take type parameters, and
-`EntryOf<C>` names the configured `C::Entry`.
+unchanged. `RaftEntry` and `RaftPayload` no longer take type parameters.
 
 ## Paths and trait impls
 
@@ -372,10 +371,12 @@ still needed, `?` converts an `io::Error` into one.
 
 ### Custom entry and payload types
 
-- A custom entry type implements `RaftEntry` with `type CommittedLeaderId` and
-  `type Payload`, and `new()`, `log_id_parts()` and `get_membership()`.
-  The `FromAppData` trait is removed. Version 0.10.2 removes `set_log_id()`
-  from `RaftEntry`. Supply the log ID when constructing the entry with `new()`.
+- Since 0.10.3 a type config no longer selects the entry type: every entry is
+  `Entry`, and an application with its own entry type converts between it and
+  `Entry` where it stores or sends entries, as the
+  [upgrade guide](crate::docs::upgrade_guide) describes. The `FromAppData`
+  trait is removed. Since 0.10.2 `RaftEntry` has no `set_log_id()`: pass the
+  log ID to `new()`, or assign the `log_id` field of `Entry`.
 - A custom payload type implements `RaftPayload` with `type D` and
   `type Membership`, and `blank()`, `with_normal()`, `with_membership()` and
   `get_membership()`, which returns an owned membership. `is_blank()` is

@@ -16,6 +16,7 @@ use crate::storage::RaftStateMachine;
 use crate::storage::v2::entry_responder::EntryResponderBuilder;
 use crate::testing::log::ApplicationStoreBuilder;
 use crate::type_config::TypeConfigExt;
+use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::StoredMembershipOf;
 
@@ -93,7 +94,7 @@ enum Grouping {
 }
 
 impl Grouping {
-    fn split<C>(self, entries: Vec<C::Entry>) -> Vec<Vec<C::Entry>>
+    fn split<C>(self, entries: Vec<EntryOf<C>>) -> Vec<Vec<EntryOf<C>>>
     where C: RaftTypeConfig {
         match self {
             Self::Together => vec![entries],
@@ -116,7 +117,7 @@ fn split_uneven<E>(entries: Vec<E>) -> Vec<Vec<E>> {
     batches
 }
 
-fn expected_applied<C>(entries: &[C::Entry]) -> (Option<LogIdOf<C>>, StoredMembershipOf<C>)
+fn expected_applied<C>(entries: &[EntryOf<C>]) -> (Option<LogIdOf<C>>, StoredMembershipOf<C>)
 where C: RaftTypeConfig {
     let mut membership = StoredMembershipOf::<C>::default();
     for entry in entries {
@@ -136,7 +137,7 @@ where C: RaftTypeConfig {
 
 async fn apply<C, SM>(
     state_machine: &mut SM,
-    entries: Vec<C::Entry>,
+    entries: Vec<EntryOf<C>>,
     responders: Responders,
 ) -> Result<Vec<C::R>, io::Error>
 where
