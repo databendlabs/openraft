@@ -16,7 +16,6 @@ use openraft::RaftSnapshotBuilder;
 use openraft::StorageHelper;
 use openraft::alias::EntryOf;
 use openraft::alias::MembershipOf;
-use openraft::entry::RaftEntry;
 use openraft::impls::Membership;
 use openraft::impls::Vote;
 use openraft::storage::RaftLogStorage;

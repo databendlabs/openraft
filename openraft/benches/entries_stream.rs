@@ -39,7 +39,6 @@ use futures_util::stream;
 use openraft::OptionalSend;
 use openraft::RaftLogReader;
 use openraft::RaftTypeConfig;
-use openraft::entry::RaftEntry;
 use openraft::testing::log_id;
 
 openraft::declare_raft_types!(TypeConfig: D = String, R = ());

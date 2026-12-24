@@ -68,10 +68,10 @@ pub trait Timestamped {
 
     /// Return the stored timestamp, or `Self::Timestamp::default()` if none is stored.
     ///
-    /// Like [`RaftEntry::get_membership()`], it returns an owned value, so that an implementation
+    /// Like [`RaftPayload::get_membership()`], it returns an owned value, so that an implementation
     /// may store the timestamp in another form, such as a protobuf field.
     ///
-    /// [`RaftEntry::get_membership()`]: crate::entry::RaftEntry::get_membership
+    /// [`RaftPayload::get_membership()`]: crate::entry::RaftPayload::get_membership
     #[since(version = "0.10.3")]
     fn get_timestamp(&self) -> Self::Timestamp;
 }

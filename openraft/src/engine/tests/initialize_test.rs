@@ -13,7 +13,6 @@ use crate::engine::Engine;
 use crate::engine::LogIdList;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
-use crate::entry::RaftEntry;
 use crate::errors::EmptyMembership;
 use crate::errors::InitializeError;
 use crate::errors::MembershipError;

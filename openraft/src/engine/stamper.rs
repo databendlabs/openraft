@@ -3,7 +3,6 @@ use std::marker::PhantomData;
 
 use crate::RaftTypeConfig;
 use crate::engine::EntryStamper;
-use crate::entry::RaftEntry;
 use crate::timestamp::TimestampSource;
 use crate::timestamp::Timestamped;
 use crate::type_config::alias::EntryOf;

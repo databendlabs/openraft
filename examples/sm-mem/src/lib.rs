@@ -335,7 +335,7 @@ where
 #[cfg(test)]
 mod tests {
     use futures::executor::block_on;
-    use openraft::entry::RaftEntry;
+    use openraft::alias::EntryOf;
     use openraft::testing::log_id;
     use types_kv::DedupRequest;
     use types_kv::Request;
@@ -396,14 +396,14 @@ mod tests {
     fn a_node_that_installs_a_snapshot_recognizes_a_resent_write() {
         block_on(async {
             let mut leader = StateMachineStore::<DedupConfig>::default();
-            let entry = RaftEntry::new_normal(log_id::<DedupConfig>(1, 1, 5), write(7, 1, "a"));
+            let entry = EntryOf::<DedupConfig>::new_normal(log_id::<DedupConfig>(1, 1, 5), write(7, 1, "a"));
             let entries = futures::stream::iter([Ok::<_, io::Error>((entry, None))]);
             leader.apply(entries).await.unwrap();
             let snapshot = leader.get_snapshot_builder().await.build_snapshot().await.unwrap();
 
             let mut follower = StateMachineStore::<DedupConfig>::default();
             follower.install_snapshot(&snapshot.meta, snapshot.snapshot).await.unwrap();
-            let resent = RaftEntry::new_normal(log_id::<DedupConfig>(2, 2, 6), write(7, 1, "a"));
+            let resent = EntryOf::<DedupConfig>::new_normal(log_id::<DedupConfig>(2, 2, 6), write(7, 1, "a"));
             let entries = futures::stream::iter([Ok::<_, io::Error>((resent, None))]);
             follower.apply(entries).await.unwrap();
 

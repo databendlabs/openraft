@@ -7,7 +7,6 @@ use crate::engine::LogIdList;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::UtClid;
 use crate::engine::testing::log_id;
-use crate::entry::RaftEntry;
 use crate::log_id::raft_log_id_ext::RaftLogIdExt;
 use crate::storage::RaftLogReaderExt;
 use crate::type_config::TypeConfigExt;

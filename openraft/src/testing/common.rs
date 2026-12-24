@@ -3,7 +3,6 @@
 use std::collections::BTreeSet;
 
 use crate::RaftTypeConfig;
-use crate::entry::RaftEntry;
 use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::NodeIdOf;

@@ -6,7 +6,6 @@ use openraft_macros::since;
 use crate::RaftLogReader;
 use crate::RaftTypeConfig;
 use crate::StorageError;
-use crate::entry::RaftEntry;
 use crate::errors::StorageIOResult;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::EntryOf;

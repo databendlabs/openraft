@@ -7,7 +7,6 @@ use crate::engine::EntryStamper;
 use crate::engine::handler::replication_handler::ReplicationHandler;
 use crate::engine::leader_log_ids::LeaderLogIds;
 use crate::engine::quorum_loss_probe::QuorumLossProbe;
-use crate::entry::RaftEntry;
 use crate::proposer::Leader;
 use crate::proposer::WriteQuorumSet;
 use crate::raft::linearizable_read::Linearizer;

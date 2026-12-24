@@ -18,7 +18,6 @@ use openraft::alias::LogIdOf;
 use openraft::alias::MembershipOf;
 use openraft::alias::SnapshotMetaOf;
 use openraft::alias::StoredMembershipOf;
-use openraft::entry::RaftEntry;
 use openraft::vote::RaftLeaderIdExt;
 use serde::Serialize;
 use serde::de::DeserializeOwned;

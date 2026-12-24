@@ -27,7 +27,6 @@
 //! Applications rarely need to use these types directly - they're used internally
 //! to make Openraft flexible across different environments.
 
-pub(crate) mod finalized;
 pub(crate) mod multi_range_map;
 pub(crate) mod range_map;
 pub(crate) mod range_values;

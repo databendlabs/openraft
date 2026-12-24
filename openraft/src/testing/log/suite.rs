@@ -18,7 +18,6 @@ use crate::RaftLogReader;
 use crate::RaftSnapshotBuilder;
 use crate::RaftTypeConfig;
 use crate::StorageError;
-use crate::entry::RaftEntry;
 use crate::errors::LeaderChanged;
 use crate::membership::StoredMembership;
 use crate::raft_state::LogStateReader;
@@ -1983,7 +1982,6 @@ mod tests {
     use crate::async_runtime::OneshotSender;
     use crate::engine::testing::UTConfig;
     use crate::engine::testing::log_id;
-    use crate::entry::RaftEntry;
     use crate::storage::IOFlushed;
     use crate::storage::LogState;
     use crate::storage::RaftLogStorage;

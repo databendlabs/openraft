@@ -5,7 +5,6 @@ use std::io;
 use log_fjall::FjallLogStore;
 use openraft::StorageError;
 use openraft::alias::EntryOf;
-use openraft::entry::RaftEntry;
 use openraft::impls::Membership;
 use openraft::testing::log::ApplicationStoreBuilder;
 use openraft::testing::log::ApplicationSuite;

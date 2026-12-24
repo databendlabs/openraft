@@ -15,7 +15,6 @@ use futures_util::Stream;
 use pin_project_lite::pin_project;
 
 use crate::RaftTypeConfig;
-use crate::entry::RaftEntry;
 use crate::storage::RaftLogReader;
 use crate::type_config::alias::EntryOf;
 

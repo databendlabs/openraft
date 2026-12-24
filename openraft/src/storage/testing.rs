@@ -16,7 +16,6 @@ use futures_util::TryStreamExt;
 use crate::OptionalSend;
 use crate::StorageError;
 use crate::engine::testing::UTConfig;
-use crate::entry::RaftEntry;
 use crate::storage::EntryResponder;
 use crate::storage::IOFlushed;
 use crate::storage::LogState;

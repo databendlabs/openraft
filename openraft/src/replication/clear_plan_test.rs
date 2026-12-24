@@ -34,7 +34,6 @@ use crate::core::notification::Notification;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
 use crate::engine::testing::run_paused;
-use crate::entry::RaftEntry;
 use crate::errors::RPCError;
 use crate::errors::ReplicationClosed;
 use crate::errors::StreamingError;

@@ -48,7 +48,6 @@ impl From<AppendEntriesRequest> for pb::AppendEntriesRequest {
 mod tests {
     use maplit::btreemap;
     use maplit::btreeset;
-    use openraft::entry::RaftEntry;
     use openraft::vote::RaftLeaderId;
     use openraft::vote::RaftVote;
     use prost::Message;

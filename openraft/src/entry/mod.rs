@@ -7,7 +7,6 @@
 //!
 //! - [`Entry`] - The log entry, containing a log ID and a payload
 //! - [`EntryPayload`] - Payload types: application data, membership config, or blank
-//! - [`RaftEntry`] - Operations on a log entry, which [`Entry`] implements
 //! - [`RaftPayload`] - Trait for entry payload types
 //!
 //! ## Overview
@@ -40,7 +39,6 @@ use crate::RaftTypeConfig;
 mod entry;
 pub mod payload;
 mod raft_entry;
-pub(crate) mod raft_entry_ext;
 mod raft_payload;
 
 pub use entry::Entry;

@@ -90,7 +90,6 @@ where C: RaftTypeConfig
     ///
     /// ```
     /// use openraft::Vote;
-    /// use openraft::entry::RaftEntry;
     /// use openraft::impls::leader_id_adv::LeaderId;
     /// use openraft::raft::AppendEntriesRequest;
     /// use openraft::type_config::alias::EntryOf;

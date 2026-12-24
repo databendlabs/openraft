@@ -11,7 +11,6 @@ use dir_transfer::recv_dir;
 use dir_transfer::send_dir;
 use futures::stream;
 use openraft::RaftSnapshotBuilder;
-use openraft::entry::RaftEntry;
 use openraft::storage::RaftStateMachine;
 use openraft::type_config::TypeConfigExt;
 use openraft::type_config::alias::EntryOf;

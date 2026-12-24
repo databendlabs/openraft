@@ -10,7 +10,6 @@ use openraft::Vote;
 use openraft::alias::AsyncRuntimeOf;
 use openraft::alias::EntryOf;
 use openraft::async_runtime::WatchReceiver;
-use openraft::entry::RaftEntry;
 use openraft::errors::ClientWriteError;
 use openraft::errors::ForwardReason;
 use openraft::errors::ForwardToLeader;

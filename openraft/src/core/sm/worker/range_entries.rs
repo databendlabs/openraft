@@ -14,7 +14,6 @@ use crate::StorageError;
 use crate::async_runtime::MpscReceiver;
 use crate::async_runtime::TryRecvError;
 use crate::base::BoxFuture;
-use crate::entry::RaftEntry;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::MpscReceiverOf;

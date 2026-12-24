@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use openraft::Config;
 use openraft::alias::VoteOf;
-use openraft::entry::RaftEntry;
 use openraft::errors::RPCError;
 use openraft::errors::ReplicationClosed;
 use openraft::errors::StreamingError;

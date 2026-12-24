@@ -8,7 +8,9 @@
 use std::sync::Mutex;
 use std::sync::OnceLock;
 
-use openraft::entry::RaftEntry;
+use openraft::entry::RaftPayload;
+use openraft::impls::Entry;
+use openraft::vote::RaftCommittedLeaderId;
 use serde::Serialize;
 
 use crate::clock::CLOCK_NAME;
@@ -72,8 +74,11 @@ pub(crate) fn now() -> Option<u64> {
 
 /// The first and last log index of `entries`, or `None` when there are none: a request without
 /// entries, such as a heartbeat, carries no write.
-pub(crate) fn indexes<E>(entries: &[E]) -> Option<(u64, u64)>
-where E: RaftEntry {
+pub(crate) fn indexes<CLID, P>(entries: &[Entry<CLID, P>]) -> Option<(u64, u64)>
+where
+    CLID: RaftCommittedLeaderId,
+    P: RaftPayload,
+{
     match (entries.first(), entries.last()) {
         (Some(first), Some(last)) => Some((first.log_id().index(), last.log_id().index())),
         _ => None,
