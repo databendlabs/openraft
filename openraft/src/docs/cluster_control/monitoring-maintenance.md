@@ -143,7 +143,9 @@ const OFFLINE_THRESHOLD: Duration = Duration::from_secs(30);
 const MAX_LAG: u64 = 1000;
 
 async fn check_and_maintain(raft: &Raft<TypeConfig, MyStateMachine>) -> Result<()> {
-    let metrics = raft.metrics().borrow_watched();
+    // Copy the metrics out: holding the guard across an `await` below can
+    // deadlock Openraft.
+    let metrics = raft.metrics().borrow_watched().clone();
 
     // Only leader performs maintenance
     if metrics.state != ServerState::Leader {

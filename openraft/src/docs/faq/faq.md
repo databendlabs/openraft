@@ -284,7 +284,10 @@ pooling (in libraries like `reqwest`) can add 40ms+ latency spikes.
 - Use non-blocking I/O in your [`RaftLogStorage::append`][] implementation
 - Consider batching writes in your storage layer
 - For network layer, prefer WebSocket or connection pooling that doesn't introduce latency
-- With RocksDB: disable `sync` on writes if you can tolerate some data loss on crash
+- With RocksDB or any other store, never disable `sync` on vote or log writes:
+  a node that loses a saved vote can vote twice in one term, and a lost entry
+  can lose a committed write. To sync less often, return from `append()` before
+  the entries are on disk and call its callback once a batch is synced.
 
 [`RaftLogStorage`]: `crate::storage::RaftLogStorage`
 [`RaftLogStorage::append`]: `crate::storage::RaftLogStorage::append`
@@ -837,63 +840,37 @@ which needs `current_term` alongside the flushed vote.
 
 ### How to detect if a leader is valid?
 
-**Problem**: In distributed systems, you can perceive multiple leaders at the
-same time. However, only one of them is the **legal leader** at any specific
-point in time - only one can actually commit logs successfully.
+Metrics cannot tell. During a network partition or a message delay, two nodes
+can both report [`ServerState::Leader`][], because a leader cut off from its
+quorum keeps that state until it learns of a newer leader. Metrics describe
+what a node knew when it published them, so none of them authorizes an
+operation.
 
-This commonly happens when:
-- Network partitions occur
-- There are message delays or concurrent elections
+Let the operation decide instead:
 
-**Solution**: Use the [`RaftMetrics::last_quorum_acked`][] field to verify leadership validity.
+- A leader admits a write only while `now < last_quorum_acked + leader_lease`,
+  where the lease is [`Config::election_timeout_max`][]. Past that, it rejects
+  the write with an empty [`ForwardToLeader`][]. See [CheckQuorum][].
+- A read is linearizable only behind a read barrier:
+  [`Raft::ensure_linearizable()`][] on the leader, or a follower read. See
+  [read operations][`read`].
+- To run an operation on one node only, make its effect a write through
+  [`Raft::client_write()`][]: a deposed leader cannot commit it.
 
-The `last_quorum_acked` field shows the most recently acknowledged timestamp by a quorum:
+[`RaftMetrics::last_quorum_acked`][] shows when a quorum last acknowledged
+this leader. Use it to report or alert on a leader that lost its quorum, not
+to gate an operation. [Reporting readiness][`readiness`] lists which fact
+answers which question.
 
-```rust,ignore
-/// For a leader, it is the most recently acknowledged timestamp by a quorum.
-///
-/// It is `None` if this node is not leader, or the leader is not yet acknowledged by a quorum.
-/// Being acknowledged means receiving a reply of
-/// `AppendEntries`(`AppendEntriesRequest.vote.committed == true`).
-pub last_quorum_acked: Option<SerdeInstantOf<C>>,
-```
-
-**A valid leader must have `last_quorum_acked` as `Some` with a recent timestamp:**
-
-- **`None`**: Invalid leader (not acknowledged by quorum)
-- **`Some(old_timestamp)`**: Invalid leader (lost connection with cluster)
-- **`Some(recent_timestamp)`**: Valid leader
-
-**Example**:
-
-```rust,ignore
-let mut rx = self.raft.metrics();
-loop {
-    let m = rx.borrow();
-
-    // Only act if:
-    // 1. State shows Leader, AND
-    // 2. last_quorum_acked is Some with a recent timestamp
-    if m.state == ServerState::Leader {
-        if let Some(last_acked) = m.last_quorum_acked {
-            // Check if acknowledged recently (e.g., within 2× election timeout)
-            let election_timeout = Duration::from_millis(500); // your configured timeout
-            if last_acked.elapsed() < election_timeout * 2 {
-                do_critical_leader_operation();
-            }
-        }
-        // If last_quorum_acked is None, this is NOT a valid leader
-    }
-
-    rx.changed().await?;
-}
-```
-
-If you want to be extra careful, wait for metrics to flush by adding a small
-delay and checking again. However, **`None` itself means the leader is not
-valid**.
-
+[`ServerState::Leader`]: `crate::ServerState::Leader`
+[`Config::election_timeout_max`]: `crate::config::Config::election_timeout_max`
+[`ForwardToLeader`]: `crate::errors::ForwardToLeader`
+[CheckQuorum]: `crate::docs::protocol::check_quorum`
+[`Raft::ensure_linearizable()`]: `crate::Raft::ensure_linearizable`
+[`read`]: `crate::docs::protocol::read`
+[`Raft::client_write()`]: `crate::Raft::client_write`
 [`RaftMetrics::last_quorum_acked`]: `crate::metrics::RaftMetrics::last_quorum_acked`
+[`readiness`]: `crate::docs::components::application_api#reporting-readiness`
 
 
 ### How to detect which nodes are currently down or unreachable?
@@ -1252,14 +1229,12 @@ self-demotion.
 ### How to restore a cluster from a snapshot backup?
 
 This recipe applies only when the cluster has **no running leader**, e.g.,
-every node is lost and only a snapshot backup remains. If a leader is still
-running, do not use it: the best way to bring a pristine node (a node with no
-logs and no vote) into a running cluster is ordinary log replication — start
-the node empty and let the leader replicate logs and snapshot to it, with
-[`Config::allow_log_reversion`][] enabled so that the leader accepts the
-node's log reversion in case the node previously held data.
+every node is lost and only a snapshot backup remains. While a quorum still
+runs, do not use it: replace a failed node with a new one under a fresh ID, as
+[cluster recovery][`cluster_recovery`] describes. Never wipe a node and bring
+it back under its old ID.
 
-Without a running leader, no dedicated API is needed either: the protocol API
+Without a running leader, no dedicated API is needed: the protocol API
 [`Raft::install_full_snapshot()`][] already covers rebuilding from a backup.
 
 The `vote` argument is derived from the snapshot itself:
@@ -1335,6 +1310,9 @@ Notes:
   contract.
 - To restore a multi-node cluster, replay the same snapshot on every node,
   then trigger an election on one of them.
+- The nodes of the old cluster must never return with their data: their votes
+  and logs can be greater than the restored cluster's. See
+  [why the lost nodes must never return][`lost_nodes`].
 - A node that is not in the snapshot's membership can be restored the same
   way; it just remains a learner.
 
@@ -1342,7 +1320,8 @@ Notes:
 [`CommittedLeaderId`]: `crate::vote::RaftCommittedLeaderId`
 [`leader_id_adv`]: `crate::impls::leader_id_adv`
 [`leader_id_std`]: `crate::impls::leader_id_std`
-[`Config::allow_log_reversion`]: `crate::config::Config::allow_log_reversion`
+[`cluster_recovery`]: `crate::docs::cluster_control::cluster_recovery`
+[`lost_nodes`]: `crate::docs::cluster_control::cluster_recovery#why-the-lost-nodes-must-never-return`
 
 
 ### Can I reuse the ID of a removed node for a new node?

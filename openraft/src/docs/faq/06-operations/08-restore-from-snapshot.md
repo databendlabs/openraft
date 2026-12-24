@@ -1,14 +1,12 @@
 ### How to restore a cluster from a snapshot backup?
 
 This recipe applies only when the cluster has **no running leader**, e.g.,
-every node is lost and only a snapshot backup remains. If a leader is still
-running, do not use it: the best way to bring a pristine node (a node with no
-logs and no vote) into a running cluster is ordinary log replication — start
-the node empty and let the leader replicate logs and snapshot to it, with
-[`Config::allow_log_reversion`][] enabled so that the leader accepts the
-node's log reversion in case the node previously held data.
+every node is lost and only a snapshot backup remains. While a quorum still
+runs, do not use it: replace a failed node with a new one under a fresh ID, as
+[cluster recovery][`cluster_recovery`] describes. Never wipe a node and bring
+it back under its old ID.
 
-Without a running leader, no dedicated API is needed either: the protocol API
+Without a running leader, no dedicated API is needed: the protocol API
 [`Raft::install_full_snapshot()`][] already covers rebuilding from a backup.
 
 The `vote` argument is derived from the snapshot itself:
@@ -84,6 +82,9 @@ Notes:
   contract.
 - To restore a multi-node cluster, replay the same snapshot on every node,
   then trigger an election on one of them.
+- The nodes of the old cluster must never return with their data: their votes
+  and logs can be greater than the restored cluster's. See
+  [why the lost nodes must never return][`lost_nodes`].
 - A node that is not in the snapshot's membership can be restored the same
   way; it just remains a learner.
 
@@ -91,4 +92,5 @@ Notes:
 [`CommittedLeaderId`]: `crate::vote::RaftCommittedLeaderId`
 [`leader_id_adv`]: `crate::impls::leader_id_adv`
 [`leader_id_std`]: `crate::impls::leader_id_std`
-[`Config::allow_log_reversion`]: `crate::config::Config::allow_log_reversion`
+[`cluster_recovery`]: `crate::docs::cluster_control::cluster_recovery`
+[`lost_nodes`]: `crate::docs::cluster_control::cluster_recovery#why-the-lost-nodes-must-never-return`
