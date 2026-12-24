@@ -17,7 +17,6 @@ use std::time::Instant;
 use futures::Stream;
 use openraft::OptionalSend;
 use openraft::RaftTypeConfig;
-use openraft::alias::DefaultEntryOf;
 use openraft::alias::EntryOf;
 use openraft::alias::LogIdOf;
 use openraft::alias::SnapshotMetaOf;
@@ -136,7 +135,6 @@ impl RaftTypeConfig for TypeConfig {
     type MembershipEdit = openraft::impls::ChangeMembers<Self::NodeId, Self::Node>;
     type Timestamp = openraft::impls::NoTimestamp;
     type Payload = EntryPayload<Self::D, Self::Membership>;
-    type Entry = DefaultEntryOf<Self>;
     type Responder<T>
         = openraft::impls::OneshotResponder<Self, T>
     where T: Send + 'static;

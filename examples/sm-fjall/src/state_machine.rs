@@ -19,7 +19,6 @@ use futures::TryStreamExt;
 use openraft::EntryPayload;
 use openraft::OptionalSend;
 use openraft::RaftTypeConfig;
-use openraft::alias::DefaultEntryOf;
 use openraft::alias::EntryPayloadOf;
 use openraft::alias::LogIdOf;
 use openraft::alias::SnapshotMetaOf;
@@ -188,12 +187,7 @@ where C: RaftTypeConfig
 }
 
 impl<C> RaftStateMachine<C> for FjallStateMachine<C>
-where C: RaftTypeConfig<
-            D = types_kv::Request,
-            R = types_kv::Response,
-            Payload = EntryPayloadOf<C>,
-            Entry = DefaultEntryOf<C>,
-        >
+where C: RaftTypeConfig<D = types_kv::Request, R = types_kv::Response, Payload = EntryPayloadOf<C>>
 {
     type SnapshotData = Cursor<Vec<u8>>;
 

@@ -26,6 +26,7 @@ use crate::raft_state::LogStateReader;
 use crate::raft_state::io_state::log_io_id::LogIOId;
 use crate::storage::RaftStateMachine;
 use crate::type_config::alias::CommittedVoteOf;
+use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::SmSnapshotOf;
 use crate::type_config::alias::StoredMembershipOf;
@@ -71,7 +72,7 @@ where
     ///
     /// Also clean conflicting entries and update membership state.
     #[tracing::instrument(level = "debug", skip_all)]
-    pub(crate) fn append_entries(&mut self, prev_log_id: Option<LogIdOf<C>>, mut entries: Vec<C::Entry>) {
+    pub(crate) fn append_entries(&mut self, prev_log_id: Option<LogIdOf<C>>, mut entries: Vec<EntryOf<C>>) {
         tracing::debug!(
             "{}: local last_log_id: {}, request: prev_log_id: {}, entries: {}",
             func_name!(),
@@ -187,7 +188,7 @@ where
     ///
     /// Membership config changes are also detected and applied here.
     #[tracing::instrument(level = "debug", skip(self, entries))]
-    pub(crate) fn do_append_entries(&mut self, entries: Vec<C::Entry>) {
+    pub(crate) fn do_append_entries(&mut self, entries: Vec<EntryOf<C>>) {
         debug_assert!(!entries.is_empty());
         debug_assert_eq!(entries[0].index(), self.state.log_ids.last().next_index(),);
         debug_assert!(Some(entries[0].ref_log_id()) > self.state.log_ids.last_ref());
@@ -230,8 +231,7 @@ where
 
     /// Append membership log if membership config entries are found, after appending entries to
     /// log.
-    fn append_membership<'a>(&mut self, entries: impl DoubleEndedIterator<Item = &'a C::Entry>)
-    where C::Entry: 'a {
+    fn append_membership<'a>(&mut self, entries: impl DoubleEndedIterator<Item = &'a EntryOf<C>>) {
         let memberships = Self::last_two_memberships(entries);
         if memberships.is_empty() {
             return;
@@ -400,8 +400,9 @@ where
     ///
     /// A follower/learner reverts the effective membership to the previous one
     /// when conflicting logs are found.
-    fn last_two_memberships<'a>(entries: impl DoubleEndedIterator<Item = &'a C::Entry>) -> Vec<StoredMembershipOf<C>>
-    where C::Entry: 'a {
+    fn last_two_memberships<'a>(
+        entries: impl DoubleEndedIterator<Item = &'a EntryOf<C>>,
+    ) -> Vec<StoredMembershipOf<C>> {
         let mut memberships = vec![];
 
         // Find the last 2 membership config entries: the committed and the effective.

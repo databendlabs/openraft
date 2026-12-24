@@ -10,7 +10,6 @@ use crate::AsyncRuntime;
 use crate::Node;
 use crate::OptionalSend;
 use crate::RaftTypeConfig;
-use crate::type_config::alias::DefaultEntryOf;
 use crate::type_config::alias::LeaderIdOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::NodeIdOf;
@@ -81,7 +80,6 @@ where
     type MembershipEdit = crate::impls::ChangeMembers<Self::NodeId, Self::Node>;
     type Timestamp = crate::impls::NoTimestamp;
     type Payload = crate::impls::EntryPayload<Self::D, Self::Membership>;
-    type Entry = DefaultEntryOf<Self>;
     type AsyncRuntime = RT;
     type Responder<T>
         = crate::impls::OneshotResponder<Self, T>

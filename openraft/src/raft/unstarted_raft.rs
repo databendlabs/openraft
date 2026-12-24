@@ -11,6 +11,7 @@ use crate::engine::Stamper;
 use crate::storage::RaftStateMachine;
 use crate::timestamp::TimestampSource;
 use crate::timestamp::Timestamped;
+use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::TimestampOf;
 
 /// Holds the stamper that [`UnstartedRaft::with_timestamp_source()`] creates, until the start
@@ -104,7 +105,7 @@ where
     ///     .run();
     /// ```
     ///
-    /// The entries of the config must store a timestamp of the config's
+    /// The payload of the config must store a timestamp of the config's
     /// [`Timestamp`](RaftTypeConfig::Timestamp) type. With the default
     /// [`EntryPayload`](crate::impls::EntryPayload), which stores none, the call does not compile:
     ///
@@ -133,7 +134,7 @@ where
     /// }
     /// ```
     ///
-    /// Nor does it compile when the entries store `u64` timestamps but the config keeps the
+    /// Nor does it compile when the payload stores `u64` timestamps but the config keeps the
     /// default [`NoTimestamp`](crate::impls::NoTimestamp); declare `Timestamp = u64` as well:
     ///
     /// ```compile_fail,E0271
@@ -147,7 +148,7 @@ where
     /// fn install<C, SM, S>(unstarted: UnstartedRaft<C, SM>, source: S) -> UnstartedRaft<C, SM>
     /// where
     ///     C: RaftTypeConfig<Timestamp = NoTimestamp>,
-    ///     C::Entry: Timestamped<Timestamp = u64>,
+    ///     C::Payload: Timestamped<Timestamp = u64>,
     ///     SM: RaftStateMachine<C>,
     ///     S: TimestampSource<NoTimestamp>,
     /// {
@@ -157,7 +158,7 @@ where
     #[since(version = "0.10.3")]
     pub fn with_timestamp_source<S>(self, source: S) -> Self
     where
-        C::Entry: Timestamped<Timestamp = TimestampOf<C>>,
+        EntryOf<C>: Timestamped<Timestamp = TimestampOf<C>>,
         S: TimestampSource<TimestampOf<C>>,
     {
         let stamper: Box<dyn EntryStamper<C>> = Box::new(Stamper::<C, S>::new(source));

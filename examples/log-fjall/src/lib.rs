@@ -117,7 +117,7 @@ where C: RaftTypeConfig
 impl<C> RaftLogReader<C> for FjallLogStore<C>
 where C: RaftTypeConfig
 {
-    async fn try_get_log_entries<RB>(&mut self, range: RB) -> Result<Vec<C::Entry>, io::Error>
+    async fn try_get_log_entries<RB>(&mut self, range: RB) -> Result<Vec<EntryOf<C>>, io::Error>
     where RB: RangeBounds<u64> + Clone + Debug + OptionalSend {
         let start = range.start_bound().map(|index| index_key(*index));
         let end = range.end_bound().map(|index| index_key(*index));

@@ -7,6 +7,7 @@ use crate::errors::StorageIOResult;
 use crate::storage::IOFlushed;
 use crate::storage::RaftLogStorage;
 use crate::type_config::TypeConfigExt;
+use crate::type_config::alias::EntryOf;
 
 /// Extension trait for RaftLogStorage to provide utility methods.
 ///
@@ -20,7 +21,7 @@ where C: RaftTypeConfig
     /// It blocks until the callback is called by the underlying storage implementation.
     async fn blocking_append<I>(&mut self, entries: I) -> Result<(), StorageError<C>>
     where
-        I: IntoIterator<Item = C::Entry> + OptionalSend,
+        I: IntoIterator<Item = EntryOf<C>> + OptionalSend,
         I::IntoIter: OptionalSend,
     {
         let (tx, rx) = C::oneshot();

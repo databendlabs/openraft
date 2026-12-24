@@ -16,7 +16,6 @@ use openraft::EntryPayload;
 use openraft::OptionalSend;
 use openraft::RaftSnapshotBuilder;
 use openraft::RaftTypeConfig;
-use openraft::alias::DefaultEntryOf;
 use openraft::alias::EntryPayloadOf;
 use openraft::alias::LogIdOf;
 use openraft::alias::SnapshotMetaOf;
@@ -198,7 +197,7 @@ impl<C: RaftTypeConfig> StateMachineStore<C> {
 
 impl<C> RaftSnapshotBuilder<C> for StateMachineStore<C>
 where
-    C: RaftTypeConfig<R = types_kv::Response, Payload = EntryPayloadOf<C>, Entry = DefaultEntryOf<C>>,
+    C: RaftTypeConfig<R = types_kv::Response, Payload = EntryPayloadOf<C>>,
     C::D: KvCommand,
 {
     type SnapshotData = Cursor<Vec<u8>>;
@@ -234,7 +233,7 @@ where
 
 impl<C> RaftStateMachine<C> for StateMachineStore<C>
 where
-    C: RaftTypeConfig<R = types_kv::Response, Payload = EntryPayloadOf<C>, Entry = DefaultEntryOf<C>>,
+    C: RaftTypeConfig<R = types_kv::Response, Payload = EntryPayloadOf<C>>,
     C::D: KvCommand,
 {
     type SnapshotData = Cursor<Vec<u8>>;
@@ -323,7 +322,7 @@ where
 /// Supports snapshot reception through the legacy v1 network protocol.
 impl<C> SnapshotReceiverFactory<C> for StateMachineStore<C>
 where
-    C: RaftTypeConfig<R = types_kv::Response, Payload = EntryPayloadOf<C>, Entry = DefaultEntryOf<C>>,
+    C: RaftTypeConfig<R = types_kv::Response, Payload = EntryPayloadOf<C>>,
     C::D: KvCommand,
 {
     type SnapshotReceiver = Cursor<Vec<u8>>;

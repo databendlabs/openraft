@@ -10,7 +10,6 @@
 use openraft::OptionalSend;
 use openraft::RaftTypeConfig;
 use openraft::batch::Batch;
-use openraft::impls::Entry;
 use openraft::impls::OneshotResponder;
 use openraft::impls::TokioRuntime;
 
@@ -71,7 +70,6 @@ impl RaftTypeConfig for CustomConfig {
     type MembershipEdit = openraft::impls::ChangeMembers<Self::NodeId, Self::Node>;
     type Timestamp = openraft::impls::NoTimestamp;
     type Payload = openraft::impls::EntryPayload<Self::D, Self::Membership>;
-    type Entry = Entry<<Self::LeaderId as openraft::vote::RaftLeaderId>::Committed, Self::Payload>;
     type AsyncRuntime = TokioRuntime;
     type Responder<T>
         = OneshotResponder<Self, T>
