@@ -36,7 +36,6 @@ To learn about the data structures used in Openraft and the commit protocol, see
   - [`IOId`](`crate::docs::data::io_id`) explains the I/O operation identifier for both vote and log operations;
   - [`LogIOId`](`crate::docs::data::log_io_id`) explains the monotonic I/O operation identifier for log entries;
   - [`Log I/O Progress`](`crate::docs::data::log_io_progress`) explains how Openraft tracks log I/O operations through three stages;
-  - [`Leader lease`](`crate::docs::data::leader_lease`) explains leader lease for a Leader and a Follower;
   - [`Entry timestamps`](`crate::docs::data::entry_timestamp`) explains the timestamps a leader stores in entries, and the formats that enabling them changes;
   - [`Extended membership`](`crate::docs::data::extended_membership`) explains how members are organized in Openraft;
   - [`Effective membership`](`crate::docs::data::effective_membership`) explains when membership config takes effect;

@@ -49,6 +49,48 @@ greater log, a follower that accepts a heartbeat at `t0` may grant its vote to a
 from just after `t0 + 300 ms`, but starts its own election only after `t0 + 450 ms`.
 
 
+## Example
+
+Node 1 becomes the leader of a four-node cluster:
+
+1. At `t0`, node 1, a candidate, sends `RequestVote` to the other nodes.
+   Nodes 2 and 3 grant their votes at `t1` and `t2`. A granted vote renews no
+   lease, because it does not establish a leader.
+2. At `t3`, node 1 has a quorum of votes and sends `AppendEntries` to nodes 3
+   and 4.
+3. Node 4 receives it at `t4` and holds the lease until `t4 + leader_lease`.
+   Node 3 does the same when its request arrives.
+4. At `t5`, node 1 has acknowledgements from a quorum, 3 of the 4 nodes
+   counting itself. Its lease lasts until `t3 + leader_lease`: it counts from
+   `t3`, when the requests were sent, so it ends before any follower's lease.
+   Before `t5`, node 1 has no lease.
+
+```text
+                                 [------------- leader lease -------------)
+                                 *------------- leader_lease -------------*
+N4 -------------------------+----+--------------------------------------------------------->
+                            ^    |              [------------- leader lease -------------)
+                            |    '----------.   *------------- leader_lease -------------*
+N3 ---+------------+------+-|---------------|---+------------------------------------------>
+      ^            |      ^ |               |   |
+      |            |      | |               |   '--.
+N2 -+-|------------|--+---|-|---------------|------|--------------------------------------->
+    ^ |            |  |   | |               |      |
+    | |RequestVote |  |   | |AppendEntries  |      |
+    |/             v  v   |/                v      v
+N1 -+--------------+--+---+-----------------+------+--------------------------------------->
+    |                                              [- leader lease-)
+    |                     .------------------------'
+    |                     v
+    |                     *------------- leader_lease -------------*
+    |                     |
+    Candidate             Leader established
+
+----+--------------+--+---+------+-----------------+--------------------------------------->
+    t0             t1 t2  t3     t4                t5                                   time
+```
+
+
 ## Election-Related Timeout Configurations
 
 The timeout configs are specifically designed to efficiently resolve election
