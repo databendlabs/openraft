@@ -7,7 +7,6 @@ use futures_util::stream;
 use openraft_macros::since;
 
 use crate::RaftTypeConfig;
-use crate::entry::RaftEntry;
 use crate::impls::ProgressResponder;
 use crate::raft::ClientWriteResult;
 use crate::raft::responder::core_responder::CoreResponder;
@@ -126,7 +125,7 @@ where C: RaftTypeConfig {
         };
         membership = StoredMembershipOf::<C>::new(Some(entry.log_id()), value);
     }
-    let last_log_id = entries.last().map(RaftEntry::log_id);
+    let last_log_id = entries.last().map(EntryOf::<C>::log_id);
     (last_log_id, membership)
 }
 

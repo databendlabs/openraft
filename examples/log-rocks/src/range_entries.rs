@@ -4,7 +4,6 @@ use std::ops::RangeBounds;
 
 use openraft::RaftTypeConfig;
 use openraft::alias::EntryOf;
-use openraft::entry::RaftEntry;
 use rocksdb::DBRawIterator;
 
 use crate::bin_to_id;

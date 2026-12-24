@@ -146,7 +146,6 @@ mod tests {
     use std::fs;
 
     use openraft::StorageHelper;
-    use openraft::entry::RaftEntry;
     use openraft::impls::Vote;
     use openraft::storage::RaftLogStorage;
     use openraft::storage::RaftLogStorageExt;

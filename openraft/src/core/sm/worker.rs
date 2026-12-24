@@ -16,7 +16,6 @@ use crate::core::sm::Response;
 use crate::core::sm::apply_batch::ApplyBatch;
 use crate::core::sm::command_receiver::CommandReceiver;
 use crate::core::sm::handle::Handle;
-use crate::entry::RaftEntry;
 use crate::errors::StorageIOResult;
 use crate::raft_state::IOId;
 use crate::storage::IOCompletionKind;

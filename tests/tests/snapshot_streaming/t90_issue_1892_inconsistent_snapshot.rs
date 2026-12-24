@@ -19,8 +19,8 @@ use maplit::btreeset;
 use openraft::Config;
 use openraft::Membership;
 use openraft::Vote;
+use openraft::alias::EntryOf;
 use openraft::alias::SnapshotOf;
-use openraft::entry::RaftEntry;
 use openraft::raft::AppendEntriesRequest;
 use openraft::storage::RaftLogStorage;
 use openraft_memstore::MemNodeId;
@@ -151,7 +151,7 @@ async fn higher_term_snapshot(router: &mut RaftRouter) -> anyhow::Result<Snapsho
         .append_entries(AppendEntriesRequest {
             vote: Vote::new_committed(SNAPSHOT_TERM, NODE),
             prev_log_id: None,
-            entries: vec![RaftEntry::new_membership(snapshot_log_id, membership)],
+            entries: vec![EntryOf::<TypeConfig>::new_membership(snapshot_log_id, membership)],
             leader_commit: Some(snapshot_log_id),
         })
         .await?;

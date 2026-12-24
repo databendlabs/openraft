@@ -10,7 +10,6 @@ use openraft::alias::AsyncRuntimeOf;
 use openraft::alias::EntryOf;
 use openraft::async_runtime::Select2;
 use openraft::async_runtime::WatchReceiver;
-use openraft::entry::RaftEntry;
 use openraft::membership::NodeRole;
 use openraft::testing::log_id;
 use openraft::type_config::TypeConfigExt;

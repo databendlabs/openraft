@@ -46,7 +46,6 @@ where
 mod tests {
     use crate::engine::testing::UTConfig;
     use crate::engine::testing::log_id;
-    use crate::entry::RaftEntry;
     use crate::storage::RaftLogReader;
     use crate::storage::RaftLogStorageExt;
     use crate::storage::testing::MemLog;

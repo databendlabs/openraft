@@ -14,7 +14,6 @@ use openraft::alias::SnapshotOf;
 use openraft::alias::VoteOf;
 use openraft::base::BoxFuture;
 use openraft::base::BoxStream;
-use openraft::entry::RaftEntry;
 use openraft::errors::RPCError;
 use openraft::errors::ReplicationClosed;
 use openraft::errors::StreamingError;

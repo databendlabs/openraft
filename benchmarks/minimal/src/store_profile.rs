@@ -10,7 +10,6 @@ use futures::Stream;
 use futures::TryStreamExt;
 use openraft::OptionalSend;
 use openraft::alias::EntryOf;
-use openraft::entry::RaftEntry;
 use openraft::impls::EntryPayload;
 use openraft::storage::EntryResponder;
 
@@ -280,7 +279,6 @@ mod tests {
     use openraft::RaftTypeConfig;
     use openraft::alias::CommittedLeaderIdOf;
     use openraft::alias::EntryOf;
-    use openraft::entry::RaftEntry;
     use openraft::impls::EntryPayload;
     use openraft::storage::RaftSnapshotBuilder;
     use openraft::storage::RaftStateMachine;

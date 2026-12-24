@@ -17,7 +17,6 @@ use openraft::StorageError;
 use openraft::StorageHelper;
 use openraft::Vote;
 use openraft::alias::LogIdOf;
-use openraft::entry::RaftEntry;
 use openraft::storage::IOFlushed;
 use openraft::storage::RaftLogStorage;
 use openraft::storage::RaftStateMachine;

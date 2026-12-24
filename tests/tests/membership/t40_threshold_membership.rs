@@ -12,7 +12,6 @@ use openraft::alias::AsyncRuntimeOf;
 use openraft::alias::EntryOf;
 use openraft::alias::VoteOf;
 use openraft::async_runtime::WatchReceiver;
-use openraft::entry::RaftEntry;
 use openraft::errors::LinearizableReadError;
 use openraft::errors::QuorumNotEnough;
 use openraft::errors::RaftError;

@@ -7,7 +7,6 @@ use super::SequentialInput;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
 use crate::engine::testing::run_paused;
-use crate::entry::RaftEntry;
 use crate::raft::AppendEntriesRequest;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::EntryOf;

@@ -8,7 +8,6 @@ use std::sync::Mutex;
 use openraft::OptionalSend;
 use openraft::RaftLogReader;
 use openraft::StorageError;
-use openraft::entry::RaftEntry;
 use openraft::storage::IOFlushed;
 use openraft::storage::RaftLogStorage;
 use openraft::testing::blank_ent;

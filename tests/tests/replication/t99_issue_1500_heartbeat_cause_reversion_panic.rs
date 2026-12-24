@@ -4,7 +4,6 @@ use std::time::Duration;
 use anyhow::Context;
 use openraft::Config;
 use openraft::async_runtime::WatchReceiver;
-use openraft::entry::RaftEntry;
 use openraft::type_config::OneshotSender;
 use openraft::type_config::TypeConfigExt;
 use openraft_memstore::TypeConfig;

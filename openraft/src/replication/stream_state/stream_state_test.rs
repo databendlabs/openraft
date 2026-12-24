@@ -21,7 +21,6 @@ use crate::core::notification::Notification;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
 use crate::engine::testing::run_paused;
-use crate::entry::RaftEntry;
 use crate::errors::ReplicationClosed;
 use crate::log_id_range::LogIdRange;
 use crate::progress::inflight_id::InflightId;

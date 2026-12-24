@@ -15,7 +15,6 @@ use crate::async_runtime::WatchReceiver;
 use crate::async_runtime::WatchSender;
 use crate::engine::testing::log_id;
 use crate::engine::testing::run_paused;
-use crate::entry::RaftEntry;
 use crate::log_id_range::LogIdRange;
 use crate::progress::inflight_id::InflightId;
 use crate::replication::replicate::Replicate;

@@ -6,7 +6,9 @@ use std::task::Context;
 use std::task::Poll;
 
 use futures::Stream;
-use openraft::entry::RaftEntry;
+use openraft::entry::RaftPayload;
+use openraft::impls::Entry;
+use openraft::vote::RaftCommittedLeaderId;
 
 use crate::write_trace;
 
@@ -28,10 +30,11 @@ impl<S> TracedEntries<S> {
     }
 }
 
-impl<S, E, R> Stream for TracedEntries<S>
+impl<S, CLID, P, R> Stream for TracedEntries<S>
 where
-    S: Stream<Item = Result<(E, R), io::Error>> + Unpin,
-    E: RaftEntry,
+    S: Stream<Item = Result<(Entry<CLID, P>, R), io::Error>> + Unpin,
+    CLID: RaftCommittedLeaderId,
+    P: RaftPayload,
 {
     type Item = S::Item;
 

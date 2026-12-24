@@ -4,7 +4,6 @@ use super::EntryResponderBuilder;
 use crate::Membership;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
-use crate::entry::RaftEntry;
 use crate::type_config::alias::EntryOf;
 
 #[test]

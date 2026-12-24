@@ -79,7 +79,7 @@ where C: RaftTypeConfig
     /// For every entry to apply, an implementation must:
     /// - Store the log id as last-applied log id.
     /// - Deal with the business logic log.
-    /// - Store membership config if `RaftEntry::get_membership()` returns `Some`.
+    /// - Store membership config if `Entry::get_membership()` returns `Some`.
     /// - Call [`ApplyResponder::send`](crate::storage::ApplyResponder::send) with the response
     ///   after applying the entry. Without it, [`Raft::client_write`](crate::Raft::client_write)
     ///   waits as long as the responder is kept, and returns an error once the responder is

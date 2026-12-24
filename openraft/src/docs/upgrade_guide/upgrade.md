@@ -67,6 +67,13 @@ Commit messages start with a keyword indicating the type of change:
   same way, so the `raft-kv-rkyv` example replaced its type with `Entry`. Other data that the type
   stored, such as a timestamp, moves into the payload: a payload that stores a timestamp
   implements `Timestamped`.
+- The methods of `RaftEntry`, such as `log_id()`, `index()`, `new_normal()` and
+  `get_membership()`, are inherent methods of `Entry`, and the trait has no items left. A method
+  call on an entry needs no change, and `use openraft::entry::RaftEntry;` still compiles, with an
+  unused-import warning, so remove it. Replace a call through the trait, such as
+  `RaftEntry::new_normal(...)`, with `EntryOf::<C>::new_normal(...)`, and a type parameter
+  `E: RaftEntry` whose methods are called with `EntryOf<C>`. An `impl RaftEntry` for an
+  application's own type must drop its items.
 
 ## Upgrade from v0.10.1 to v0.10.2
 

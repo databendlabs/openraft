@@ -6,7 +6,6 @@ use openraft::EntryPayload;
 use openraft::Membership;
 use openraft::RaftLogReader;
 use openraft::ServerState;
-use openraft::entry::RaftEntry;
 use openraft::storage::RaftLogStorageExt;
 
 use crate::fixtures::Node;

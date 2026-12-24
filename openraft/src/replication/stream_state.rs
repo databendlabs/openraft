@@ -15,8 +15,6 @@ use crate::async_runtime::Mutex;
 use crate::async_runtime::Select4;
 use crate::async_runtime::watch::WatchReceiver;
 use crate::base::BoxStream;
-use crate::entry::RaftEntry;
-use crate::entry::raft_entry_ext::RaftEntryExt;
 use crate::errors::ReplicationClosed;
 use crate::errors::StorageIOResult;
 use crate::log_id_range::LogIdRange;
