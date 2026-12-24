@@ -5,12 +5,11 @@ use crate::timestamp::RaftTimestamp;
 /// Read and write access to the timestamp that a log entry or its payload stores.
 ///
 /// The trait is optional. Implement it for the payload of a config whose entries carry a
-/// timestamp: the default [`Entry`] implements it by forwarding to its payload. A custom
-/// [`RaftEntry`] implements it directly. The default [`EntryPayload`] stores no timestamp and does
-/// not implement it. With a [`TimestampSource`] installed, the leader calls `set_timestamp()` on
-/// each entry it appends, and each node calls `get_timestamp()` on the last entry of each batch it
-/// receives. [`UnstartedRaft::with_timestamp_source()`] requires `Timestamp` to be the
-/// [`RaftTypeConfig::Timestamp`] of the config.
+/// timestamp: [`Entry`] implements it by forwarding to its payload. The default [`EntryPayload`]
+/// stores no timestamp and does not implement it. With a [`TimestampSource`] installed, the leader
+/// calls `set_timestamp()` on each entry it appends, and each node calls `get_timestamp()` on the
+/// last entry of each batch it receives. [`UnstartedRaft::with_timestamp_source()`] requires
+/// `Timestamp` to be the [`RaftTypeConfig::Timestamp`] of the config.
 ///
 /// The timestamp is part of the entry, so store it wherever the entry is persisted or sent, as the
 /// log store and the network do. Adding it to a payload that is already stored changes the
@@ -52,7 +51,6 @@ use crate::timestamp::RaftTimestamp;
 /// ```
 ///
 /// [`Entry`]: crate::impls::Entry
-/// [`RaftEntry`]: crate::entry::RaftEntry
 /// [`EntryPayload`]: crate::impls::EntryPayload
 /// [`TimestampSource`]: crate::timestamp::TimestampSource
 /// [`UnstartedRaft::with_timestamp_source()`]: crate::UnstartedRaft::with_timestamp_source

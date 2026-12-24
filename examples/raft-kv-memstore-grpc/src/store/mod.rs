@@ -6,6 +6,7 @@ use std::sync::Mutex as StdMutex;
 use futures::Stream;
 use futures::TryStreamExt;
 use futures::lock::Mutex;
+use openraft::EntryPayload;
 use openraft::OptionalSend;
 use openraft::RaftSnapshotBuilder;
 use openraft::entry::RaftEntry;
@@ -135,15 +136,17 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
 
             sm.last_applied = Some(log_id.into());
 
-            let value = if let Some(req) = entry.app_data {
-                sm.data.insert(req.key, req.value.clone());
-                Some(req.value)
-            } else if let Some(mem) = entry.membership {
-                sm.last_membership_log_id = Some(log_id.into());
-                sm.last_membership = Some(mem);
-                None
-            } else {
-                None
+            let value = match entry.payload {
+                EntryPayload::Normal(req) => {
+                    sm.data.insert(req.key, req.value.clone());
+                    Some(req.value)
+                }
+                EntryPayload::Membership(mem) => {
+                    sm.last_membership_log_id = Some(log_id.into());
+                    sm.last_membership = Some(mem.into());
+                    None
+                }
+                EntryPayload::Blank => None,
             };
 
             if let Some(responder) = responder {

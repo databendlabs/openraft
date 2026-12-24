@@ -5,7 +5,7 @@
 //!
 //! ## Key Types
 //!
-//! - [`Entry`] - Default log entry implementation
+//! - [`Entry`] - The log entry, containing a log ID and a payload
 //! - [`EntryPayload`] - Default log entry payload implementation
 //! - [`Membership`] - Membership with majority quorums
 //! - [`ChangeMembers`] - Default membership edit implementation

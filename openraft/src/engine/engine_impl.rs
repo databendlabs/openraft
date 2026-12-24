@@ -50,6 +50,7 @@ use crate::raft_state::LogStateReader;
 use crate::raft_state::RaftState;
 use crate::storage::RaftStateMachine;
 use crate::type_config::TypeConfigExt;
+use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::InstantOf;
 use crate::type_config::alias::LeaderIdOf;
 use crate::type_config::alias::LogIdOf;
@@ -259,7 +260,7 @@ where
         // The very first log id
         let log_id = LogIdOf::<C>::new(leader_id.to_committed(), 0);
         let payload = C::Payload::membership(membership);
-        let mut entry = C::Entry::new(log_id, payload);
+        let mut entry = EntryOf::<C>::new(log_id, payload);
         if let Some(stamper) = self.stamper.as_mut() {
             stamper.stamp_first(&mut entry);
         }
