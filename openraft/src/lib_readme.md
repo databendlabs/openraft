@@ -17,10 +17,10 @@ Refer to our [Change-Log](https://github.com/databendlabs/openraft/blob/main/cha
 
 Each commit message begins with a keyword indicating the type of change:
 
-- `DataChange:` Changes to on-disk data types, possibly requiring manual upgrade.
-- `Change:` Introduces incompatible API changes.
-- `Feature:` Adds compatible, non-breaking new features.
-- `Fix:` Addresses bug fixes.
+- `data-change:` changes on-disk data types and may require a manual upgrade.
+- `change:` introduces incompatible changes.
+- `feat:` adds compatible, non-breaking features.
+- `fix:` contains only bug fixes.
 
 ## Feature flags
 
@@ -49,7 +49,8 @@ Openraft supports several feature flags to customize functionality:
 
 **Compatibility**:
 - `compat` - Provide basic compatible types for upgrades
-- `type-alias` - Enable `openraft::alias::*` type shortcuts (unstable)
+- `type-alias` - Export the `openraft::type_config::alias` type shortcuts as
+  `openraft::alias` (unstable)
 
 [Feature flags](crate::docs::feature_flags) describes every flag, including the
 ones not listed here.

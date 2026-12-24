@@ -1,20 +1,16 @@
 # Guide for upgrading from older version Openraft
 
-When upgrading to a new version:
-First, check the change log for the version to upgrade to.
-A commit message starting with these keywords needs attention:
+When upgrading to a new version, first read the release notes of that version
+in the [change log](https://github.com/databendlabs/openraft/blob/main/change-log.md).
+Since v0.10.0, their "Upgrade tips" section lists the changes that need code or
+data migration. The sections below list the upgrade steps of each release.
 
-- DataChange: introduces breaking changes to data types. 
-  A data migration tool or a compatible layer is required for the upgrade. See below.
+Commit messages start with a keyword indicating the type of change:
 
-- Change: introduces breaking changes. Your application needs adjustment to pass compilation.
-  If storage-related data structures changed too, a data migration tool is required for the upgrade. See below.
-
-- Feature: introduces non-breaking new features. Your application should compile without modification.
-
-- Improve: No breaking new features. Your application should compile without modification.
-
-- Fix: bug fix. No modification is required.
+- `data-change:` changes on-disk data types and may require a manual upgrade.
+- `change:` introduces incompatible changes.
+- `feat:` adds compatible, non-breaking features.
+- `fix:` contains only bug fixes.
 
 ## Upgrade from v0.10.2 to v0.10.3
 
