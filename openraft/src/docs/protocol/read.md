@@ -1,14 +1,16 @@
 # Read Operations
 
-Read operations within a Raft cluster are guaranteed to be linearizable.
+A read is linearizable only when it waits behind a read barrier, as the sections
+below describe. A read straight from a node's local state machine is not: on a
+deposed leader, for example, it can return stale data.
 
-This ensures that for any two read operations,
-`A` and `B`, if `B` occurs after `A` by wall clock time,
-then `B` will observe the same state as `A` or any subsequent state changes made by `A`,
-regardless of which node within the cluster each operation is performed on.
+Linearizable means that for any two read operations `A` and `B`, if `B` occurs
+after `A` by wall clock time, then `B` observes the state that `A` observed or a
+later one, regardless of which node within the cluster each operation is
+performed on.
 
 In Openraft `read_index` is the same as the `read_index` in the original raft paper.
-Openraft also use `read_log_id` instead of `read_index`.
+Openraft also uses `read_log_id` instead of `read_index`.
 
 ## Ensuring linearizability
 
@@ -332,10 +334,10 @@ the state machine contains all state up to `A`. Therefore, a linearizable read i
 when `last_applied_log_id >= read_log_id`.
 
 
-## Ensuring Linearizability with `read_index` or `lease_read`
+## Comparing only the index of `read_log_id`
 
-And it is also legal by comparing `last_applied_log_id.index() >= read_log_id.index()`
-due to the guarantee that committed logs will not be lost.
+Comparing only the indexes, `last_applied_log_id.index() >= read_log_id.index()`, is
+also safe, because committed logs are never lost.
 
 Since a previous read could only have observed committed logs, and `read_log_id.index()` is
 at least as large as any committed log, once `last_applied_log_id.index() >= read_log_id.index()`, the state machine is assured to reflect all entries seen by any past read.

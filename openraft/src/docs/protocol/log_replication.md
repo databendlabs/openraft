@@ -253,8 +253,8 @@ This scenario can repeat, where a log entry with the same `LogId` is truncated a
 
 However, it's important to note that a specific `LogId` can only be truncated and appended by a leader with a higher term.
 
-Therefore, the pointer for an IO operation must be represented as `term, LogId(term, index)`.
-In Openraft, the `LogIOId` is `(CommittedLeaderId, LogId)`.
+Therefore, an IO operation is identified by the vote of the leader that performs it
+together with the log ID: in Openraft, a `LogIOId` is `(CommittedVote, Option<LogId>)`.
 
 See also:
 - [LogIOId](crate::docs::data::log_io_id)

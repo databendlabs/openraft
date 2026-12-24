@@ -6,7 +6,7 @@ This document presents the essential details of the Raft protocol as an aid for 
 - `server`: a process running an implementation of the Raft protocol.
 - `cluster`: a group of servers working together to implement the requirements of the Raft spec.
 - `committed` (log): a log entry is committed once the leader that created the entry has replicated it on a majority of the servers.
-- `applied` (log): a log entry is applied after it has been committed and then the leader applies it to its own state machine. Successive AppendEntries RPCs will include the index of the last applied log and all followers will apply logs to their state machine up through that index.
+- `applied` (log): a log entry is applied after it has been committed and then the leader applies it to its own state machine. Successive AppendEntries RPCs include the leader's commit index, and followers apply logs to their state machines up through that index.
 - `election timeout`: a randomized period of time which is reset with a new randomized value after every AppendEntries and RequestVote RPC is received (unless they are rejected). If the time elapses, the server will start a new election.
 - `election timeout minimum`: the minimum period of time which a server must wait before starting an election. For compliance, all servers should be configured with the same minimum value. The randomized election timeout must always be greater than this value.
 

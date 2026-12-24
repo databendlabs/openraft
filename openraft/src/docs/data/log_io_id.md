@@ -54,24 +54,12 @@ Tracked progress is therefore nondecreasing, not strictly increasing: a cursor c
 
 ## Example Scenario
 
-```text
-N1 | 1-1  1-2
-N2 | 1-1  1-2
-N3 | 3-1
-N4 | 4-1
-```
-
-If N1's logs are truncated and re-appended:
-- N3 becomes leader at term 5: `LogIOId = (Vote(term=5), LogId(3,1))`
-- N3 replicates to N1: N1's `LogIOId = (Vote(term=5), LogId(3,1))`
-- N2 becomes leader at term 6: `LogIOId = (Vote(term=6), LogId(1,2))`
-- N2 replicates to N1: N1's `LogIOId = (Vote(term=6), LogId(1,2))`
-
-Even though `LogId(1,2)` appears again, the `LogIOId` is different and strictly greater:
-- First append: `(Vote(term=1), LogId(1,2))`
-- Second append: `(Vote(term=6), LogId(1,2))`
-
-Since `Vote(term=6) > Vote(term=1)`, the second `LogIOId` is strictly greater, maintaining monotonicity.
+[LogId Appended Multiple Times](crate::docs::protocol::replication::log_replication#logid-appended-multiple-times)
+walks through a seven-node cluster in which N1's `LogId(1,2)` is truncated and then appended
+again. The two appends carry different `LogIOId`s: `(Vote(term=1), LogId(1,2))` when N1 itself
+appends it as the leader of term 1, then `(Vote(term=6), LogId(1,2))` when N2, the leader of
+term 6, replicates it. Since `Vote(term=6) > Vote(term=1)`, the second `LogIOId` is strictly
+greater, maintaining monotonicity.
 
 ## Local and Remote Leaders
 

@@ -16,9 +16,7 @@ The [`RaftStateMachine`] encapsulates several critical responsibilities:
 ## State Management in Raft State Machines
 
 - **State Reversion and Recovery**:
-  The state machine in the Raft application is typically an in-memory component. Upon startup, the state machine may revert to a previous state. This setup is generally acceptable because the combination of a persistent snapshot and the Raft logs provides sufficient information to reconstruct the state. This process involves first rebuilding the state machine from the snapshot and then reapplying any logs that are not included in the snapshot.
-
-  Afterward, Raft log entries are applied to update the state machine to its current state.
+  The state machine in the Raft application is typically an in-memory component, so upon startup it reverts to its last snapshot. Startup then re-applies the committed logs after the snapshot only up to the committed log ID that [`save_committed`] saved; without one, the state machine catches up once this node learns the commit from the leader. See [Recovery boundaries](#recovery-boundaries).
 
 - **Distinct Management of Membership and Normal Logs**:
   Within the state machine, the state of membership configuration logs and the state of normal logs are managed separately, though they are stored together. These can be thought of as two distinct sections.
