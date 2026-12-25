@@ -163,10 +163,10 @@ async fn test_cluster_inner() -> Result<(), Box<dyn std::error::Error + Send + S
     println!("=== metrics after add-learner");
     let x = leader.metrics().await?;
 
-    assert_eq!(&vec![btreeset![1]], x.membership_config.membership().get_joint_config());
+    let membership = &x.membership.last.as_ref().unwrap().payload;
+    assert_eq!(&vec![btreeset![1]], membership.get_joint_config());
 
-    let nodes_in_cluster =
-        x.membership_config.nodes().map(|(nid, node)| (*nid, node.clone())).collect::<BTreeMap<_, _>>();
+    let nodes_in_cluster = membership.nodes().map(|(nid, node)| (*nid, node.clone())).collect::<BTreeMap<_, _>>();
     assert_eq!(
         btreemap! {
             1 => Node::new(get_raft_addr(1), get_api_addr(1)),
@@ -186,10 +186,7 @@ async fn test_cluster_inner() -> Result<(), Box<dyn std::error::Error + Send + S
     // ```text
     // metrics: RaftMetrics {
     //   current_leader: Some(1),
-    //   membership_config: StoredMembership {
-    //        log_id: LogId { leader_id: LeaderId { term: 1, node_id: 1 }, index: 8 },
-    //        membership: Membership { learners: {}, configs: [{1, 2, 3}] }
-    //   },
+    //   membership.last holds the entry for voters {1, 2, 3}.
     //   leader_metrics: Some(LeaderMetrics { replication: {
     //     2: ReplicationMetrics { matched: Some(LogId { leader_id: LeaderId { term: 1, node_id: 1 }, index: 7 }) },
     //     3: ReplicationMetrics { matched: Some(LogId { leader_id: LeaderId { term: 1, node_id: 1 }, index: 8 }) }} })
@@ -200,7 +197,7 @@ async fn test_cluster_inner() -> Result<(), Box<dyn std::error::Error + Send + S
     let x = leader.metrics().await?;
     assert_eq!(
         &vec![btreeset![1, 2, 3]],
-        x.membership_config.membership().get_joint_config()
+        x.membership.last.as_ref().unwrap().payload.get_joint_config()
     );
 
     // --- Try to write some application data through the leader.

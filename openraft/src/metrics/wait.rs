@@ -10,6 +10,7 @@ use crate::async_runtime::Select2;
 use crate::async_runtime::watch::WatchReceiver;
 use crate::core::ServerState;
 use crate::core::replication_lag;
+use crate::membership::RaftMembership;
 use crate::membership::RaftMembershipExt;
 use crate::metrics::Condition;
 use crate::metrics::Metric;
@@ -222,8 +223,7 @@ where C: RaftTypeConfig
             return false;
         }
 
-        let membership = metrics.membership_config.membership();
-        !membership.receives_logs(node_id)
+        !metrics.membership.last.as_ref().is_some_and(|entry| entry.payload.receives_logs(node_id))
     }
 
     fn check_replication(
@@ -244,7 +244,7 @@ where C: RaftTypeConfig
             return Ok(false);
         }
 
-        if metrics.membership_config.get_node(node_id).is_none() {
+        if metrics.membership.last.as_ref().is_none_or(|entry| entry.payload.get_node(node_id).is_none()) {
             return Err(ReplicationWaitError::NodeNotFound);
         }
 
@@ -356,7 +356,7 @@ where C: RaftTypeConfig
 
         self.metrics(
             |m| {
-                let got = m.membership_config.voter_ids().collect();
+                let got = m.membership.last.iter().flat_map(|entry| entry.payload.voter_ids()).collect();
                 want == got
             },
             &format!("{} .members == {:?}", msg.to_string(), want),

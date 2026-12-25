@@ -34,10 +34,7 @@ async fn matching_membership_log_id_completes_joint_change() -> Result<()> {
     let mut log_index = router.new_cluster([0, 1, 2], [3, 4]).await?;
     let leader = router.get_raft_handle(&0)?;
 
-    let membership_log_id = {
-        let metrics = leader.metrics().borrow_watched().clone();
-        *metrics.membership_config.log_id()
-    };
+    let membership_log_id = leader.metrics().borrow_watched().membership.last_log_id().copied();
 
     tracing::info!(
         log_index,
@@ -86,10 +83,7 @@ async fn stale_membership_log_id_rejects_change() -> Result<()> {
     let mut log_index = router.new_cluster([0, 1, 2], [3]).await?;
     let leader = router.get_raft_handle(&0)?;
 
-    let stale_log_id = {
-        let metrics = leader.metrics().borrow_watched().clone();
-        *metrics.membership_config.log_id()
-    };
+    let stale_log_id = leader.metrics().borrow_watched().membership.last_log_id().copied();
 
     tracing::info!(
         log_index,
@@ -100,10 +94,7 @@ async fn stale_membership_log_id_rejects_change() -> Result<()> {
         log_index += 1;
     }
 
-    let current_log_id = {
-        let metrics = leader.metrics().borrow_watched().clone();
-        *metrics.membership_config.log_id()
-    };
+    let current_log_id = leader.metrics().borrow_watched().membership.last_log_id().copied();
 
     tracing::info!(log_index, "--- the change guarded by the stale log id is rejected");
     {
@@ -122,7 +113,7 @@ async fn stale_membership_log_id_rejects_change() -> Result<()> {
     tracing::info!(log_index, "--- the rejected change wrote nothing");
     {
         let metrics = leader.metrics().borrow_watched().clone();
-        assert_eq!(current_log_id, *metrics.membership_config.log_id());
+        assert_eq!(current_log_id.as_ref(), metrics.membership.last_log_id());
         assert_eq!(Some(log_index), metrics.last_log_index);
     }
 

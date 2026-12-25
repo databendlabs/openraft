@@ -107,14 +107,12 @@ async fn remove_leader() -> Result<()> {
     tracing::info!(log_index, "--- check state of the old leader");
     {
         let metrics = router.wait(&0).state(ServerState::Learner, "old leader steps down").await?;
-        let cfg = &metrics.membership_config.membership();
+        let cfg = &metrics.membership.last.as_ref().unwrap().payload;
 
         assert_eq!(metrics.current_term, 1);
         assert_eq!(metrics.last_log_index, Some(7));
         assert_eq!(metrics.last_applied, Some(log_id(1, 0, 7)));
-        assert_eq!(metrics.membership_config.membership().get_joint_config().clone(), vec![
-            btreeset![1, 2, 3]
-        ]);
+        assert_eq!(cfg.get_joint_config().clone(), vec![btreeset![1, 2, 3]]);
         assert_eq!(1, cfg.get_joint_config().len());
     }
 
@@ -310,8 +308,7 @@ async fn remove_leader_fenced_step_down() -> Result<()> {
         .applied_index(Some(log_index), "the removed leader applies the membership log")
         .await?;
     let vote = metrics.vote;
-    let membership_log_id =
-        (*metrics.membership_config.log_id()).expect("an initialized cluster has a membership log id");
+    let membership_log_id = *metrics.membership.last_log_id().expect("an initialized cluster has a membership log id");
 
     tracing::info!(log_index, "--- mismatching expected vote: the refresh is dropped");
     {
@@ -450,7 +447,7 @@ async fn remove_leader_readmitted_before_queued_transfer() -> Result<()> {
 
         let (tx, rx) = TypeConfig::oneshot();
         n0.external_request(move |state| {
-            let contains = state.membership_state.effective().get_node(&0).is_some();
+            let contains = state.membership_state.effective().is_some_and(|entry| entry.payload.get_node(&0).is_some());
             tx.send(contains).ok();
         })
         .await?;

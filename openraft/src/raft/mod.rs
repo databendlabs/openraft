@@ -917,7 +917,12 @@ where
                 last_quorum_acked: metrics.last_quorum_acked.map(|s| s.into_inner()),
             })
         } else {
-            let node = metrics.membership_config.get_node(node_id).cloned();
+            let node = metrics
+                .membership
+                .last
+                .as_ref()
+                .and_then(|entry| entry.payload.get_node(node_id))
+                .map(|node| node.node.clone());
 
             Err(ForwardToLeader {
                 leader_id: Some(node_id.clone()),
@@ -954,9 +959,10 @@ where
     #[since(version = "0.10.0")]
     pub fn voter_ids(&self) -> impl Iterator<Item = C::NodeId> {
         // borrow_watched() holds a lock that blocks RaftCore.
-        // Clone and collect immediately to release the lock quickly.
-        let membership = self.inner.rx_metrics.borrow_watched().membership_config.clone();
-        membership.voter_ids().collect::<Vec<_>>().into_iter()
+        // Clone the position before iterating to release the lock quickly.
+        let last = self.inner.rx_metrics.borrow_watched().membership.last.clone();
+        let ids = last.iter().flat_map(|entry| entry.payload.voter_ids()).collect::<Vec<_>>();
+        ids.into_iter()
     }
 
     /// Get an iterator over the current learner node IDs.
@@ -975,12 +981,12 @@ where
     #[since(version = "0.10.0")]
     pub fn learner_ids(&self) -> impl Iterator<Item = C::NodeId> {
         // borrow_watched() holds a lock that blocks RaftCore.
-        // Clone and collect immediately to release the lock quickly.
-        let membership = self.inner.rx_metrics.borrow_watched().membership_config.clone();
-        let membership = membership.membership();
-        let node_ids = membership.node_ids();
-        let learners = node_ids.filter(|id| membership.is_learner(id));
-        let ids = learners.collect::<Vec<_>>();
+        // Clone the position before iterating to release the lock quickly.
+        let last = self.inner.rx_metrics.borrow_watched().membership.last.clone();
+        let ids = last
+            .iter()
+            .flat_map(|entry| entry.payload.node_ids().filter(|id| entry.payload.is_learner(id)))
+            .collect::<Vec<_>>();
         ids.into_iter()
     }
 

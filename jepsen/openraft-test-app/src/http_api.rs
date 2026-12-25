@@ -101,9 +101,10 @@ pub(crate) async fn append_membership(
 ) -> Result<ClientWriteResponse, ClientWriteError> {
     let metrics = app.raft.metrics().borrow_watched().clone();
     let nodes = metrics
-        .membership_config
-        .membership()
-        .nodes()
+        .membership
+        .last
+        .iter()
+        .flat_map(|entry| entry.payload.nodes())
         .map(|(id, node)| (id.clone(), node.clone()))
         .collect::<BTreeMap<_, _>>();
     let membership = openraft::Membership::new(configs, nodes);

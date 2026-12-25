@@ -100,7 +100,7 @@ async fn test_weighted_membership_inner() -> anyhow::Result<()> {
         };
         let response = leader.add_learner(&req).await??;
         let metrics = leader.metrics().await?;
-        assert!(metrics.membership_config.log_id().as_ref() >= Some(&response.log_id));
+        assert!(metrics.membership.last_log_id() >= Some(&response.log_id));
         let matched = metrics.replication.as_ref().and_then(|replication| replication.get(&id));
         let matched = matched.context("the blocking learner API must observe replication progress")?;
         assert!(matched.as_ref() >= Some(&response.log_id));

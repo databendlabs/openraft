@@ -18,6 +18,7 @@
 //! - Server state(leader/follower/learner/candidate) of this raft node,
 //! - The current leader,
 //! - Last log and applied log.
+//! - Last and committed membership positions.
 //! - Replication state, if this node is a Leader,
 //! - Snapshot state,
 //! - etc.
@@ -33,6 +34,7 @@
 //! [`RaftTypeConfig::AsyncRuntime`]: crate::RaftTypeConfig::AsyncRuntime
 //! [`WatchReceiver`]: crate::async_runtime::WatchReceiver
 
+mod membership_metrics;
 mod metric;
 mod raft_metrics;
 mod replication_wait_error;
@@ -49,6 +51,7 @@ mod wait_test;
 
 use std::collections::BTreeMap;
 
+pub use membership_metrics::MembershipMetrics;
 pub use metric::Metric;
 pub use raft_metrics::RaftDataMetrics;
 pub use raft_metrics::RaftMetrics;

@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::io;
 use std::io::Cursor;
 use std::pin::Pin;
@@ -5,6 +6,8 @@ use std::task::Context;
 use std::task::Poll;
 
 use futures::FutureExt;
+use openraft::Membership;
+use openraft::StoredMembership;
 use openraft::type_config::TypeConfigExt;
 use openraft::type_config::alias::SnapshotMetaOf;
 use openraft::type_config::alias::VoteOf;
@@ -100,6 +103,26 @@ fn received_file_reads_from_the_beginning() {
         let mut actual = Vec::new();
         installed.snapshot.read_to_end(&mut actual).await.unwrap();
         assert_eq!(actual, request.data);
+    });
+}
+
+#[test]
+fn completed_transfer_rejects_membership_without_log_id() {
+    TestConfig::run(async {
+        let mut req = chunk(0, "complete snapshot", true);
+        req.meta.last_membership =
+            StoredMembership::new(None, Membership::new_with_defaults(vec![BTreeSet::from([1, 2])], []));
+        let mut streaming = Streaming::<TestConfig, _>::new(req.meta.clone(), Cursor::new(Vec::new()));
+
+        tracing::info!(%req.meta.snapshot_id, "reject the completed transfer before snapshot installation");
+        {
+            assert!(streaming.receive_chunk(&req).await.unwrap());
+            let result = streaming.finish(&req).await;
+            assert!(matches!(
+                result,
+                Err(RaftError::APIError(InstallSnapshotError::InvalidSnapshotMeta(_)))
+            ));
+        }
     });
 }
 

@@ -41,6 +41,7 @@ use crate::replication::replication_context::ReplicationContext;
 use crate::replication::response::ReplicationResult;
 use crate::replication::snapshot_transmitter::SnapshotTransmitter;
 use crate::replication::snapshot_transmitter_handle::SnapshotTransmitterHandle;
+use crate::storage::AtLogPosition;
 use crate::storage::IOCompletionSender;
 use crate::type_config::OneshotSender;
 use crate::type_config::TypeConfigExt;
@@ -52,7 +53,6 @@ use crate::type_config::alias::OneshotSenderOf;
 use crate::type_config::alias::SmSnapshotOf;
 use crate::type_config::alias::SnapshotMetaOf;
 use crate::type_config::alias::SnapshotOf;
-use crate::type_config::alias::StoredMembershipOf;
 use crate::type_config::alias::VoteOf;
 use crate::type_config::alias::WatchSenderOf;
 use crate::type_config::async_runtime::hook_runtime::HookRuntime;
@@ -239,7 +239,7 @@ impl RaftNetworkV2<C> for ScriptedNetwork {
         _cancel: impl Future<Output = ReplicationClosed> + OptionalSend + 'static,
         _option: RPCOption,
     ) -> Result<SnapshotResponse<C>, StreamingError<C>> {
-        self.sent.lock().unwrap().push(snapshot.meta.last_log_id);
+        self.sent.lock().unwrap().push(snapshot.meta.last_log_id().cloned());
         self.results.pop_front().expect("every transfer has a scripted result")
     }
 
@@ -257,11 +257,7 @@ fn leader_vote() -> VoteOf<C> {
 /// A snapshot of the logs through `index`.
 fn snapshot(index: u64) -> SmSnapshotOf<C, ()> {
     SmSnapshotOf::<C, ()> {
-        meta: SnapshotMetaOf::<C> {
-            last_log_id: Some(log_id(1, 0, index)),
-            last_membership: StoredMembershipOf::<C>::default(),
-            last_timestamp: Default::default(),
-        },
+        meta: SnapshotMetaOf::<C>::new(Some(AtLogPosition::new(log_id(1, 0, index), ())), None),
         snapshot: (),
     }
 }

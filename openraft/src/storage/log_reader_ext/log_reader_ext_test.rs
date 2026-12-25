@@ -5,8 +5,10 @@ use std::ops::Bound;
 use std::ops::RangeBounds;
 
 use maplit::btreeset;
+use openraft_rt_tokio::TokioRuntime;
 
 use super::RaftLogReaderExt;
+use super::last_membership_position_in_log;
 use crate::Membership;
 use crate::OptionalSend;
 use crate::RaftLogReader;
@@ -18,7 +20,7 @@ use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::StoredMembershipOf;
 use crate::type_config::alias::VoteOf;
 
-type C = UTConfig;
+type C = UTConfig<(), TokioRuntime, u64>;
 
 /// A reader that passes each requested range to `BTreeMap::range` unchanged, so it computes no
 /// endpoint's successor and reads any index up to `u64::MAX`.
@@ -157,7 +159,8 @@ fn test_last_membership_in_log_reads_backward_64_at_a_time() {
     C::run(async {
         let mut reader = MapLogReader::new(0..=100);
         for index in [2, 90] {
-            let entry = EntryOf::<C>::new_membership(log_id(2, 1, index), membership(index));
+            let mut entry = EntryOf::<C>::new_membership(log_id(2, 1, index), membership(index));
+            entry.timestamp = 1_000 + index;
             reader.entries.insert(index, entry);
         }
         let found = |index| {
@@ -169,7 +172,10 @@ fn test_last_membership_in_log_reads_backward_64_at_a_time() {
 
         tracing::info!("log [0, 100], membership entries at 2 and 90: the first read finds 90");
         {
-            assert_eq!(Ok(found(90)), reader.last_membership_in_log(0..101).await);
+            let position = last_membership_position_in_log(&mut reader, 0..101).await.unwrap().unwrap();
+            assert_eq!(log_id(2, 1, 90), position.log_id);
+            assert_eq!(1_090, position.timestamp);
+            assert_eq!(membership(90), position.payload);
             assert_eq!(vec![span(37, 101)], reader.take_reads());
         }
 

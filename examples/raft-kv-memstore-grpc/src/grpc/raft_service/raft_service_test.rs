@@ -320,15 +320,18 @@ fn snapshot_rejects_invalid_membership_or_incomplete_meta() {
         let initial_vote = raft.metrics().borrow_watched().vote;
         let complete = pb::SnapshotRequestMeta {
             vote: Some(pb::Vote::from_leader_id(pb::LeaderId::new(1, 2), true)),
-            last_log_id: Some(LogId::new(1, 5).into()),
-            last_membership_log_id: Some(LogId::new(1, 1).into()),
-            last_membership: Some(pb::Membership {
-                configs: vec![pb::NodeIdSet {
-                    node_ids: btreemap! {2 => ()},
-                }],
-                nodes: btreemap! {2 => pb::Node { node_id: 2, rpc_addr: "127.0.0.1:5052".to_string() }},
+            last_log: Some(LogId::new(1, 5).into()),
+            last_membership: Some(pb::MembershipAtLogPosition {
+                log_id: Some(LogId::new(1, 1).into()),
+                membership: Some(pb::Membership {
+                    configs: vec![pb::NodeIdSet {
+                        node_ids: btreemap! {2 => ()},
+                    }],
+                    nodes: btreemap! {2 => pb::Node { node_id: 2, rpc_addr: "127.0.0.1:5052".to_string() }},
+                }),
             }),
         };
+        let membership = complete.last_membership.clone().unwrap();
         let no_leader_id = pb::Vote {
             leader_id: None,
             committed: true,
@@ -342,8 +345,18 @@ fn snapshot_rejects_invalid_membership_or_incomplete_meta() {
                 vote: Some(no_leader_id),
                 ..complete.clone()
             }),
-            ("last_membership", pb::SnapshotRequestMeta {
-                last_membership: None,
+            ("last_membership.log_id", pb::SnapshotRequestMeta {
+                last_membership: Some(pb::MembershipAtLogPosition {
+                    log_id: None,
+                    ..membership.clone()
+                }),
+                ..complete.clone()
+            }),
+            ("last_membership.membership", pb::SnapshotRequestMeta {
+                last_membership: Some(pb::MembershipAtLogPosition {
+                    membership: None,
+                    ..membership.clone()
+                }),
                 ..complete.clone()
             }),
         ];
@@ -365,14 +378,17 @@ fn snapshot_rejects_invalid_membership_or_incomplete_meta() {
             }],
             nodes: btreemap! {},
         };
+        let bad_position = pb::MembershipAtLogPosition {
+            membership: Some(bad_membership),
+            ..membership
+        };
         let bad_meta = pb::SnapshotRequestMeta {
-            last_membership: Some(bad_membership.clone()),
+            last_membership: Some(bad_position.clone()),
             ..complete.clone()
         };
         let bad_state = pb::StateMachineData {
-            last_applied: complete.last_log_id,
-            last_membership_log_id: complete.last_membership_log_id,
-            last_membership: Some(bad_membership),
+            last_applied: complete.last_log,
+            last_membership: Some(bad_position),
             ..Default::default()
         };
         for (meta, data, context) in [

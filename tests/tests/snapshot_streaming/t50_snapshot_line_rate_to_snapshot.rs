@@ -62,7 +62,7 @@ async fn snapshot_line_rate_to_snapshot() -> Result<()> {
                     let RpcRequest::InstallFullSnapshot(snapshot) = call.request else {
                         unreachable!("expected a full snapshot request");
                     };
-                    observed.push(snapshot.meta.last_log_id);
+                    observed.push(snapshot.meta.last_log_id().cloned());
                 }
                 futures::future::ready(Ok(()))
             })

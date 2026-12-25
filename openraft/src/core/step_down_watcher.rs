@@ -168,13 +168,14 @@ where C: RaftTypeConfig
         // id means skipping the membership check, thus it must be `Some` here. It always holds:
         // this node is a Leader, hence the cluster is initialized, hence the membership config
         // comes from a log entry that has a log id.
+        let membership_log_id = server_metrics.membership.last_log_id().cloned();
         debug_assert!(
-            server_metrics.membership_config.log_id().is_some(),
+            membership_log_id.is_some(),
             "the membership config of a Leader must have a log id"
         );
         let removal = LeaderRemoval {
             vote: server_metrics.vote.clone(),
-            membership_log_id: server_metrics.membership_config.log_id().clone(),
+            membership_log_id,
         };
 
         let metrics = self.rx_metrics.borrow_watched().clone();
@@ -238,22 +239,25 @@ where C: RaftTypeConfig {
         return false;
     }
 
+    let Some(last) = &metrics.membership.last else {
+        return false;
+    };
+
     // A Leader that is still in the membership config, as a voter or a learner, keeps leading.
-    if metrics.membership_config.membership().contains(&metrics.id) {
+    if last.payload.contains(&metrics.id) {
         return false;
     }
 
     // The Leader keeps leading until the membership config that removes it is committed,
     // because it is the one responsible for replicating this config.
-    // The committed membership config equals the effective one iff the latter is committed.
-    metrics.committed_membership_config == metrics.membership_config
+    metrics.membership.committed_log_id() == Some(&last.log_id)
 }
 
 /// Decide whether two snapshots observe the same removal of this Leader: the same vote, and the
 /// same committed membership config, which removes it.
 fn is_same_removal<C>(a: &RaftServerMetrics<C>, b: &RaftServerMetrics<C>) -> bool
 where C: RaftTypeConfig {
-    a.vote == b.vote && a.committed_membership_config.log_id() == b.committed_membership_config.log_id()
+    a.vote == b.vote && a.membership.committed_log_id() == b.membership.committed_log_id()
 }
 
 /// Choose the transfer-leader target: the voter with the greatest matching log id, which needs
@@ -262,10 +266,11 @@ fn transfer_target<C>(metrics: &RaftMetrics<C>) -> Option<C::NodeId>
 where C: RaftTypeConfig {
     // Only a Leader publishes replication metrics.
     let replication = metrics.replication.as_ref()?;
+    let last = metrics.membership.last.as_ref()?;
 
     let matching = |id: &C::NodeId| replication.get(id).cloned().flatten();
 
-    metrics.membership_config.voter_ids().max_by_key(matching)
+    last.payload.voter_ids().max_by_key(matching)
 }
 
 #[cfg(test)]

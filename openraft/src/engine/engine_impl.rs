@@ -143,13 +143,13 @@ where
         let now = C::now();
         let last_log_id = self.state.last_log_id().cloned();
 
-        let membership = self.state.membership_state.effective().membership();
+        let membership = self.state.membership_state.effective_membership().into_owned();
 
         self.candidate = Some(Candidate::new(
             now,
             vote,
             last_log_id,
-            membership.clone(),
+            membership,
             self.state.progress_id_gen.clone(),
         ));
 
@@ -165,13 +165,13 @@ where
         let now = C::now();
         let last_log_id = self.state.last_log_id().cloned();
 
-        let membership = self.state.membership_state.effective().membership();
+        let membership = self.state.membership_state.effective_membership().into_owned();
 
         self.pre_candidate = Some(Candidate::new(
             now,
             vote,
             last_log_id,
-            membership.clone(),
+            membership,
             self.state.progress_id_gen.clone(),
         ));
 
@@ -796,11 +796,11 @@ where
     pub(crate) fn refresh_server_state(&mut self) {
         tracing::debug!("{}: node_id: {}", func_name!(), self.config.id);
 
-        let em = &self.state.membership_state.effective();
+        let effective = self.state.membership_state.effective();
 
         tracing::debug!(
             "membership: {}, committed: {}, is_leading: {}",
-            em,
+            effective.display(),
             self.state.local_committed().display(),
             self.state.is_leading(&self.config.id),
         );
@@ -837,7 +837,7 @@ where
         // Snapshot building runs asynchronously. While it was building,
         // a newer snapshot may have been installed from the leader,
         // advancing the snapshot progress. Only update if still behind.
-        if let Some(last_log_id) = meta.last_log_id.clone() {
+        if let Some(last_log_id) = meta.last_log_id().cloned() {
             self.state.io_state_mut().snapshot.try_update_all(last_log_id);
         }
 
@@ -933,11 +933,11 @@ where
         }
 
         let membership_state = &self.state.membership_state;
-        let effective = membership_state.effective();
+        let effective = membership_state.effective_log_id();
 
         let same_vote = self.state.vote_ref() == &removal.vote;
-        let same_membership = effective.log_id() == &removal.membership_log_id;
-        let committed = membership_state.committed().log_id() == effective.log_id();
+        let same_membership = effective == removal.membership_log_id.as_ref();
+        let committed = membership_state.committed_log_id() == effective;
         let removed = !membership_state.contains(&self.config.id);
 
         same_vote && same_membership && committed && removed
@@ -1139,7 +1139,7 @@ where
     /// vote: a vote granted to a campaigner outside the voter sets is still honored.
     pub(crate) fn is_single_campaigner(&self) -> bool {
         let id = &self.config.id;
-        let effective = self.state.membership_state.effective();
+        let effective = self.state.membership_state.effective_membership();
 
         // `voter_ids()` allocates, and `RaftCore` asks this on every loop round, so check the
         // vote first: a follower votes for its leader and stops there.

@@ -92,7 +92,7 @@ async fn unsupported_transition_writes_no_log() -> Result<()> {
     let log_index = router.new_cluster([0, 1, 2], [3]).await?;
     let leader = router.get_raft_handle(&0)?;
 
-    let membership_before = leader.metrics().borrow_watched().membership_config.clone();
+    let membership_before = leader.metrics().borrow_watched().membership.last.clone();
 
     tracing::info!(log_index, "--- swapping voter 0 for voter 3 is rejected");
     {
@@ -112,7 +112,7 @@ async fn unsupported_transition_writes_no_log() -> Result<()> {
     {
         let metrics = leader.metrics().borrow_watched().clone();
         assert_eq!(Some(log_index), metrics.last_log_index);
-        assert_eq!(membership_before, metrics.membership_config);
+        assert_eq!(membership_before, metrics.membership.last);
     }
 
     Ok(())
@@ -176,7 +176,7 @@ async fn membership_log_id_precondition_guards_the_append() -> Result<()> {
     let mut log_index = router.new_cluster([0, 1, 2], [3]).await?;
     let leader = router.get_raft_handle(&0)?;
 
-    let observed_log_id = *leader.metrics().borrow_watched().membership_config.log_id();
+    let observed_log_id = leader.metrics().borrow_watched().membership.last_log_id().copied();
 
     tracing::info!(log_index, "--- the append guarded by the observed log id is accepted");
     {
@@ -190,7 +190,7 @@ async fn membership_log_id_precondition_guards_the_append() -> Result<()> {
         assert_eq!(log_index, resp.log_id.index);
     }
 
-    let current_log_id = *leader.metrics().borrow_watched().membership_config.log_id();
+    let current_log_id = leader.metrics().borrow_watched().membership.last_log_id().copied();
 
     tracing::info!(log_index, "--- a second append guarded by the same log id is rejected");
     {
@@ -211,7 +211,7 @@ async fn membership_log_id_precondition_guards_the_append() -> Result<()> {
     {
         let metrics = leader.metrics().borrow_watched().clone();
         assert_eq!(Some(log_index), metrics.last_log_index);
-        assert_eq!(current_log_id, *metrics.membership_config.log_id());
+        assert_eq!(current_log_id.as_ref(), metrics.membership.last_log_id());
     }
 
     Ok(())
@@ -352,7 +352,7 @@ async fn uncommitted_leader_log_blocks_the_append() -> Result<()> {
 
         let want = PreconditionFailed::LastMembershipLogIdMismatch {
             expected: None,
-            actual: *blocked_metrics.membership_config.log_id(),
+            actual: blocked_metrics.membership.last_log_id().copied(),
         };
         assert_eq!(RaftError::APIError(ClientWriteError::PreconditionFailed(want)), err);
     }
@@ -361,7 +361,7 @@ async fn uncommitted_leader_log_blocks_the_append() -> Result<()> {
     {
         let metrics = new_leader.metrics().borrow_watched().clone();
         assert_eq!(blocked_metrics.last_log_index, metrics.last_log_index);
-        assert_eq!(blocked_metrics.membership_config, metrics.membership_config);
+        assert_eq!(blocked_metrics.membership.last, metrics.membership.last);
     }
 
     tracing::info!(log_index, "--- the same append succeeds once the blank log commits");

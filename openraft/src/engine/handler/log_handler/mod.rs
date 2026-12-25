@@ -106,20 +106,20 @@ where
         // The logs at `[purge_start, purge_end)` may be purged: those before are purged already,
         // and the last `max_keep` logs in the snapshot are kept.
         let purge_start = st.last_purged_log_id().next_index();
-        let purge_end = self.state.snapshot_meta.last_log_id.next_index().saturating_sub(max_keep);
+        let purge_end = self.state.snapshot_meta.last_log_id().next_index().saturating_sub(max_keep);
         let eligible = purge_end.saturating_sub(purge_start);
 
         tracing::debug!(
             "calculate purge range: up to index {}, snapshot_last_log_id: {:?}, max_keep: {}",
             purge_end,
-            self.state.snapshot_meta.last_log_id,
+            self.state.snapshot_meta.last_log_id(),
             max_keep
         );
 
         if eligible == 0 || eligible < batch_size {
             tracing::debug!(
                 "skip purge: batch not full, snapshot_last_log_id: {:?}, max_keep: {}, last_purged: {}, batch_size: {}, purge_end: {}",
-                self.state.snapshot_meta.last_log_id,
+                self.state.snapshot_meta.last_log_id(),
                 max_keep,
                 st.last_purged_log_id().display(),
                 batch_size,

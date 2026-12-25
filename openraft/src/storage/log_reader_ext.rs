@@ -8,6 +8,7 @@ use crate::RaftTypeConfig;
 use crate::StorageError;
 use crate::errors::StorageIOResult;
 use crate::type_config::TypeConfigExt;
+use crate::type_config::alias::AtLogPositionOf;
 use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::StoredMembershipOf;
@@ -56,25 +57,36 @@ where C: RaftTypeConfig
         &mut self,
         range: Range<u64>,
     ) -> Result<Option<StoredMembershipOf<C>>, StorageError<C>> {
-        let start = range.start;
-        let mut end = range.end;
-        let step = 64;
+        let position = last_membership_position_in_log(self, range).await?;
+        Ok(position.map(|entry| StoredMembershipOf::<C>::new(Some(entry.log_id), entry.payload)))
+    }
+}
 
-        while start < end {
-            let step_start = std::cmp::max(start, end.saturating_sub(step));
-            let entries = self.try_get_log_entries(step_start..end).await.sto_read_logs()?;
+/// Scan the log without discarding the membership entry's timestamp.
+pub(crate) async fn last_membership_position_in_log<C, LR>(
+    reader: &mut LR,
+    range: Range<u64>,
+) -> Result<Option<AtLogPositionOf<C, C::Membership>>, StorageError<C>>
+where
+    C: RaftTypeConfig,
+    LR: RaftLogReader<C> + ?Sized,
+{
+    let start = range.start;
+    let mut end = range.end;
+    let step = 64;
 
-            for ent in entries.iter().rev() {
-                if let Some(mem) = ent.get_membership() {
-                    return Ok(Some(StoredMembershipOf::<C>::new(Some(ent.log_id()), mem)));
-                }
-            }
+    while start < end {
+        let step_start = std::cmp::max(start, end.saturating_sub(step));
+        let entries = reader.try_get_log_entries(step_start..end).await.sto_read_logs()?;
 
-            end = step_start;
+        if let Some(position) = entries.iter().rev().find_map(|entry| entry.membership_position()) {
+            return Ok(Some(position));
         }
 
-        Ok(None)
+        end = step_start;
     }
+
+    Ok(None)
 }
 
 impl<C, LR> RaftLogReaderExt<C> for LR

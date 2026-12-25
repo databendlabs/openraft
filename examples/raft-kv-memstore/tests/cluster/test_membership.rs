@@ -31,7 +31,7 @@ async fn test_membership_inner() -> anyhow::Result<()> {
     let metrics = leader.metrics().await?;
     assert_eq!(
         &vec![btreeset![1]],
-        metrics.membership_config.membership().get_joint_config()
+        metrics.membership.last.as_ref().unwrap().payload.get_joint_config()
     );
 
     // --- Add node 2 and 3 as learners. They receive replication but cannot vote yet.
@@ -53,15 +53,9 @@ async fn test_membership_inner() -> anyhow::Result<()> {
 
     // The learners are known to the cluster, but the voter set is still `{1}`.
     let metrics = leader.metrics().await?;
-    assert_eq!(
-        &vec![btreeset![1]],
-        metrics.membership_config.membership().get_joint_config()
-    );
-    let nodes = metrics
-        .membership_config
-        .nodes()
-        .map(|(nid, node)| (*nid, node.clone()))
-        .collect::<BTreeMap<_, _>>();
+    let membership = &metrics.membership.last.as_ref().unwrap().payload;
+    assert_eq!(&vec![btreeset![1]], membership.get_joint_config());
+    let nodes = membership.nodes().map(|(nid, node)| (*nid, node.clone())).collect::<BTreeMap<_, _>>();
     assert_eq!(
         btreemap! {
             1 => Node::new(util::raft_addr(PORT_BASE, 1), util::api_addr(PORT_BASE, 1)),
@@ -77,7 +71,7 @@ async fn test_membership_inner() -> anyhow::Result<()> {
     let metrics = leader.metrics().await?;
     assert_eq!(
         &vec![btreeset![1, 2, 3]],
-        metrics.membership_config.membership().get_joint_config()
+        metrics.membership.last.as_ref().unwrap().payload.get_joint_config()
     );
 
     // --- Shrink the cluster back to a single voter `{3}`.
@@ -93,7 +87,7 @@ async fn test_membership_inner() -> anyhow::Result<()> {
     let metrics = loop {
         let metrics = node3.metrics().await?;
         if metrics.state == ServerState::Leader
-            && metrics.membership_config.log_id().as_ref() == Some(&membership_log_id)
+            && metrics.membership.last_log_id() == Some(&membership_log_id)
             && metrics.local_committed.as_ref() >= Some(&membership_log_id)
         {
             break metrics;
@@ -108,7 +102,7 @@ async fn test_membership_inner() -> anyhow::Result<()> {
     assert_eq!(Some(3), metrics.current_leader);
     assert_eq!(
         &vec![btreeset![3]],
-        metrics.membership_config.membership().get_joint_config()
+        metrics.membership.last.as_ref().unwrap().payload.get_joint_config()
     );
 
     Ok(())

@@ -14,8 +14,8 @@ use crate::Vote;
 use crate::engine::Engine;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
+use crate::storage::AtLogPosition;
 use crate::type_config::TypeConfigExt;
-use crate::type_config::alias::StoredMembershipOf;
 use crate::utime::Leased;
 
 /// An engine for node 1, which holds the committed vote `(term, 1)`, in a membership of `voters`.
@@ -30,7 +30,7 @@ fn eng(term: u64, voters: BTreeSet<u64>) -> Engine<UTConfig> {
     );
     eng.state.log_ids.append(log_id(0, 1, 1));
     let membership = Membership::<u64, ()>::new_with_defaults(vec![voters], []);
-    let stored = Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(0, 1, 1)), membership));
+    let stored = Some(Arc::new(AtLogPosition::new(log_id(0, 1, 1), membership)));
     eng.state.membership_state = MembershipState::new(stored.clone(), stored);
     eng
 }

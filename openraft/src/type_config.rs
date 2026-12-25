@@ -155,7 +155,7 @@ pub trait RaftTypeConfig:
 
     /// The timestamp type that log entries carry, in [`Entry::timestamp`].
     ///
-    /// [`SnapshotMeta::last_timestamp`] records the greatest timestamp of the entries a snapshot
+    /// [`SnapshotMeta::last_timestamp()`] records the greatest timestamp of the entries a snapshot
     /// includes. [`declare_raft_types!`](crate::declare_raft_types) defaults it to
     /// [`NoTimestamp`](crate::impls::NoTimestamp), which holds no time. To stamp entries, set it to
     /// a timestamp type, such as `u64` milliseconds, and install a source of that type with
@@ -167,8 +167,8 @@ pub trait RaftTypeConfig:
     /// each other:
     ///
     /// - log entries, which gain the timestamp;
-    /// - [`SnapshotMeta`], which gains a fourth field, `last_timestamp`, wherever the state machine
-    ///   stores it and the network sends it, the chunked v1 protocol of `openraft-legacy` included.
+    /// - [`SnapshotMeta`], which writes `last_timestamp` and `last_membership_timestamp` in storage
+    ///   and on the wire, including the chunked v1 protocol of `openraft-legacy`.
     ///
     /// Openraft does not convert between the two forms: while nodes of both kinds run, the
     /// application's codecs must read what the other kind writes. A format that names its fields,
@@ -181,14 +181,13 @@ pub trait RaftTypeConfig:
     /// 1. Upgrade every node to the new timestamp type, without a source. Every entry carries the
     ///    default timestamp, so the state machine sees no timestamp.
     /// 2. Restart each node with [`UnstartedRaft::with_timestamp_source()`]. Until every node has a
-    ///    source, timestamps in the log can decrease: a leader without one writes the default, and
-    ///    a node that starts on a log ending in such an entry does not know the greatest timestamp
-    ///    before it. A state machine that keeps the greatest timestamp it applied is not affected.
+    ///    source, timestamps in the log can decrease: a leader without one writes the default. Keep
+    ///    the greatest applied timestamp in the state machine so startup can recover it.
     ///
     /// [`SnapshotMeta`]: crate::storage::SnapshotMeta
     /// [Entry timestamps]: crate::docs::data::entry_timestamp
     /// [`TimestampSource`]: crate::timestamp::TimestampSource
-    /// [`SnapshotMeta::last_timestamp`]: crate::storage::SnapshotMeta::last_timestamp
+    /// [`SnapshotMeta::last_timestamp()`]: crate::storage::SnapshotMeta::last_timestamp
     /// [`Entry::timestamp`]: crate::impls::Entry::timestamp
     /// [`UnstartedRaft::with_timestamp_source()`]: crate::UnstartedRaft::with_timestamp_source
     #[since(version = "0.10.3")]
@@ -364,7 +363,8 @@ pub mod alias {
     pub type SnapshotMetaOf<C> = crate::storage::SnapshotMeta<CommittedLeaderIdOf<C>, MembershipOf<C>, TimestampOf<C>>;
     pub type SnapshotOf<C, SD> = crate::storage::Snapshot<CommittedLeaderIdOf<C>, MembershipOf<C>, SD, TimestampOf<C>>;
     pub type SmSnapshotOf<C, SM> = SnapshotOf<C, SnapshotDataOf<C, SM>>;
-    pub type MembershipStateOf<C> = crate::MembershipState<CommittedLeaderIdOf<C>, MembershipOf<C>>;
+    #[since(version = "0.10.3", change = "use configured timestamp type")]
+    pub type MembershipStateOf<C> = crate::MembershipState<CommittedLeaderIdOf<C>, MembershipOf<C>, TimestampOf<C>>;
     pub type ChangeMembershipErrorOf<C> =
         crate::errors::ChangeMembershipError<CommittedLeaderIdOf<C>, NodeIdOf<C>, ErrorSourceOf<C>>;
     pub type InProgressOf<C> = crate::errors::InProgress<CommittedLeaderIdOf<C>>;

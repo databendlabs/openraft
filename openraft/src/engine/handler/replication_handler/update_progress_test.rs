@@ -17,9 +17,9 @@ use crate::progress::entry::ProgressEntry;
 use crate::progress::inflight_id::InflightId;
 use crate::progress::stream_id::StreamId;
 use crate::replication::response::Progress;
+use crate::storage::AtLogPosition;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::LogIdOf;
-use crate::type_config::alias::StoredMembershipOf;
 use crate::utime::Leased;
 
 fn m23() -> Membership<u64, ()> {
@@ -38,8 +38,8 @@ fn eng(inflight: Inflight<UTConfig>, purge_upto: Option<LogIdOf<UTConfig>>) -> E
         Vote::new_committed(3, 2),
     );
     eng.state.membership_state = MembershipState::new(
-        Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 2)), m23())),
-        Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(2, 2, 3)), m23())),
+        Some(Arc::new(AtLogPosition::new(log_id(1, 1, 2), m23()))),
+        Some(Arc::new(AtLogPosition::new(log_id(2, 2, 3), m23()))),
     );
     eng.state.log_ids = LogIdList::new(Some(log_id(1, 1, 2)), [log_id(1, 1, 4), log_id(2, 2, 6)]);
     eng.state.server_state = eng.calc_server_state();

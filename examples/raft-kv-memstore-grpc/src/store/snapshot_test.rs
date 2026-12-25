@@ -8,6 +8,7 @@ use maplit::btreeset;
 use openraft::AsyncRuntime;
 use openraft::RaftSnapshotBuilder;
 use openraft::RaftTypeConfig;
+use openraft::alias::AtLogPositionOf;
 use openraft::errors::NodeNotFound;
 use openraft::storage::RaftStateMachine;
 use openraft::testing::blank_ent;
@@ -19,7 +20,6 @@ use crate::protobuf as pb;
 use crate::typ::LogId;
 use crate::typ::Membership;
 use crate::typ::SnapshotMeta;
-use crate::typ::StoredMembership;
 
 /// Holds the next build at the point after it captures the state machine and before it publishes
 /// its snapshot, so that a test can install a snapshot between the two.
@@ -54,19 +54,22 @@ impl PublishGate {
 /// `index`.
 fn snapshot_at(index: u64, value: &str) -> (SnapshotMeta, Vec<u8>) {
     let last_log_id = LogId::new(1, index);
+    let membership_log_id = LogId::new(1, 1);
+    let membership = Membership::new_with_defaults(vec![btreeset! {1}], []);
 
     let state = pb::StateMachineData {
         last_applied: Some(last_log_id.into()),
         data: [("key".to_string(), value.to_string())].into(),
-        last_membership_log_id: None,
-        last_membership: None,
+        last_membership: Some(pb::MembershipAtLogPosition {
+            log_id: Some(membership_log_id.into()),
+            membership: Some(membership.clone().into()),
+        }),
     };
 
-    let meta = SnapshotMeta {
-        last_log_id: Some(last_log_id),
-        last_membership: StoredMembership::default(),
-        last_timestamp: Default::default(),
-    };
+    let meta = SnapshotMeta::new(
+        Some(AtLogPositionOf::<TypeConfig, ()>::new(last_log_id, ())),
+        Some(AtLogPositionOf::<TypeConfig, _>::new(membership_log_id, membership)),
+    );
     (meta, prost::Message::encode_to_vec(&state))
 }
 
@@ -116,8 +119,10 @@ fn test_build_snapshot_after_newer_install_keeps_installed_snapshot() {
                 assert_eq!(meta_20, current.meta);
                 assert_eq!(data_20, current.snapshot);
 
-                let installed: pb::StateMachineData = prost::Message::decode(data_20.as_slice()).unwrap();
-                assert_eq!(installed, *sm.state_machine.lock().await);
+                let applied = sm.applied_state().await.unwrap();
+                assert_eq!(meta_20.last_log(), applied.last_applied.as_ref());
+                assert_eq!(meta_20.last_membership(), applied.last_membership.as_ref());
+                assert_eq!("at-20", sm.state_machine.lock().await.data["key"]);
             }
         });
     }
@@ -144,7 +149,7 @@ fn test_build_snapshot_before_install() {
         {
             let mut builder = sm.get_snapshot_builder().await;
             let built = builder.build_snapshot().await.unwrap();
-            assert_eq!(Some(LogId::new(1, 15)), built.meta.last_log_id);
+            assert_eq!(Some(LogId::new(1, 15)), built.meta.last_log_id().cloned());
 
             let current = sm.get_current_snapshot().await.unwrap().unwrap();
             assert_eq!(built.meta, current.meta);
@@ -159,8 +164,10 @@ fn test_build_snapshot_before_install() {
             assert_eq!(meta_20, current.meta);
             assert_eq!(data_20, current.snapshot);
 
-            let installed: pb::StateMachineData = prost::Message::decode(data_20.as_slice()).unwrap();
-            assert_eq!(installed, *sm.state_machine.lock().await);
+            let applied = sm.applied_state().await.unwrap();
+            assert_eq!(meta_20.last_log(), applied.last_applied.as_ref());
+            assert_eq!(meta_20.last_membership(), applied.last_membership.as_ref());
+            assert_eq!("at-20", sm.state_machine.lock().await.data["key"]);
         }
     });
 }
@@ -173,7 +180,6 @@ fn test_invalid_snapshot_keeps_installed_snapshot() {
         let mut sm = Arc::new(StateMachineStore::default());
         let (meta_10, data_10) = snapshot_at(10, "at-10");
         let (meta_20, data_20) = snapshot_at(20, "at-20");
-        let installed_10: pb::StateMachineData = prost::Message::decode(data_10.as_slice()).unwrap();
 
         tracing::info!("--- install snapshot 10, which the failed installations must keep");
         {
@@ -181,17 +187,23 @@ fn test_invalid_snapshot_keeps_installed_snapshot() {
         }
 
         let mismatched = [
-            ("applied through 21", SnapshotMeta {
-                last_log_id: Some(LogId::new(1, 21)),
-                ..meta_20.clone()
-            }),
-            ("of another membership config", SnapshotMeta {
-                last_membership: StoredMembership::new(
-                    None,
-                    Membership::new_with_defaults(vec![btreeset! {1, 2, 3}], []),
+            (
+                "applied through 21",
+                SnapshotMeta::new(
+                    Some(AtLogPositionOf::<TypeConfig, ()>::new(LogId::new(1, 21), ())),
+                    meta_20.last_membership().cloned(),
                 ),
-                ..meta_20.clone()
-            }),
+            ),
+            (
+                "of another membership config",
+                SnapshotMeta::new(
+                    meta_20.last_log().cloned(),
+                    Some(AtLogPositionOf::<TypeConfig, _>::new(
+                        LogId::new(1, 1),
+                        Membership::new_with_defaults(vec![btreeset! {1, 2, 3}], []),
+                    )),
+                ),
+            ),
         ];
 
         for (desc, meta) in mismatched {
@@ -201,12 +213,9 @@ fn test_invalid_snapshot_keeps_installed_snapshot() {
                 assert_eq!(io::ErrorKind::InvalidData, err.kind(), "{desc}: {err}");
 
                 let applied = sm.applied_state().await.unwrap();
-                assert_eq!(meta_10.last_log_id, applied.last_applied.map(|entry| entry.log_id));
-                assert_eq!(
-                    meta_10.last_membership.clone().try_into_entry(Default::default()).unwrap(),
-                    applied.last_membership
-                );
-                assert_eq!(installed_10, *sm.state_machine.lock().await);
+                assert_eq!(meta_10.last_log(), applied.last_applied.as_ref());
+                assert_eq!(meta_10.last_membership(), applied.last_membership.as_ref());
+                assert_eq!("at-10", sm.state_machine.lock().await.data["key"]);
 
                 let current = sm.get_current_snapshot().await.unwrap().unwrap();
                 assert_eq!(meta_10, current.meta);
@@ -214,10 +223,43 @@ fn test_invalid_snapshot_keeps_installed_snapshot() {
             }
         }
 
+        tracing::info!("--- reject an incomplete membership position and keep snapshot 10 installed");
+        {
+            let wire: pb::StateMachineData = prost::Message::decode(data_20.as_slice()).unwrap();
+            let membership = wire.last_membership.as_ref().unwrap();
+            for (position, message) in [
+                (
+                    pb::MembershipAtLogPosition {
+                        log_id: None,
+                        ..membership.clone()
+                    },
+                    "snapshot membership has no log ID",
+                ),
+                (
+                    pb::MembershipAtLogPosition {
+                        membership: None,
+                        ..membership.clone()
+                    },
+                    "snapshot membership has no configuration",
+                ),
+            ] {
+                let mut invalid = wire.clone();
+                invalid.last_membership = Some(position);
+                let data = prost::Message::encode_to_vec(&invalid);
+                let err = sm.install_snapshot(&meta_20, data).await.unwrap_err();
+                assert_eq!(io::ErrorKind::InvalidData, err.kind());
+                assert_eq!(message, err.to_string());
+
+                let applied = sm.applied_state().await.unwrap();
+                assert_eq!(meta_10.last_membership(), applied.last_membership.as_ref());
+                assert_eq!(meta_10, sm.get_current_snapshot().await.unwrap().unwrap().meta);
+            }
+        }
+
         tracing::info!("--- snapshot 20 with no metadata for voter 2 must leave snapshot 10 installed");
         {
             let mut invalid: pb::StateMachineData = prost::Message::decode(data_20.as_slice()).unwrap();
-            invalid.last_membership = Some(pb::Membership {
+            invalid.last_membership.as_mut().unwrap().membership = Some(pb::Membership {
                 configs: vec![pb::NodeIdSet {
                     node_ids: btreemap! {2 => ()},
                 }],
@@ -230,7 +272,10 @@ fn test_invalid_snapshot_keeps_installed_snapshot() {
                 2,
                 err.get_ref().unwrap().downcast_ref::<NodeNotFound<u64>>().unwrap().node_id
             );
-            assert_eq!(installed_10, *sm.state_machine.lock().await);
+            let applied = sm.applied_state().await.unwrap();
+            assert_eq!(meta_10.last_log(), applied.last_applied.as_ref());
+            assert_eq!(meta_10.last_membership(), applied.last_membership.as_ref());
+            assert_eq!("at-10", sm.state_machine.lock().await.data["key"]);
 
             let current = sm.get_current_snapshot().await.unwrap().unwrap();
             assert_eq!(meta_10, current.meta);
@@ -242,11 +287,8 @@ fn test_invalid_snapshot_keeps_installed_snapshot() {
             sm.install_snapshot(&meta_20, data_20.clone()).await.unwrap();
 
             let applied = sm.applied_state().await.unwrap();
-            assert_eq!(meta_20.last_log_id, applied.last_applied.map(|entry| entry.log_id));
-            assert_eq!(
-                meta_20.last_membership.clone().try_into_entry(Default::default()).unwrap(),
-                applied.last_membership
-            );
+            assert_eq!(meta_20.last_log(), applied.last_applied.as_ref());
+            assert_eq!(meta_20.last_membership(), applied.last_membership.as_ref());
 
             let current = sm.get_current_snapshot().await.unwrap().unwrap();
             assert_eq!(meta_20, current.meta);

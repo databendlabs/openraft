@@ -613,7 +613,7 @@ async fn membership_rebuild_replaces_cached_quorum_requirements() -> Result<()> 
         let polled = futures::poll!(append.as_mut());
         let pending = polled.is_pending();
         assert!(pending);
-        let effective = n0.with_raft_state(|state| state.membership_state.effective().membership().clone()).await?;
+        let effective = n0.with_raft_state(|state| state.membership_state.effective().unwrap().payload.clone()).await?;
         assert_eq!(joint, effective);
         let result = n0.get_local_read_linearizer(ReadPolicy::LeaseRead).await;
         let error = result.expect_err("the new voters have not acknowledged this leader");
@@ -719,7 +719,7 @@ async fn membership_rebuild_can_regress_the_cached_quorum_clock() -> Result<()> 
         let polled = futures::poll!(append.as_mut());
         let pending = polled.is_pending();
         assert!(pending);
-        let effective = n0.with_raft_state(|state| state.membership_state.effective().membership().clone()).await?;
+        let effective = n0.with_raft_state(|state| state.membership_state.effective().unwrap().payload.clone()).await?;
         assert_eq!(joint, effective);
         let metrics = n0
             .wait(Some(WAIT_TIMEOUT))

@@ -12,9 +12,9 @@ use crate::engine::Command;
 use crate::engine::Engine;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
+use crate::storage::AtLogPosition;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::LogIdOf;
-use crate::type_config::alias::StoredMembershipOf;
 use crate::utime::Leased;
 
 fn m12() -> Membership<u64, ()> {
@@ -46,18 +46,15 @@ fn eng_leader(effective: Membership<u64, ()>, committed: LogIdOf<UTConfig>) -> E
     eng.state.log_ids.append(log_id(2, 1, 3));
 
     // Establish the Leader under joint before appending either final membership.
-    let joint = Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(1, 1, 1)),
+    let joint = Some(Arc::new(AtLogPosition::new(
+        log_id(1, 1, 1),
         Membership::new_with_defaults(vec![btreeset! {1,2}, btreeset! {2,3}], []),
-    ));
+    )));
     eng.state.membership_state = MembershipState::new(joint.clone(), joint);
     eng.testing_new_leader();
     eng.state.server_state = eng.calc_server_state();
 
-    eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(2, 1, 3)),
-        effective,
-    )));
+    eng.state.membership_state.set_effective(AtLogPosition::new(log_id(2, 1, 3), effective));
     eng.state.update_local_committed(&Some(committed));
     eng.output.clear_commands();
 
@@ -71,7 +68,7 @@ fn test_roles_use_effective_membership() {
 
     let campaigners = (0..=6).filter(|id| eng.state.is_campaigner(id)).collect::<Vec<_>>();
     assert_eq!(vec![2, 3, 4], campaigners);
-    let membership = eng.state.membership_state.effective().membership();
+    let membership = eng.state.membership_state.effective_membership();
     let read_voters = (0..=6).filter(|id| membership.is_read_voter(id)).collect::<Vec<_>>();
     assert_eq!(vec![2, 3, 4], read_voters);
     let write_voters = (0..=6).filter(|id| membership.is_write_voter(id)).collect::<Vec<_>>();
@@ -132,7 +129,7 @@ fn test_refresh_server_state_removed_leader() -> anyhow::Result<()> {
 
         assert!(eng.leader.is_some());
         assert_eq!(ServerState::Leader, eng.state.server_state);
-        assert_eq!(&Some(log_id(1, 1, 1)), eng.state.membership_state.committed().log_id());
+        assert_eq!(Some(&log_id(1, 1, 1)), eng.state.membership_state.committed_log_id());
         assert!(eng.output.take_commands().is_empty());
     }
 

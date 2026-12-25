@@ -119,13 +119,14 @@ async fn test_cluster_inner() -> Result<(), Box<dyn Error + Send + Sync>> {
         wait_for("node 1 leads with its membership committed", async || {
             let metrics = leader.metrics().await.map_err(|e| e.to_string())?;
             let is_leader = metrics.current_leader == Some(1);
-            let membership_committed = metrics.membership_config == metrics.committed_membership_config;
+            let membership_committed =
+                metrics.membership.last.is_some() && metrics.membership.last == metrics.membership.committed;
             if is_leader && membership_committed {
                 return Ok(());
             }
             Err(format!(
-                "current_leader: {:?}, membership_config: {}, committed_membership_config: {}",
-                metrics.current_leader, metrics.membership_config, metrics.committed_membership_config
+                "current_leader: {:?}, membership: {:?}",
+                metrics.current_leader, metrics.membership
             ))
         })
         .await?;
@@ -146,7 +147,7 @@ async fn test_cluster_inner() -> Result<(), Box<dyn Error + Send + Sync>> {
         leader.change_membership(&btreeset! {1, 2, 3}).await??;
 
         let metrics = leader.metrics().await?;
-        let joint_config = metrics.membership_config.membership().get_joint_config();
+        let joint_config = metrics.membership.last.as_ref().unwrap().payload.get_joint_config();
         assert_eq!(&vec![btreeset! {1, 2, 3}], joint_config);
     }
 

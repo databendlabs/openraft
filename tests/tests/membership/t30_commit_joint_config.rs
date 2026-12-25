@@ -99,13 +99,15 @@ async fn assert_joint_change_stalls(
             let metrics = router
                 .wait(&0)
                 .metrics(
-                    |m| m.membership_config.log_id().index() == Some(joint_index),
+                    |m| m.membership.last_log_id().index() == Some(joint_index),
                     "joint membership becomes effective",
                 )
                 .await?;
-            let effective = &metrics.membership_config;
-            let joint_log_id = effective.log_id().as_ref().context("effective joint membership has no log ID")?;
-            assert_eq!(effective.get_joint_config().as_slice(), &[old_voters, new_voters]);
+            let effective = metrics.membership.last.as_ref().context("effective joint membership is absent")?;
+            let joint_log_id = &effective.log_id;
+            assert_eq!(effective.payload.get_joint_config().as_slice(), &[
+                old_voters, new_voters
+            ]);
 
             let mut progress = leader.watch_log_progress();
             TypeConfig::timeout(
@@ -123,7 +125,7 @@ async fn assert_joint_change_stalls(
             let EntryPayload::Membership(membership) = entry.payload else {
                 anyhow::bail!("expected a membership entry at {joint_index}, got {:?}", entry.payload);
             };
-            assert_eq!(&membership, effective.membership());
+            assert_eq!(membership, effective.payload);
         }
 
         tracing::info!(

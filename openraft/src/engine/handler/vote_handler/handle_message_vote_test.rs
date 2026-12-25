@@ -1,4 +1,3 @@
-use std::sync::Arc;
 use std::time::Duration;
 
 use maplit::btreeset;
@@ -14,8 +13,8 @@ use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
 use crate::errors::RejectVote;
 use crate::proposer::Candidate;
+use crate::storage::AtLogPosition;
 use crate::type_config::TypeConfigExt;
-use crate::type_config::alias::StoredMembershipOf;
 use crate::utime::Leased;
 use crate::vote::raft_vote::RaftVoteExt;
 
@@ -30,10 +29,7 @@ fn eng() -> Engine<UTConfig> {
     eng.config.id = 0;
     eng.state.vote = Leased::new(UTConfig::<()>::now(), Duration::from_millis(500), Vote::new(2, 1));
     eng.state.server_state = ServerState::Candidate;
-    eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(1, 1, 1)),
-        m01(),
-    )));
+    eng.state.membership_state.set_effective(AtLogPosition::new(log_id(1, 1, 1), m01()));
 
     eng.output.take_commands();
     eng
@@ -233,10 +229,10 @@ fn test_become_following_with_no_leading_state_and_membership_demotion() -> anyh
     let mut eng = eng();
     eng.config.id = 2;
     eng.state.server_state = ServerState::Follower;
-    eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(2, 1, 3)),
+    eng.state.membership_state.set_effective(AtLogPosition::new(
+        log_id(2, 1, 3),
         Membership::<u64, ()>::new_with_defaults(vec![btreeset! {1, 3}], vec![1, 2, 3]),
-    )));
+    ));
 
     eng.vote_handler().become_following();
 

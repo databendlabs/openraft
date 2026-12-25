@@ -94,8 +94,8 @@ async fn update_membership_state() -> anyhow::Result<()> {
             let (committed, effective) = router
                 .with_raft_state(node_id, |st| {
                     (
-                        *st.membership_state.committed().log_id(),
-                        *st.membership_state.effective().log_id(),
+                        st.membership_state.committed_log_id().copied(),
+                        st.membership_state.effective_log_id().copied(),
                     )
                 })
                 .await?;
@@ -314,7 +314,11 @@ async fn change_with_turn_removed_voter_to_learner() -> anyhow::Result<()> {
             router
                 .wait_with_timeout(&id, timeout)
                 .metrics(
-                    |x| x.membership_config.voter_ids().collect::<BTreeSet<MemNodeId>>() == btreeset![0, 1],
+                    |m| {
+                        m.membership.last.as_ref().is_some_and(|entry| {
+                            entry.payload.voter_ids().collect::<BTreeSet<MemNodeId>>() == btreeset![0, 1]
+                        })
+                    },
                     "members: [0,1]",
                 )
                 .await?;
@@ -433,7 +437,7 @@ async fn uncommitted_leader_log_blocks_the_change() -> anyhow::Result<()> {
 
         let want = PreconditionFailed::LastMembershipLogIdMismatch {
             expected: None,
-            actual: *blocked_metrics.membership_config.log_id(),
+            actual: blocked_metrics.membership.last_log_id().copied(),
         };
         assert_eq!(RaftError::APIError(ClientWriteError::PreconditionFailed(want)), err);
     }
@@ -472,7 +476,7 @@ async fn uncommitted_leader_log_blocks_the_change() -> anyhow::Result<()> {
     {
         let metrics = new_leader.metrics().borrow_watched().clone();
         assert_eq!(blocked_metrics.last_log_index, metrics.last_log_index);
-        assert_eq!(blocked_metrics.membership_config, metrics.membership_config);
+        assert_eq!(blocked_metrics.membership.last, metrics.membership.last);
     }
 
     tracing::info!(log_index, "--- the same change succeeds once the blank log commits");

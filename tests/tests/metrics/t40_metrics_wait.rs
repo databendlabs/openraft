@@ -72,7 +72,7 @@ async fn replication_wait() -> Result<()> {
         let log_index = router.new_cluster([0], [1]).await?;
         let leader = router.get_raft_handle(&0)?;
         let metrics = leader.wait(timeout()).replication(1, Some(log_index), 0).await?;
-        (leader, *metrics.membership_config.log_id())
+        (leader, metrics.membership.last_log_id().copied())
     };
 
     tracing::info!("--- block learner replication and write beyond its matched index");
@@ -97,7 +97,7 @@ async fn replication_wait() -> Result<()> {
         leader.trigger().heartbeat().await?;
         let metrics = leader.wait(timeout()).replication(1, Some(log_index), 0).await?;
         assert!(metrics.replication.as_ref().unwrap().get(&1).unwrap().index() >= Some(log_index));
-        assert_eq!(&membership_log_id, metrics.membership_config.log_id());
+        assert_eq!(membership_log_id.as_ref(), metrics.membership.last_log_id());
     }
 
     tracing::info!(
@@ -108,7 +108,7 @@ async fn replication_wait() -> Result<()> {
         let response = router.client_request(0, "replication-wait", 1).await?;
         let metrics = leader.wait(timeout()).replication(1, Some(response.log_id.index()), 10).await?;
         assert!(metrics.replication.as_ref().unwrap().get(&1).unwrap().index() >= Some(response.log_id.index()));
-        assert_eq!(&membership_log_id, metrics.membership_config.log_id());
+        assert_eq!(membership_log_id.as_ref(), metrics.membership.last_log_id());
     }
 
     tracing::info!("--- reject waits on a learner and for a target outside membership");

@@ -57,9 +57,9 @@ async fn restart_with_joint_membership() -> Result<()> {
         wait.state(ServerState::Leader, "node 0 wins the startup election").await?;
         let metrics = wait.applied_index_at_least(Some(blank_id.index), "startup blank applied").await?;
         assert_eq!(Some(blank_id), metrics.last_applied);
-        assert_eq!(Some(joint_id), *metrics.committed_membership_config.log_id());
-        assert_eq!(metrics.committed_membership_config, metrics.membership_config);
-        assert_eq!(&joint, metrics.membership_config.membership());
+        assert_eq!(Some(&joint_id), metrics.membership.committed_log_id());
+        assert_eq!(metrics.membership.committed, metrics.membership.last);
+        assert_eq!(joint, metrics.membership.last.as_ref().unwrap().payload);
 
         let (mut store, _) = router.get_storage_handle(&0)?;
         let entries = store.try_get_log_entries(joint_id.index..).await?;
@@ -80,8 +80,8 @@ async fn restart_with_joint_membership() -> Result<()> {
         let response = leader.change_membership(voters, false).await?;
         assert_eq!(uniform_id, response.log_id);
         let metrics = router.wait(&0).applied_index(Some(uniform_id.index), "uniform config applied").await?;
-        assert_eq!(Some(uniform_id), *metrics.committed_membership_config.log_id());
-        assert_eq!(metrics.committed_membership_config, metrics.membership_config);
+        assert_eq!(Some(&uniform_id), metrics.membership.committed_log_id());
+        assert_eq!(metrics.membership.committed, metrics.membership.last);
 
         let (mut store, _) = router.get_storage_handle(&0)?;
         let entries = store.try_get_log_entries(uniform_id.index..).await?;

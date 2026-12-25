@@ -16,6 +16,7 @@ use crate::network::RaftNetworkV2;
 use crate::raft::AppendResult;
 use crate::raft::SnapshotResponse;
 use crate::storage::AppliedState;
+use crate::storage::AtLogPosition;
 use crate::storage::IOCompletionKind;
 use crate::storage::IOCompletionSender;
 use crate::storage::LogState;
@@ -26,7 +27,6 @@ use crate::type_config::alias::OneshotReceiverOf;
 use crate::type_config::alias::OneshotSenderOf;
 use crate::type_config::alias::SnapshotMetaOf;
 use crate::type_config::alias::SnapshotOf;
-use crate::type_config::alias::StoredMembershipOf;
 
 /// Entries carry `u64` timestamps, which no test stamps but
 /// [`observe_last_timestamp_reads_the_snapshot_and_the_last_entry`] reads.
@@ -302,11 +302,7 @@ async fn pending_snapshot(core: &mut Core) -> (OneshotReceiverOf<C, SnapshotResp
     core.handle_install_full_snapshot_request(InstallFullSnapshotRequest {
         vote,
         snapshot: SnapshotOf::<C, ()> {
-            meta: SnapshotMetaOf::<C> {
-                last_log_id: Some(log_id(1, 1, 1)),
-                last_membership: StoredMembershipOf::<C>::default(),
-                last_timestamp: Default::default(),
-            },
+            meta: SnapshotMetaOf::<C>::new(Some(AtLogPosition::new(log_id(1, 1, 1), ())), None),
             snapshot: (),
         },
         tx,
@@ -394,10 +390,10 @@ async fn check_blocked_send(fail_vote: bool) {
     let (release, _queued_release) = {
         core.engine.state.vote.update(C::now(), Duration::from_millis(500), vote);
         core.log_store.vote = Some(vote);
-        let membership = Arc::new(crate::StoredMembership::new(
-            None,
+        let membership = Some(Arc::new(AtLogPosition::new(
+            log_id(1, 1, 1),
             crate::Membership::new_with_defaults(vec![maplit::btreeset! {1}], []),
-        ));
+        )));
         core.engine.state.membership_state = crate::MembershipState::new(membership.clone(), membership);
         core.engine.testing_new_leader();
         core.engine.try_leader_handler().unwrap().leader_append_entries(vec![PayloadOf::<C>::blank()]);
@@ -453,10 +449,15 @@ fn observe_last_timestamp_reads_the_snapshot_and_the_last_entry() {
         let (mut core, _control) = core(1);
         // The test sets the log and the snapshot, but no committed log ID that includes them.
         core.engine.state.enable_validation(false);
-        let snapshot_meta = |last_log_id, last_timestamp| SnapshotMetaOf::<C> {
-            last_log_id: Some(last_log_id),
-            last_membership: StoredMembershipOf::<C>::default(),
-            last_timestamp,
+        let snapshot_meta = |log_id, timestamp| {
+            SnapshotMetaOf::<C>::new(
+                Some(AtLogPosition {
+                    log_id,
+                    payload: (),
+                    timestamp,
+                }),
+                None,
+            )
         };
 
         tracing::info!("--- the log holds entries 0 to 2: entry 2, stamped 20, is newer than the snapshot");

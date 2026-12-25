@@ -75,7 +75,10 @@ fn builder_captures_state_at_creation() {
         apply(&mut state_machine, [(2, Request::set("key", "new"))]).await;
         let snapshot = builder.build_snapshot().await.unwrap();
 
-        assert_eq!(Some(log_id::<TypeConfig>(1, 1, 1)), snapshot.meta.last_log_id);
+        assert_eq!(
+            Some(log_id::<TypeConfig>(1, 1, 1)),
+            snapshot.meta.last_log_id().cloned()
+        );
         let data: BTreeMap<String, VersionedValue> = deserialize(snapshot.snapshot.get_ref()).unwrap();
         assert_eq!(BTreeMap::from([("key".to_string(), versioned("old", 1))]), data);
 
@@ -104,8 +107,8 @@ fn install_replaces_all_data() {
         assert_eq!(Some(versioned("2", 2)), follower.get("b").unwrap());
         assert_eq!(None, follower.get("c").unwrap());
 
-        let last_applied = follower.applied_state().await.unwrap().last_applied;
-        assert_eq!(snapshot.meta.last_log_id, last_applied.map(|entry| entry.log_id));
+        let applied = follower.applied_state().await.unwrap();
+        assert_eq!(snapshot.meta.last_log(), applied.last_applied.as_ref());
     });
 }
 
@@ -127,7 +130,7 @@ fn built_snapshot_does_not_replace_newer_installed_one() {
         state_machine.install_snapshot(&installed.meta, installed.snapshot).await.unwrap();
 
         let built = builder.build_snapshot().await.unwrap();
-        assert_eq!(Some(log_id::<TypeConfig>(1, 1, 1)), built.meta.last_log_id);
+        assert_eq!(Some(log_id::<TypeConfig>(1, 1, 1)), built.meta.last_log_id().cloned());
         let data: BTreeMap<String, VersionedValue> = deserialize(built.snapshot.get_ref()).unwrap();
         assert_eq!(BTreeMap::from([("key".to_string(), versioned("A", 1))]), data);
 
@@ -154,7 +157,7 @@ fn reopen_restores_applied_timestamps_past_an_older_snapshot() {
             state_machine.apply(stream::iter([Ok((entry, None))])).await.unwrap();
             let mut builder = state_machine.try_create_snapshot_builder(true).await.unwrap();
             let snapshot = builder.build_snapshot().await.unwrap();
-            assert_eq!(10, snapshot.meta.last_timestamp);
+            assert_eq!(Some(&10), snapshot.meta.last_timestamp());
             snapshot.meta
         };
 
@@ -175,7 +178,7 @@ fn reopen_restores_applied_timestamps_past_an_older_snapshot() {
         }
 
         tracing::info!(index = 4, "Reopen with both timestamps and the older snapshot intact");
-        {
+        let latest = {
             let mut reopened = FjallStateMachine::<Timestamped>::open(temp_dir.path()).unwrap();
             assert_eq!(Some(versioned("B", 4)), reopened.get("key").unwrap());
             let applied = reopened.applied_state().await.unwrap();
@@ -200,6 +203,27 @@ fn reopen_restores_applied_timestamps_past_an_older_snapshot() {
             assert_eq!(snapshot_meta, current.meta);
             let data: BTreeMap<String, VersionedValue> = deserialize(current.snapshot.get_ref()).unwrap();
             assert_eq!(BTreeMap::from([("key".to_string(), versioned("A", 1))]), data);
+
+            let latest = reopened.get_snapshot_builder().await.build_snapshot().await.unwrap();
+            assert_eq!(applied.last_applied.as_ref(), latest.meta.last_log());
+            assert_eq!(applied.last_membership.as_ref(), latest.meta.last_membership());
+            latest
+        };
+
+        tracing::info!(
+            index = 4,
+            "Install the newer snapshot and rebuild it after reopening the target"
+        );
+        {
+            let target_dir = TempDir::new().unwrap();
+            let mut target = FjallStateMachine::<Timestamped>::open(target_dir.path()).unwrap();
+            target.install_snapshot(&latest.meta, latest.snapshot).await.unwrap();
+            drop(target);
+
+            let mut target = FjallStateMachine::<Timestamped>::open(target_dir.path()).unwrap();
+            let rebuilt = target.get_snapshot_builder().await.build_snapshot().await.unwrap();
+            assert_eq!(latest.meta, rebuilt.meta);
+            assert_eq!(Some(versioned("B", 4)), target.get("key").unwrap());
         }
     });
 }

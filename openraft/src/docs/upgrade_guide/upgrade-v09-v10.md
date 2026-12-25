@@ -406,12 +406,7 @@ still needed, `?` converts an `io::Error` into one.
   an id:
 
   ```ignore
-  let meta = SnapshotMeta {
-      last_log_id,
-      last_membership,
-      // Since 0.10.3; the default for entries without timestamps.
-      last_timestamp: Default::default(),
-  };
+  let meta = SnapshotMeta::new(applied.last_applied, applied.last_membership);
   ```
 
 - [`SnapshotSignature`][] has no `snapshot_id` either, and its

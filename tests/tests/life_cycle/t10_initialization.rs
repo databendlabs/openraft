@@ -1,7 +1,5 @@
 #![allow(clippy::single_element_loop)]
 
-use std::sync::Arc;
-
 use maplit::btreeset;
 use openraft::Config;
 use openraft::EntryPayload;
@@ -10,7 +8,6 @@ use openraft::RaftLogReader;
 use openraft::ServerState;
 use openraft::Vote;
 use openraft::alias::AtLogPositionOf;
-use openraft::alias::StoredMembershipOf;
 use openraft::errors::InitializeError;
 use openraft::errors::NotAllowed;
 use openraft::errors::NotInMembers;
@@ -104,20 +101,19 @@ async fn initialization() -> anyhow::Result<()> {
     for node_id in [0, 1, 2] {
         router
             .external_request(node_id, move |s| {
-                let want = StoredMembershipOf::<openraft_memstore::TypeConfig>::new(
-                    Some(log_id(0, 0, 0)),
+                let want = AtLogPositionOf::<openraft_memstore::TypeConfig, _>::new(
+                    log_id(0, 0, 0),
                     Membership::new_with_defaults(vec![btreeset! {0,1,2}], []),
                 );
-                let want = Arc::new(want);
                 assert_eq!(
                     s.membership_state.effective(),
-                    &want,
+                    Some(&want),
                     "node-{}: effective membership",
                     node_id
                 );
                 assert_eq!(
                     s.membership_state.committed(),
-                    &want,
+                    Some(&want),
                     "node-{}: committed membership",
                     node_id
                 );

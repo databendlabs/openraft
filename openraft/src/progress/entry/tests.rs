@@ -11,10 +11,10 @@ use crate::progress::entry::ProgressEntry;
 use crate::progress::inflight::Inflight;
 use crate::progress::inflight_id::InflightId;
 use crate::progress::stream_id::StreamId;
+use crate::storage::AtLogPosition;
 use crate::type_config::alias::LeaderIdOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::SnapshotMetaOf;
-use crate::type_config::alias::StoredMembershipOf;
 use crate::vote::RaftLeaderIdExt;
 
 fn log_id(index: u64) -> LogIdOf<UTConfig> {
@@ -321,11 +321,7 @@ fn new_raft_state(purge_upto: u64, snap_last: u64, last: u64) -> RaftState<UTCon
     // TODO: setup log_ids
 
     st.purge_upto = Some(log_id(purge_upto));
-    st.snapshot_meta = SnapshotMetaOf::<UTConfig> {
-        last_log_id: Some(log_id(snap_last)),
-        last_membership: StoredMembershipOf::<UTConfig>::default(),
-        last_timestamp: Default::default(),
-    };
+    st.snapshot_meta = SnapshotMetaOf::<UTConfig>::new(Some(AtLogPosition::new(log_id(snap_last), ())), None);
 
     st.log_ids = LogIdList::new(None, [log_id(purge_upto - 1), log_id(last)]);
 

@@ -1,7 +1,9 @@
+use std::borrow::Cow;
 use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
 
+use display_more::DisplayOptionExt;
 use openraft_macros::since;
 use validit::Validate;
 
@@ -17,11 +19,13 @@ mod change_membership_test;
 #[cfg(test)]
 mod membership_state_test;
 
+use crate::impls::NoTimestamp;
 use crate::log_id::LogId;
 use crate::membership::RaftMembership;
 use crate::membership::RaftMembershipEdit;
 use crate::membership::RaftMembershipExt;
-use crate::membership::StoredMembership;
+use crate::storage::AtLogPosition;
+use crate::timestamp::RaftTimestamp;
 use crate::vote::RaftCommittedLeaderId;
 
 /// The state of membership configs a raft node needs to know.
@@ -51,65 +55,70 @@ use crate::vote::RaftCommittedLeaderId;
 /// From (2), a follower only needs to revert at most one membership log.
 ///
 /// Thus, a raft node will only need to store at most two recent membership logs.
+/// A missing entry is `None`; a present entry retains its log ID and timestamp.
+#[since(
+    version = "0.10.3",
+    change = "added timestamp type `T` and store memberships as optional `AtLogPosition` values"
+)]
 #[since(
     version = "0.10.0",
     change = "from `MembershipState<C>` to `MembershipState<CLID, Mem>`"
 )]
 #[derive(Debug, Clone)]
 #[derive(PartialEq, Eq)]
-pub struct MembershipState<CLID, Mem>
+pub struct MembershipState<CLID, Mem, T = NoTimestamp>
 where
     CLID: RaftCommittedLeaderId,
     Mem: RaftMembership,
+    T: RaftTimestamp,
 {
-    committed: Arc<StoredMembership<CLID, Mem>>,
-
-    // Using `Arc` because the effective membership will be copied to RaftMetrics frequently.
-    effective: Arc<StoredMembership<CLID, Mem>>,
+    committed: Option<Arc<AtLogPosition<CLID, Mem, T>>>,
+    effective: Option<Arc<AtLogPosition<CLID, Mem, T>>>,
 }
 
-impl<CLID, Mem> Default for MembershipState<CLID, Mem>
+impl<CLID, Mem, T> Default for MembershipState<CLID, Mem, T>
 where
     CLID: RaftCommittedLeaderId,
     Mem: RaftMembership,
+    T: RaftTimestamp,
 {
     fn default() -> Self {
-        Self {
-            committed: Arc::new(StoredMembership::default()),
-            effective: Arc::new(StoredMembership::default()),
-        }
+        Self::new(None, None)
     }
 }
 
-impl<CLID, Mem> fmt::Display for MembershipState<CLID, Mem>
+impl<CLID, Mem, T> fmt::Display for MembershipState<CLID, Mem, T>
 where
     CLID: RaftCommittedLeaderId,
     Mem: RaftMembership,
+    T: RaftTimestamp,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
             "MembershipState{{committed: {}, effective: {}}}",
-            self.committed, self.effective
+            self.committed().display(),
+            self.effective().display()
         )
     }
 }
 
-impl<CLID, Mem> MembershipState<CLID, Mem>
+impl<CLID, Mem, T> MembershipState<CLID, Mem, T>
 where
     CLID: RaftCommittedLeaderId,
     Mem: RaftMembership,
+    T: RaftTimestamp,
 {
     pub(crate) fn new(
-        committed: Arc<StoredMembership<CLID, Mem>>,
-        effective: Arc<StoredMembership<CLID, Mem>>,
+        committed: Option<Arc<AtLogPosition<CLID, Mem, T>>>,
+        effective: Option<Arc<AtLogPosition<CLID, Mem, T>>>,
     ) -> Self {
         Self { committed, effective }
     }
 
     /// Returns whether `id` is a voter or learner in the effective membership.
     pub(crate) fn contains(&self, id: &Mem::NodeId) -> bool {
-        self.effective.membership().contains(id)
+        self.effective_membership().contains(id)
     }
 
     /// Returns whether `id` may campaign under the effective membership.
@@ -117,7 +126,7 @@ where
     /// This uses the latest membership even before its log entry commits.
     /// Election triggers use [`Self::is_campaigner_in_effective_or_committed`] instead.
     pub(crate) fn is_campaigner(&self, id: &Mem::NodeId) -> bool {
-        self.effective.membership().is_campaigner(id)
+        self.effective_membership().is_campaigner(id)
     }
 
     /// Whether a node may campaign according to its effective or committed membership.
@@ -126,7 +135,7 @@ where
     /// It remains eligible until the membership change commits, even if retained as a learner.
     /// Voting and quorum checks use only the effective membership.
     pub(crate) fn is_campaigner_in_effective_or_committed(&self, id: &Mem::NodeId) -> bool {
-        self.effective.is_campaigner(id) || self.committed.is_campaigner(id)
+        self.is_campaigner(id) || self.committed_membership().is_campaigner(id)
     }
 
     /// Builds a new membership configuration by applying changes to the current configuration.
@@ -165,9 +174,9 @@ where
     {
         self.ensure_committed()?;
 
-        let effective = self.effective().membership();
+        let effective = self.effective_membership();
         let wrap = |error| E::from_error(&error);
-        let goal = change.apply(effective, retain);
+        let goal = change.apply(&effective, retain);
         let goal = goal.map_err(|error| error.map_user_defined(wrap))?;
         goal.ensure_non_empty_config()?;
         goal.ensure_voters_have_nodes().map_err(MembershipError::<_, E>::from)?;
@@ -217,7 +226,7 @@ where
         proposed.ensure_write_voters_receive_logs()?;
         proposed.ensure_read_write_quorums_intersect()?;
 
-        let effective = self.effective().membership();
+        let effective = self.effective_membership();
 
         effective.ensure_node_metadata_unchanged(proposed)?;
 
@@ -238,16 +247,16 @@ where
     /// Returns Ok if the last membership is committed, or an InProgress error
     /// otherwise, to indicate a change-membership request should be rejected.
     fn ensure_committed(&self) -> Result<(), InProgress<CLID>> {
-        let effective = self.effective();
-        let committed = self.committed();
+        let effective = self.effective_log_id();
+        let committed = self.committed_log_id();
 
-        if effective.log_id() == committed.log_id() {
+        if effective == committed {
             return Ok(());
         }
 
         Err(InProgress {
-            committed: committed.log_id().clone(),
-            membership_log_id: effective.log_id().clone(),
+            committed: committed.cloned(),
+            membership_log_id: effective.cloned(),
         })
     }
 
@@ -257,11 +266,11 @@ where
     /// Committing replaces `self.committed`(the membership state machine) with
     /// `self.effective`(the last membership log).
     pub(crate) fn commit(&mut self, committed_log_id: &Option<LogId<CLID>>) {
-        let current = self.committed.log_id().clone();
-        let last = self.effective().log_id().clone();
+        let current = self.committed_log_id();
+        let last = self.effective_log_id();
 
         // `current == last` means the effective membership is already committed.
-        if committed_log_id >= &last && current < last {
+        if committed_log_id.as_ref() >= last && current < last {
             debug_assert!(committed_log_id.index() >= last.index());
             self.committed = self.effective.clone();
         }
@@ -280,33 +289,31 @@ where
     /// if the snapshot's membership has a greater log ID than the local committed membership.
     pub(crate) fn install_membership_snapshot(
         &mut self,
-        membership_snapshot: Arc<StoredMembership<CLID, Mem>>,
+        membership_snapshot: Option<&AtLogPosition<CLID, Mem, T>>,
         snapshot_last_log_index: u64,
     ) {
         // Snapshot install purges every log entry up to snapshot_last_log_index.
-        let effective_is_purged = self.effective.log_id().index() <= Some(snapshot_last_log_index);
+        let effective_is_purged = self.effective_log_id().index() <= Some(snapshot_last_log_index);
 
         if effective_is_purged {
-            self.committed = membership_snapshot.clone();
-            self.effective = membership_snapshot;
+            self.committed = membership_snapshot.cloned().map(Arc::new);
+            self.effective = self.committed.clone();
             return;
         }
 
-        #[allow(clippy::collapsible_if)]
-        if cfg!(debug_assertions) {
-            if membership_snapshot.log_id() == self.committed.log_id() {
-                debug_assert_eq!(
-                    membership_snapshot.membership(),
-                    self.committed.membership(),
-                    "the same log id implies the same membership"
-                );
-            }
+        let snapshot_log_id = membership_snapshot.map(|entry| &entry.log_id);
+        let committed_log_id = self.committed_log_id();
+        if snapshot_log_id == committed_log_id {
+            debug_assert_eq!(
+                membership_snapshot.map(|entry| &entry.payload),
+                self.committed().map(|entry| &entry.payload),
+                "the same log id implies the same membership"
+            );
         }
 
-        // same log id implies the same membership,
-        // so it only needs to compare log id.
-        if membership_snapshot.log_id() > self.committed.log_id() {
-            self.committed = membership_snapshot
+        // Compare log IDs, not timestamps, to decide which membership is newer.
+        if snapshot_log_id > committed_log_id {
+            self.committed = membership_snapshot.cloned().map(Arc::new);
         }
     }
 
@@ -316,25 +323,24 @@ where
     /// - Leader appends a new membership,
     /// - Or a follower has confirmed preceding logs matches the leaders' and appends membership
     ///   received from the leader.
-    pub(crate) fn append(&mut self, m: Arc<StoredMembership<CLID, Mem>>) {
+    pub(crate) fn append(&mut self, entry: AtLogPosition<CLID, Mem, T>) {
+        let effective = self.effective_log_id();
         debug_assert!(
-            m.log_id() > self.effective.log_id(),
-            "new membership has to have a greater log_id"
+            Some(&entry.log_id) > effective,
+            "new membership must have a greater log id"
         );
         debug_assert!(
-            m.log_id().index() > self.effective.log_id().index(),
-            "new membership has to have a greater index"
+            Some(entry.index()) > effective.index(),
+            "new membership must have a greater index"
         );
 
-        // Openraft allows at most only one non-committed membership config.
-        // If there is another new config, self.effective must have been committed.
-        self.committed = self.effective.clone();
-        self.effective = m;
+        // Openraft allows at most one uncommitted membership config.
+        self.committed = self.effective.replace(Arc::new(entry));
     }
 
     /// Truncate membership state if the log is truncated since `since`(inclusive).
     ///
-    /// It returns the updated effective membership config if it is changed.
+    /// Returns whether the effective membership changed.
     ///
     /// It will reset `self.effective` to `self.committed`. Only the effective could be truncated
     /// when a new leader tries to truncate follower logs that the leader does not have.
@@ -350,57 +356,80 @@ where
     /// |                                    last membership      // before deleting since..
     /// last membership                                           // after  deleting since..
     /// ```
-    pub(crate) fn truncate(&mut self, since: u64) -> Option<Arc<StoredMembership<CLID, Mem>>> {
+    pub(crate) fn truncate(&mut self, since: u64) -> bool {
         debug_assert!(
-            since >= self.committed().log_id().next_index(),
+            since >= self.committed_log_id().next_index(),
             "committed log should never be truncated: committed membership cannot conflict with the leader"
         );
 
-        if Some(since) <= self.effective().log_id().index() {
+        if Some(since) <= self.effective_log_id().index() {
             tracing::debug!(
                 "effective membership is in conflicting logs, revert it to last committed: effective: {}, committed: {}",
-                self.effective(),
-                self.committed()
+                self.effective().display(),
+                self.committed().display()
             );
 
             self.effective = self.committed.clone();
-            return Some(self.effective.clone());
+            return true;
         }
-        None
+        false
     }
 
-    // This method is only used by tests
     #[cfg(test)]
-    pub(crate) fn set_effective(&mut self, e: Arc<StoredMembership<CLID, Mem>>) {
-        self.effective = e
+    pub(crate) fn set_effective(&mut self, entry: AtLogPosition<CLID, Mem, T>) {
+        self.effective = Some(Arc::new(entry));
     }
 
-    /// Returns a reference to the last committed membership config.
-    ///
-    /// A committed membership config may or may not be the same as the effective one.
-    pub fn committed(&self) -> &Arc<StoredMembership<CLID, Mem>> {
-        &self.committed
+    /// Returns the last committed membership's position, if any.
+    #[since(version = "0.10.3", change = "returns an optional membership position")]
+    pub fn committed(&self) -> Option<&AtLogPosition<CLID, Mem, T>> {
+        self.committed.as_deref()
     }
 
-    /// Returns a reference to the presently effective membership config.
-    ///
-    /// In openraft the last seen membership config, whether committed or not, is the effective
-    /// one.
-    ///
-    /// A committed membership config may or may not be the same as the effective one.
-    pub fn effective(&self) -> &Arc<StoredMembership<CLID, Mem>> {
-        &self.effective
+    /// Returns the last seen membership's position, committed or not, if any.
+    #[since(version = "0.10.3", change = "returns an optional membership position")]
+    pub fn effective(&self) -> Option<&AtLogPosition<CLID, Mem, T>> {
+        self.effective.as_deref()
+    }
+
+    pub(crate) fn shared_committed(&self) -> Option<Arc<AtLogPosition<CLID, Mem, T>>> {
+        self.committed.clone()
+    }
+
+    pub(crate) fn shared_effective(&self) -> Option<Arc<AtLogPosition<CLID, Mem, T>>> {
+        self.effective.clone()
+    }
+
+    /// Returns the log ID of the last committed membership, if any.
+    #[since(version = "0.10.3")]
+    pub fn committed_log_id(&self) -> Option<&LogId<CLID>> {
+        self.committed().map(|entry| &entry.log_id)
+    }
+
+    /// Returns the log ID of the last seen membership, if any.
+    #[since(version = "0.10.3")]
+    pub fn effective_log_id(&self) -> Option<&LogId<CLID>> {
+        self.effective().map(|entry| &entry.log_id)
+    }
+
+    pub(crate) fn committed_membership(&self) -> Cow<'_, Mem> {
+        self.committed().map_or_else(|| Cow::Owned(Mem::default()), |entry| Cow::Borrowed(&entry.payload))
+    }
+
+    pub(crate) fn effective_membership(&self) -> Cow<'_, Mem> {
+        self.effective().map_or_else(|| Cow::Owned(Mem::default()), |entry| Cow::Borrowed(&entry.payload))
     }
 }
 
-impl<CLID, Mem> Validate for MembershipState<CLID, Mem>
+impl<CLID, Mem, T> Validate for MembershipState<CLID, Mem, T>
 where
     CLID: RaftCommittedLeaderId,
     Mem: RaftMembership,
+    T: RaftTimestamp,
 {
     fn validate(&self) -> Result<(), Box<dyn Error>> {
-        validit::less_equal!(self.committed.log_id(), self.effective.log_id());
-        validit::less_equal!(self.committed.log_id().index(), self.effective.log_id().index());
+        validit::less_equal!(self.committed_log_id(), self.effective_log_id());
+        validit::less_equal!(self.committed_log_id().index(), self.effective_log_id().index());
         Ok(())
     }
 }

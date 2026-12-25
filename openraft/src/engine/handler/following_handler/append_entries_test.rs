@@ -17,9 +17,9 @@ use crate::engine::testing::log_id;
 use crate::raft_state::IOId;
 use crate::raft_state::LogStateReader;
 use crate::raft_state::io_state::log_io_id::LogIOId;
+use crate::storage::AtLogPosition;
 use crate::testing::blank_ent;
 use crate::type_config::TypeConfigExt;
-use crate::type_config::alias::StoredMembershipOf;
 use crate::type_config::alias::VoteOf;
 use crate::utime::Leased;
 use crate::vote::raft_vote::RaftVoteExt;
@@ -43,8 +43,8 @@ fn eng() -> Engine<UTConfig> {
     eng.state.log_ids.append(log_id(1, 1, 1));
     eng.state.log_ids.append(log_id(2, 1, 3));
     eng.state.membership_state = MembershipState::new(
-        Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m01())),
-        Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(2, 1, 3)), m23())),
+        Some(Arc::new(AtLogPosition::new(log_id(1, 1, 1), m01()))),
+        Some(Arc::new(AtLogPosition::new(log_id(2, 1, 3), m23()))),
     );
     eng.state.server_state = eng.calc_server_state();
     eng

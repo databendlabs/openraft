@@ -55,7 +55,7 @@ fn test_initialize_single_node() -> anyhow::Result<()> {
         assert_eq!(Some(&log_id0), eng.state.last_log_id());
 
         assert_eq!(ServerState::Leader, eng.state.server_state);
-        assert_eq!(&m1(), eng.state.membership_state.effective().membership());
+        assert_eq!(&m1(), eng.state.membership_state.effective_membership().as_ref());
 
         // `RaftCore` responds once this I/O is flushed.
         assert_eq!(
@@ -108,7 +108,7 @@ fn test_initialize() -> anyhow::Result<()> {
         assert_eq!(Some(&log_id0), eng.state.last_log_id());
 
         assert_eq!(ServerState::Leader, eng.state.server_state);
-        assert_eq!(&m12(), eng.state.membership_state.effective().membership());
+        assert_eq!(&m12(), eng.state.membership_state.effective_membership().as_ref());
 
         // `RaftCore` responds once this I/O is flushed.
         assert_eq!(

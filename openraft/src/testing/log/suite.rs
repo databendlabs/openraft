@@ -19,7 +19,6 @@ use crate::RaftSnapshotBuilder;
 use crate::RaftTypeConfig;
 use crate::StorageError;
 use crate::errors::LeaderChanged;
-use crate::membership::StoredMembership;
 use crate::raft_state::LogStateReader;
 use crate::raft_state::RaftState;
 use crate::raft_state::io_state::io_id::IOId;
@@ -298,8 +297,8 @@ where
     pub async fn get_membership_initial(mut store: LS, mut sm: SM) -> Result<(), io::Error> {
         let mem_state = StorageHelper::new(&mut store, &mut sm).get_membership().await?;
 
-        assert_eq!(&StoredMembership::default(), mem_state.committed().as_ref());
-        assert_eq!(&StoredMembership::default(), mem_state.effective().as_ref());
+        assert!(mem_state.committed().is_none());
+        assert!(mem_state.effective().is_none());
 
         Ok(())
     }
@@ -313,8 +312,8 @@ where
 
             let mem_state = StorageHelper::new(&mut store, &mut sm).get_membership().await?;
 
-            assert_eq!(&StoredMembership::default(), mem_state.committed().as_ref());
-            assert_eq!(&voters::<C>(btreeset! {1,2,3}), mem_state.effective().membership());
+            assert!(mem_state.committed().is_none());
+            assert_eq!(&voters::<C>(btreeset! {1,2,3}), &mem_state.effective().unwrap().payload);
         }
 
         Ok(())
@@ -331,8 +330,8 @@ where
 
             let mem_state = StorageHelper::new(&mut store, &mut sm).get_membership().await?;
 
-            assert_eq!(&voters::<C>(btreeset! {3,4,5}), mem_state.committed().membership());
-            assert_eq!(&voters::<C>(btreeset! {3,4,5}), mem_state.effective().membership());
+            assert_eq!(&voters::<C>(btreeset! {3,4,5}), &mem_state.committed().unwrap().payload);
+            assert_eq!(&voters::<C>(btreeset! {3,4,5}), &mem_state.effective().unwrap().payload);
         }
         Ok(())
     }
@@ -359,8 +358,8 @@ where
 
             let mem_state = StorageHelper::new(&mut store, &mut sm).get_membership().await?;
 
-            assert_eq!(&voters::<C>(btreeset! {3,4,5}), mem_state.committed().membership());
-            assert_eq!(&voters::<C>(btreeset! {3,4,5}), mem_state.effective().membership());
+            assert_eq!(&voters::<C>(btreeset! {3,4,5}), &mem_state.committed().unwrap().payload);
+            assert_eq!(&voters::<C>(btreeset! {3,4,5}), &mem_state.effective().unwrap().payload);
         }
         Ok(())
     }
@@ -383,8 +382,8 @@ where
 
             let mem_state = StorageHelper::new(&mut store, &mut sm).get_membership().await?;
 
-            assert_eq!(&voters::<C>(btreeset! {3,4,5}), mem_state.committed().membership());
-            assert_eq!(&voters::<C>(btreeset! {7,8,9}), mem_state.effective().membership());
+            assert_eq!(&voters::<C>(btreeset! {3,4,5}), &mem_state.committed().unwrap().payload);
+            assert_eq!(&voters::<C>(btreeset! {7,8,9}), &mem_state.effective().unwrap().payload);
         }
         Ok(())
     }
@@ -409,8 +408,8 @@ where
 
             let mem_state = StorageHelper::new(&mut store, &mut sm).get_membership().await?;
 
-            assert_eq!(&voters::<C>(btreeset! {7,8,9}), mem_state.committed().membership());
-            assert_eq!(&voters::<C>(btreeset! {10,11}), mem_state.effective().membership());
+            assert_eq!(&voters::<C>(btreeset! {7,8,9}), &mem_state.committed().unwrap().payload);
+            assert_eq!(&voters::<C>(btreeset! {10,11}), &mem_state.effective().unwrap().payload);
         }
 
         Ok(())
@@ -493,7 +492,7 @@ where
 
             assert_eq!(
                 &voters::<C>(btreeset! {3,4,5}),
-                initial.membership_state.effective().membership(),
+                &initial.membership_state.effective().unwrap().payload,
             );
         }
 
@@ -522,7 +521,7 @@ where
 
             assert_eq!(
                 &voters::<C>(btreeset! {3,4,5}),
-                initial.membership_state.effective().membership(),
+                &initial.membership_state.effective().unwrap().payload,
             );
         }
 
@@ -552,7 +551,7 @@ where
 
             assert_eq!(
                 &voters::<C>(btreeset! {1,2,3}),
-                initial.membership_state.effective().membership(),
+                &initial.membership_state.effective().unwrap().payload,
             );
         }
 
@@ -1005,14 +1004,14 @@ where
             assert_eq!(Some(&log_id_0::<C>(1, 80)), initial.last_log_id());
             assert_eq!(Some(&log_id_0::<C>(1, 1)), initial.last_purged_log_id());
 
-            let committed = StoredMembershipOf::<C>::new(Some(log_id_0::<C>(1, 72)), voters::<C>(btreeset! {1,2,3}));
-            let effective = StoredMembershipOf::<C>::new(Some(log_id_0::<C>(1, 78)), voters::<C>(btreeset! {4,5,6}));
+            let committed = AtLogPositionOf::<C, _>::new(log_id_0::<C>(1, 72), voters::<C>(btreeset! {1,2,3}));
+            let effective = AtLogPositionOf::<C, _>::new(log_id_0::<C>(1, 78), voters::<C>(btreeset! {4,5,6}));
             assert_eq!(
-                &committed,
-                initial.membership_state.committed().as_ref(),
+                Some(&committed),
+                initial.membership_state.committed(),
                 "the membership log in the partial chunk is applied"
             );
-            assert_eq!(&effective, initial.membership_state.effective().as_ref());
+            assert_eq!(Some(&effective), initial.membership_state.effective());
         }
 
         Ok(())
@@ -1075,13 +1074,13 @@ where
             assert_eq!(Some(&log_id_0::<C>(1, applied)), initial.snapshot_last_log_id());
             assert_eq!(vec![log_id_0::<C>(1, last)], initial.log_ids.key_log_ids());
 
-            let membership = StoredMembershipOf::<C>::new(Some(log_id_0::<C>(1, last)), voters::<C>(btreeset! {4,5,6}));
+            let membership = AtLogPositionOf::<C, _>::new(log_id_0::<C>(1, last), voters::<C>(btreeset! {4,5,6}));
             assert_eq!(
-                &membership,
-                initial.membership_state.committed().as_ref(),
+                Some(&membership),
+                initial.membership_state.committed(),
                 "the replayed membership log is applied"
             );
-            assert_eq!(&membership, initial.membership_state.effective().as_ref());
+            assert_eq!(Some(&membership), initial.membership_state.effective());
 
             // `Engine::startup()` validates the same state.
             validit::Validate::validate(&initial).map_err(|e| io::Error::other(e.to_string()))?;
@@ -1692,9 +1691,9 @@ where
             let mut b = sm.try_create_snapshot_builder(true).await.unwrap();
             let snap = b.build_snapshot().await?;
             let meta = snap.meta;
-            assert_eq!(Some(log_id_0::<C>(0, 0)), meta.last_log_id);
-            assert_eq!(&Some(log_id_0::<C>(0, 0)), meta.last_membership.log_id());
-            assert_eq!(&voters::<C>(btreeset! {1,2}), meta.last_membership.membership());
+            assert_eq!(Some(log_id_0::<C>(0, 0)), meta.last_log_id().cloned());
+            assert_eq!(&Some(log_id_0::<C>(0, 0)), meta.stored_membership().log_id());
+            assert_eq!(&voters::<C>(btreeset! {1,2}), meta.stored_membership().membership());
         }
 
         tracing::info!("--- one app log, one membership log");
@@ -1708,9 +1707,9 @@ where
             let mut b = sm.try_create_snapshot_builder(true).await.unwrap();
             let snap = b.build_snapshot().await?;
             let meta = snap.meta;
-            assert_eq!(Some(log_id_0::<C>(2, 2)), meta.last_log_id);
-            assert_eq!(&Some(log_id_0::<C>(2, 2)), meta.last_membership.log_id());
-            assert_eq!(&voters::<C>(btreeset! {3,4}), meta.last_membership.membership());
+            assert_eq!(Some(log_id_0::<C>(2, 2)), meta.last_log_id().cloned());
+            assert_eq!(&Some(log_id_0::<C>(2, 2)), meta.stored_membership().log_id());
+            assert_eq!(&voters::<C>(btreeset! {3,4}), meta.stored_membership().membership());
         }
 
         Ok(())
@@ -1800,11 +1799,13 @@ where
         tracing::info!("--- build and get snapshot on leader state machine");
         let ss1 = sm_l.try_create_snapshot_builder(true).await.unwrap().build_snapshot().await?;
         assert_eq!(
-            ss1.meta.last_log_id, snapshot_last_log_id,
+            ss1.meta.last_log_id().cloned(),
+            snapshot_last_log_id,
             "built snapshot has wrong last log id"
         );
         assert_eq!(
-            ss1.meta.last_membership, snapshot_last_membership,
+            ss1.meta.stored_membership(),
+            snapshot_last_membership,
             "built snapshot has wrong last membership"
         );
         let ss1_cur = sm_l.get_current_snapshot().await?.expect("uninitialized snapshot");

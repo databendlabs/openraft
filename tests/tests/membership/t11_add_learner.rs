@@ -120,7 +120,8 @@ async fn add_learner_basic() -> Result<()> {
         router.wait(&0).applied_index(Some(log_index), "commit re-adding node-1 log").await?;
 
         let metrics = router.get_raft_handle(&0)?.metrics().borrow_watched().clone();
-        let node_ids = metrics.membership_config.membership().nodes().map(|x| *x.0).collect::<Vec<_>>();
+        let membership = &metrics.membership.last.as_ref().unwrap().payload;
+        let node_ids = membership.nodes().map(|(id, _)| *id).collect::<Vec<_>>();
         assert_eq!(vec![0, 1], node_ids);
     }
 
@@ -235,7 +236,7 @@ async fn add_learner_preserves_committed_joint_membership() -> Result<()> {
             assert_eq!(Some(&expected), response.membership.as_ref());
             let metrics = router.wait(&0).applied_index(Some(log_index), "add learner applied").await?;
             assert_eq!(Some(log_index), metrics.last_log_index);
-            assert_eq!(&expected, metrics.membership_config.membership());
+            assert_eq!(expected, metrics.membership.last.as_ref().unwrap().payload);
             router.wait(&node_id).applied_index(Some(log_index), "new learner catches up").await?;
         }
     }
@@ -256,7 +257,7 @@ async fn add_learner_preserves_committed_joint_membership() -> Result<()> {
             assert_eq!(Some(&expected), response.membership.as_ref());
             let metrics = router.wait(&0).applied_index(Some(log_index), "re-add applied").await?;
             assert_eq!(Some(log_index), metrics.last_log_index);
-            assert_eq!(&expected, metrics.membership_config.membership());
+            assert_eq!(expected, metrics.membership.last.as_ref().unwrap().payload);
         }
     }
 
@@ -288,7 +289,12 @@ async fn add_learner_with_set_nodes() -> Result<()> {
         router
             .wait(&0)
             .metrics(
-                |m| m.membership_config.membership().nodes().map(|x| *x.0).collect::<Vec<_>>() == vec![0, 1, 2, 4],
+                |m| {
+                    m.membership
+                        .last
+                        .as_ref()
+                        .is_some_and(|entry| entry.payload.nodes().map(|(id, _)| *id).eq([0, 1, 2, 4]))
+                },
                 "set node 2 and 4",
             )
             .await?;
@@ -422,12 +428,12 @@ async fn check_learner_after_leader_transferred() -> Result<()> {
 
         assert_eq!(
             &Membership::new_with_defaults(vec![btreeset! {1,3,4}], btreeset! {2}),
-            m.committed().membership(),
+            &m.committed().unwrap().payload,
             "membership should be overridden by the snapshot"
         );
         assert_eq!(
             &Membership::new_with_defaults(vec![btreeset! {1,3,4}], btreeset! {2}),
-            m.effective().membership(),
+            &m.effective().unwrap().payload,
             "membership should be overridden by the snapshot"
         );
     }

@@ -118,11 +118,11 @@ async fn snapshot_delete_conflicting_logs() -> Result<()> {
             tracing::info!("got membership of node-1: {:?}", m);
             assert_eq!(
                 &Membership::new_with_defaults(vec![btreeset! {2,3}], []),
-                m.committed().membership()
+                &m.committed().unwrap().payload
             );
             assert_eq!(
                 &Membership::new_with_defaults(vec![btreeset! {4,5}], []),
-                m.effective().membership()
+                &m.effective().unwrap().payload
             );
         }
     }
@@ -158,12 +158,12 @@ async fn snapshot_delete_conflicting_logs() -> Result<()> {
         tracing::info!("got membership of node-1: {:?}", m);
         assert_eq!(
             &Membership::new_with_defaults(vec![btreeset! {0}], []),
-            m.committed().membership(),
+            &m.committed().unwrap().payload,
             "membership should be overridden by the snapshot"
         );
         assert_eq!(
             &Membership::new_with_defaults(vec![btreeset! {0}], []),
-            m.effective().membership(),
+            &m.effective().unwrap().payload,
             "conflicting effective membership does not have to be clear"
         );
 

@@ -13,11 +13,11 @@ use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
 use crate::errors::PreconditionFailed;
 use crate::raft::Precondition;
+use crate::storage::AtLogPosition;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::CommittedLeaderIdOf;
 use crate::type_config::alias::LeaderIdOf;
 use crate::type_config::alias::LogIdOf;
-use crate::type_config::alias::StoredMembershipOf;
 use crate::type_config::alias::VoteOf;
 use crate::utime::Leased;
 use crate::vote::RaftLeaderIdExt;
@@ -34,7 +34,7 @@ fn state(
     membership_log_id: Option<LogIdOf<UTConfig>>,
 ) -> RaftState<UTConfig> {
     let membership = Membership::<u64, ()>::new_with_defaults(vec![btreeset! {1,2}], []);
-    let stored = Arc::new(StoredMembershipOf::<UTConfig>::new(membership_log_id, membership));
+    let stored = membership_log_id.map(|log_id| Arc::new(AtLogPosition::new(log_id, membership)));
 
     RaftState::<UTConfig> {
         vote: Leased::new(UTConfig::<()>::now(), Duration::from_millis(500), vote),
@@ -53,8 +53,8 @@ fn state_with_uncommitted_membership() -> RaftState<UTConfig> {
     let mut st = state(Vote::new_committed(1, 2), vec![log_id(1, 2, 3)], Some(log_id(1, 2, 3)));
     st.apply_progress_mut().accept(log_id(1, 2, 1));
     st.membership_state = MembershipState::new(
-        Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 2, 1)), committed)),
-        Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 2, 3)), effective)),
+        Some(Arc::new(AtLogPosition::new(log_id(1, 2, 1), committed))),
+        Some(Arc::new(AtLogPosition::new(log_id(1, 2, 3), effective))),
     );
     st.validate().expect("the fixture state must be valid");
     st

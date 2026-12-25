@@ -70,18 +70,15 @@ async fn snapshot_restores_validated_archive_handles() -> anyhow::Result<()> {
         let data = restored.get("key").await.unwrap();
         assert_eq!("snapshot value", data.archived().value.as_str());
         let applied = restored.applied_state().await?;
-        assert_eq!(meta.last_log_id, applied.last_applied.map(|entry| entry.log_id));
-        assert_eq!(
-            meta.last_membership.clone().try_into_entry(Default::default())?,
-            applied.last_membership
-        );
+        assert_eq!(meta.last_log(), applied.last_applied.as_ref());
+        assert_eq!(meta.last_membership(), applied.last_membership.as_ref());
         let retained: Snapshot = restored.get_current_snapshot().await?.unwrap();
         assert_eq!(meta, retained.meta);
         (meta, data, retained)
     };
 
     tracing::info!(
-        last_log_id = ?meta.last_log_id,
+        last_log_id = ?meta.last_log_id().cloned(),
         "forward the retained snapshot to a second fresh state machine"
     );
     {
@@ -91,11 +88,8 @@ async fn snapshot_restores_validated_archive_handles() -> anyhow::Result<()> {
         assert_eq!(data.bytes(), forwarded_data.bytes());
         assert_eq!("snapshot value", forwarded_data.archived().value.as_str());
         let applied = forwarded.applied_state().await?;
-        assert_eq!(meta.last_log_id, applied.last_applied.map(|entry| entry.log_id));
-        assert_eq!(
-            meta.last_membership.try_into_entry(Default::default())?,
-            applied.last_membership
-        );
+        assert_eq!(meta.last_log(), applied.last_applied.as_ref());
+        assert_eq!(meta.last_membership(), applied.last_membership.as_ref());
     }
     cluster.shutdown().await
 }

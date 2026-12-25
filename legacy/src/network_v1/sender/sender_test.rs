@@ -23,11 +23,11 @@ use openraft::raft::AppendEntriesRequest;
 use openraft::raft::SnapshotResponse;
 use openraft::raft::VoteRequest;
 use openraft::raft::VoteResponse;
+use openraft::storage::AtLogPosition;
 use openraft::testing::log_id;
 use openraft::type_config::TypeConfigExt;
 use openraft::type_config::alias::SnapshotMetaOf;
 use openraft::type_config::alias::SnapshotOf;
-use openraft::type_config::alias::StoredMembershipOf;
 use openraft::type_config::alias::VoteOf;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncSeek;
@@ -152,11 +152,7 @@ where
 {
     let vote = VoteOf::<C>::new_committed(1, 1);
     let snapshot = SnapshotOf::<C, TestSource> {
-        meta: SnapshotMetaOf::<C> {
-            last_log_id: Some(log_id::<C>(1, 1, 5)),
-            last_membership: StoredMembershipOf::<C>::default(),
-            last_timestamp: Default::default(),
-        },
+        meta: SnapshotMetaOf::<C>::new(Some(AtLogPosition::new(log_id::<C>(1, 1, 5), ())), None),
         snapshot: source,
     };
 
@@ -184,11 +180,7 @@ fn full_snapshot_without_chunk_size_hint_uses_default_chunk_size() {
 
     C::run(async {
         let vote = VoteOf::<C>::new_committed(1, 1);
-        let meta = SnapshotMetaOf::<C> {
-            last_log_id: Some(log_id::<C>(1, 1, 5)),
-            last_membership: StoredMembershipOf::<C>::default(),
-            last_timestamp: Default::default(),
-        };
+        let meta = SnapshotMetaOf::<C>::new(Some(AtLogPosition::new(log_id::<C>(1, 1, 5), ())), None);
         // One byte more than a chunk, so that the snapshot takes a full chunk and a final one.
         let bytes: Vec<u8> = (0..=DEFAULT_SNAPSHOT_CHUNK_SIZE).map(|i| i as u8).collect();
         let snapshot = SnapshotOf::<C, Cursor<Vec<u8>>> {
