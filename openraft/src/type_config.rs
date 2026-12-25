@@ -153,20 +153,20 @@ pub trait RaftTypeConfig:
     #[since(version = "0.10.0")]
     type MembershipEdit: RaftMembershipEdit<Self::Membership>;
 
-    /// The timestamp type that log entries can carry.
+    /// The timestamp type that log entries carry, in [`Entry::timestamp`].
     ///
     /// [`SnapshotMeta::last_timestamp`] records the greatest timestamp of the entries a snapshot
-    /// includes. A config whose entries store timestamps, through [`Timestamped`], sets it to
-    /// their timestamp type, as [`UnstartedRaft::with_timestamp_source()`] requires.
-    /// [`declare_raft_types!`](crate::declare_raft_types) defaults it to
-    /// [`NoTimestamp`](crate::impls::NoTimestamp), which holds no time.
+    /// includes. [`declare_raft_types!`](crate::declare_raft_types) defaults it to
+    /// [`NoTimestamp`](crate::impls::NoTimestamp), which holds no time. To stamp entries, set it to
+    /// a timestamp type, such as `u64` milliseconds, and install a source of that type with
+    /// [`UnstartedRaft::with_timestamp_source()`].
     ///
     /// # Changing it on a running cluster
     ///
     /// Changing it from `NoTimestamp` changes the serialized form of what nodes store and send to
     /// each other:
     ///
-    /// - log entries, whose payload gains the timestamp;
+    /// - log entries, which gain the timestamp;
     /// - [`SnapshotMeta`], which gains a fourth field, `last_timestamp`, wherever the state machine
     ///   stores it and the network sends it, the chunked v1 protocol of `openraft-legacy` included.
     ///
@@ -178,8 +178,8 @@ pub trait RaftTypeConfig:
     /// No behavior changes until a node installs a [`TimestampSource`], so once the codecs read
     /// both forms, the switch can be two rolling upgrades:
     ///
-    /// 1. Upgrade every node to the new timestamp type and payload, without a source. Every entry
-    ///    carries the default timestamp, so the state machine sees no timestamp.
+    /// 1. Upgrade every node to the new timestamp type, without a source. Every entry carries the
+    ///    default timestamp, so the state machine sees no timestamp.
     /// 2. Restart each node with [`UnstartedRaft::with_timestamp_source()`]. Until every node has a
     ///    source, timestamps in the log can decrease: a leader without one writes the default, and
     ///    a node that starts on a log ending in such an entry does not know the greatest timestamp
@@ -189,7 +189,7 @@ pub trait RaftTypeConfig:
     /// [Entry timestamps]: crate::docs::data::entry_timestamp
     /// [`TimestampSource`]: crate::timestamp::TimestampSource
     /// [`SnapshotMeta::last_timestamp`]: crate::storage::SnapshotMeta::last_timestamp
-    /// [`Timestamped`]: crate::timestamp::Timestamped
+    /// [`Entry::timestamp`]: crate::impls::Entry::timestamp
     /// [`UnstartedRaft::with_timestamp_source()`]: crate::UnstartedRaft::with_timestamp_source
     #[since(version = "0.10.3")]
     type Timestamp: RaftTimestamp;
@@ -298,11 +298,14 @@ pub mod alias {
     pub type QuorumSetOf<C> = <MembershipOf<C> as RaftMembership>::QuorumSet;
     #[since(version = "0.10.0")]
     pub type PayloadOf<C> = <C as RaftTypeConfig>::Payload;
-    /// The log entry of `C`: an [`Entry`](crate::impls::Entry) of the configured payload.
-    #[since(version = "0.10.3", change = "name `Entry<CommittedLeaderIdOf<C>, PayloadOf<C>>`")]
-    pub type EntryOf<C> = crate::impls::Entry<CommittedLeaderIdOf<C>, PayloadOf<C>>;
-    /// The timestamp type of `C`, which a payload that implements
-    /// [`Timestamped`](crate::timestamp::Timestamped) must store for its entries to get stamped.
+    /// The log entry of `C`: an [`Entry`](crate::impls::Entry) of the configured payload and
+    /// timestamp type.
+    #[since(
+        version = "0.10.3",
+        change = "name `Entry<CommittedLeaderIdOf<C>, PayloadOf<C>, TimestampOf<C>>`"
+    )]
+    pub type EntryOf<C> = crate::impls::Entry<CommittedLeaderIdOf<C>, PayloadOf<C>, TimestampOf<C>>;
+    /// The timestamp type of `C`, which the `timestamp` field of each entry holds.
     #[since(version = "0.10.3")]
     pub type TimestampOf<C> = <C as RaftTypeConfig>::Timestamp;
     pub type SnapshotDataOf<C, SM> = <SM as RaftStateMachine<C>>::SnapshotData;

@@ -1,4 +1,3 @@
-use std::fmt;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -14,14 +13,12 @@ use crate::core::ServerState;
 use crate::declare_raft_types;
 use crate::engine::Command;
 use crate::engine::Engine;
-use crate::engine::EntryStamper;
-use crate::engine::Stamper;
+use crate::engine::LogClock;
 use crate::engine::testing::log_id;
-use crate::entry::RaftPayload;
+use crate::impls::EntryPayload;
 use crate::raft::LogSegment;
 use crate::raft_state::LogStateReader;
 use crate::timestamp::TimestampSource;
-use crate::timestamp::Timestamped;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::LogIdOf;
@@ -30,63 +27,12 @@ use crate::type_config::alias::SnapshotOf;
 use crate::type_config::alias::StoredMembershipOf;
 use crate::utime::Leased;
 
-/// A payload that stores normal data, a membership and a `u64` timestamp.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
-struct StampedPayload {
-    normal: Option<u64>,
-    membership: Option<Membership<u64, ()>>,
-    timestamp: u64,
-}
-
-impl fmt::Display for StampedPayload {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "normal={:?}, timestamp={:?}", self.normal, self.timestamp)
-    }
-}
-
-impl RaftPayload for StampedPayload {
-    type D = u64;
-    type Membership = Membership<u64, ()>;
-
-    fn blank() -> Self {
-        Self::default()
-    }
-
-    fn with_normal(mut self, data: u64) -> Self {
-        self.normal = Some(data);
-        self
-    }
-
-    fn with_membership(mut self, membership: Membership<u64, ()>) -> Self {
-        self.membership = Some(membership);
-        self
-    }
-
-    fn get_membership(&self) -> Option<Membership<u64, ()>> {
-        self.membership.clone()
-    }
-}
-
-impl Timestamped for StampedPayload {
-    type Timestamp = u64;
-
-    fn set_timestamp(&mut self, timestamp: u64) {
-        self.timestamp = timestamp;
-    }
-
-    fn get_timestamp(&self) -> u64 {
-        self.timestamp
-    }
-}
-
 declare_raft_types!(
     TsConfig:
         D = u64,
         R = (),
         Node = (),
         Timestamp = u64,
-        Payload = StampedPayload,
         // The default runtime exists only with the `tokio-rt` feature.
         AsyncRuntime = TokioRuntime,
 );
@@ -115,7 +61,7 @@ impl Clock {
     }
 
     fn install(&self, eng: &mut Engine<TsConfig>) {
-        eng.stamper = Some(Box::new(Stamper::<TsConfig, _>::new(self.clone())));
+        eng.log_clock = Some(LogClock::new(self.clone()));
     }
 }
 
@@ -137,7 +83,7 @@ fn m1() -> Membership<u64, ()> {
 /// An entry of normal data, stamped with `timestamp`.
 fn stamped(log_id: LogIdOf<TsConfig>, timestamp: u64) -> EntryOf<TsConfig> {
     let mut entry = EntryOf::<TsConfig>::new_normal(log_id, 0);
-    entry.payload.set_timestamp(timestamp);
+    entry.timestamp = timestamp;
     entry
 }
 
@@ -145,9 +91,7 @@ fn stamped(log_id: LogIdOf<TsConfig>, timestamp: u64) -> EntryOf<TsConfig> {
 fn take_appended_timestamps(eng: &mut Engine<TsConfig>) -> Vec<Vec<u64>> {
     let commands = eng.output.take_commands();
     let appended = commands.into_iter().filter_map(|command| match command {
-        Command::AppendEntries { entries, .. } => {
-            Some(entries.into_iter().map(|e| e.payload.get_timestamp()).collect())
-        }
+        Command::AppendEntries { entries, .. } => Some(entries.into_iter().map(|e| e.timestamp).collect()),
         _ => None,
     });
     appended.collect()
@@ -198,9 +142,9 @@ fn test_leader_reads_the_clock_once_per_batch() -> anyhow::Result<()> {
     tracing::info!("--- the first entry of a batch gets now(), and each later entry next() of the previous one");
     {
         eng.try_leader_handler()?.leader_append_entries([
-            StampedPayload::normal(1),
-            StampedPayload::normal(2),
-            StampedPayload::normal(3),
+            EntryPayload::Normal(1),
+            EntryPayload::Normal(2),
+            EntryPayload::Normal(3),
         ]);
 
         let want = vec![vec![1_000, 1_001, 1_002]];
@@ -211,7 +155,7 @@ fn test_leader_reads_the_clock_once_per_batch() -> anyhow::Result<()> {
     tracing::info!("--- the next batch gets the batch's last timestamp as last, and now() may equal it");
     {
         clock.set(1_002);
-        eng.try_leader_handler()?.leader_append_entries([StampedPayload::blank()]);
+        eng.try_leader_handler()?.leader_append_entries([EntryPayload::Blank]);
 
         assert_eq!(vec![vec![1_002]], take_appended_timestamps(&mut eng));
         assert_eq!(vec![0, 1_002], clock.lasts());
@@ -220,9 +164,9 @@ fn test_leader_reads_the_clock_once_per_batch() -> anyhow::Result<()> {
     tracing::info!("--- a greater reading becomes last");
     {
         clock.set(1_100);
-        eng.try_leader_handler()?.leader_append_entries([StampedPayload::blank()]);
+        eng.try_leader_handler()?.leader_append_entries([EntryPayload::Blank]);
         clock.set(1_200);
-        eng.try_leader_handler()?.leader_append_entries([StampedPayload::blank()]);
+        eng.try_leader_handler()?.leader_append_entries([EntryPayload::Blank]);
 
         assert_eq!(vec![vec![1_100], vec![1_200]], take_appended_timestamps(&mut eng));
         assert_eq!(vec![0, 1_002, 1_002, 1_100], clock.lasts());
@@ -239,9 +183,9 @@ fn test_a_reading_less_than_last_panics_in_debug_builds() {
     let mut eng = leader_eng();
     clock.install(&mut eng);
 
-    eng.try_leader_handler().unwrap().leader_append_entries([StampedPayload::blank()]);
+    eng.try_leader_handler().unwrap().leader_append_entries([EntryPayload::Blank]);
     clock.set(900);
-    eng.try_leader_handler().unwrap().leader_append_entries([StampedPayload::blank()]);
+    eng.try_leader_handler().unwrap().leader_append_entries([EntryPayload::Blank]);
 }
 
 #[test]
@@ -251,9 +195,9 @@ fn test_a_reading_less_than_last_is_replaced_by_last_in_release_builds() -> anyh
     let mut eng = leader_eng();
     clock.install(&mut eng);
 
-    eng.try_leader_handler()?.leader_append_entries([StampedPayload::blank()]);
+    eng.try_leader_handler()?.leader_append_entries([EntryPayload::Blank]);
     clock.set(900);
-    eng.try_leader_handler()?.leader_append_entries([StampedPayload::blank()]);
+    eng.try_leader_handler()?.leader_append_entries([EntryPayload::Blank]);
 
     assert_eq!(vec![vec![1_000], vec![1_000]], take_appended_timestamps(&mut eng));
     Ok(())
@@ -276,10 +220,10 @@ impl TimestampSource<u64> for UniqueClock {
 #[test]
 fn test_a_source_can_make_timestamps_unique_across_batches() -> anyhow::Result<()> {
     let mut eng = leader_eng();
-    eng.stamper = Some(Box::new(Stamper::<TsConfig, _>::new(UniqueClock(1_000))));
+    eng.log_clock = Some(LogClock::new(UniqueClock(1_000)));
 
-    eng.try_leader_handler()?.leader_append_entries([StampedPayload::blank(), StampedPayload::blank()]);
-    eng.try_leader_handler()?.leader_append_entries([StampedPayload::blank()]);
+    eng.try_leader_handler()?.leader_append_entries([EntryPayload::Blank, EntryPayload::Blank]);
+    eng.try_leader_handler()?.leader_append_entries([EntryPayload::Blank]);
 
     let want = vec![vec![1_000, 1_001], vec![1_002]];
     assert_eq!(want, take_appended_timestamps(&mut eng), "the clock has not moved");
@@ -304,9 +248,9 @@ impl TimestampSource<u64> for RepeatingNext {
 #[should_panic(expected = "TimestampSource::next() returned 1000, not greater than the previous timestamp 1000")]
 fn test_a_next_not_greater_than_the_previous_timestamp_panics_in_debug_builds() {
     let mut eng = leader_eng();
-    eng.stamper = Some(Box::new(Stamper::<TsConfig, _>::new(RepeatingNext)));
+    eng.log_clock = Some(LogClock::new(RepeatingNext));
 
-    let payloads = [StampedPayload::blank(), StampedPayload::blank()];
+    let payloads = [EntryPayload::Blank, EntryPayload::Blank];
     eng.try_leader_handler().unwrap().leader_append_entries(payloads);
 }
 
@@ -314,9 +258,9 @@ fn test_a_next_not_greater_than_the_previous_timestamp_panics_in_debug_builds() 
 #[cfg(not(debug_assertions))]
 fn test_a_next_not_greater_than_the_previous_timestamp_does_not_decrease_in_release_builds() -> anyhow::Result<()> {
     let mut eng = leader_eng();
-    eng.stamper = Some(Box::new(Stamper::<TsConfig, _>::new(RepeatingNext)));
+    eng.log_clock = Some(LogClock::new(RepeatingNext));
 
-    let payloads = [StampedPayload::blank(), StampedPayload::blank()];
+    let payloads = [EntryPayload::Blank, EntryPayload::Blank];
     eng.try_leader_handler()?.leader_append_entries(payloads);
 
     assert_eq!(vec![vec![1_000, 1_000]], take_appended_timestamps(&mut eng));
@@ -364,15 +308,14 @@ fn test_initial_entry_and_blank_entry_of_a_new_leader_are_stamped() -> anyhow::R
 
 #[test]
 fn test_follower_raises_last_from_received_entries() -> anyhow::Result<()> {
-    // Each phase reads `last` from the next `now()` call, by stamping an entry as the first of a
-    // batch. The clock is set to the expected `last` first, because `stamp_first()` asserts that
-    // `now()` returns at least `last`.
+    // Each phase reads `last` from the next `now()` call, as the first entry of a batch does. The
+    // clock is set to the expected `last` first, because `LogClock::now()` asserts that `now()`
+    // returns at least `last`.
     let clock = Clock::at(30);
     let mut eng = follower_eng();
     clock.install(&mut eng);
     let read_last = |eng: &mut Engine<TsConfig>| {
-        let mut entry = EntryOf::<TsConfig>::new_blank(log_id(9, 1, 9));
-        eng.stamper.as_mut().unwrap().stamp_first(&mut entry);
+        eng.log_clock.as_mut().unwrap().now();
     };
 
     tracing::info!("--- re-sent entries that the follower already holds raise last to their last entry");
@@ -420,8 +363,7 @@ fn test_follower_raises_last_from_received_entries() -> anyhow::Result<()> {
 fn test_without_a_source_entries_carry_no_timestamp() -> anyhow::Result<()> {
     let mut eng = leader_eng();
 
-    eng.try_leader_handler()?
-        .leader_append_entries([StampedPayload::normal(1), StampedPayload::blank()]);
+    eng.try_leader_handler()?.leader_append_entries([EntryPayload::Normal(1), EntryPayload::Blank]);
 
     assert_eq!(vec![vec![0, 0]], take_appended_timestamps(&mut eng));
     Ok(())
@@ -448,7 +390,7 @@ impl MaxClock {
     }
 
     fn install(&self, eng: &mut Engine<TsConfig>) {
-        eng.stamper = Some(Box::new(Stamper::<TsConfig, _>::new(self.clone())));
+        eng.log_clock = Some(LogClock::new(self.clone()));
     }
 }
 
@@ -463,11 +405,9 @@ impl TimestampSource<u64> for MaxClock {
     }
 }
 
-/// Stamp an entry as the first of a batch, as a leader does, and return its timestamp.
+/// Return the timestamp of the first entry of a batch, as a leader stamps it.
 fn stamp_one(eng: &mut Engine<TsConfig>) -> u64 {
-    let mut entry = EntryOf::<TsConfig>::new_blank(log_id(9, 1, 9));
-    eng.stamper.as_mut().unwrap().stamp_first(&mut entry);
-    entry.payload.get_timestamp()
+    eng.log_clock.as_mut().unwrap().now()
 }
 
 /// The metadata of a snapshot that includes the log up to `last_log_id`.
@@ -567,13 +507,12 @@ fn test_an_entry_without_a_timestamp_ends_the_order_check() -> anyhow::Result<()
     Ok(())
 }
 
-/// `Debug` of a stamper shows the last timestamp it gave out.
+/// `Debug` of a log clock shows the last timestamp it gave out.
 #[test]
-fn test_stamper_debug_shows_the_last_timestamp() {
-    let mut stamper = Stamper::<TsConfig, _>::new(Clock::at(5));
-    assert_eq!("Stamper { last: 0, .. }", format!("{:?}", stamper));
+fn test_log_clock_debug_shows_the_last_timestamp() {
+    let mut clock = LogClock::<TsConfig>::new(Clock::at(5));
+    assert_eq!("LogClock { last: 0, .. }", format!("{:?}", clock));
 
-    let mut entry = stamped(log_id(1, 1, 1), 0);
-    stamper.stamp_first(&mut entry);
-    assert_eq!("Stamper { last: 5, .. }", format!("{:?}", stamper));
+    clock.now();
+    assert_eq!("LogClock { last: 5, .. }", format!("{:?}", clock));
 }

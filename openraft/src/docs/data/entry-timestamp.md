@@ -17,24 +17,26 @@ sent data: the application's codecs must read both forms.
 
 What changes:
 
-- **Log entries**, in the WAL and in `AppendEntries` requests: the payload gains a timestamp
-  field. The default [`EntryPayload`] stores none, so a config that uses it switches to a payload
-  type of its own, which must also read the records that `EntryPayload` wrote.
+- **Log entries**, in the WAL and in `AppendEntries` requests: each [`Entry`] gains a `timestamp`
+  field, written after the payload.
 - **[`SnapshotMeta`]**, wherever the state machine stores it and the network sends it: with a
   timestamp type other than [`NoTimestamp`], it gains a fourth field, `last_timestamp`. So does
   `openraft_legacy::network_v1::SnapshotMeta`, the metadata of the chunked v1 snapshot protocol.
 - **The state machine's own data and snapshots**, if it stores the log time described in
   [Reading timestamps](#reading-timestamps).
 
-Whether a codec reads both forms depends on the format:
+Whether a codec reads both forms depends on the format. [`Entry`] and [`SnapshotMeta`] write the
+timestamp last and read a record without it as the default:
 
-- A format that names its fields, such as JSON or RON, can read both. A reader with the field
-  reads a record without it as the default, if the field is `#[serde(default)]`, and a reader
-  without the field skips it, unless it denies unknown fields. [`SnapshotMeta`] does both.
-- A positional format, such as bincode, postcard or `rmp_serde::to_vec`, reads neither. A new
-  reader expects a timestamp that an old record lacks, and an old reader leaves the timestamp's
-  bytes unread. Either fails, or, in a record nested in a larger one, reads the fields that follow
-  from the wrong bytes without an error.
+- A format that names its fields, such as JSON or RON, reads both. A reader without timestamps
+  skips the field, unless it denies unknown fields.
+- A positional format that records the field count, such as `rmp_serde::to_vec`, reads a record
+  without the timestamp as the default, but a reader without timestamps fails on a record with
+  one.
+- A positional format without the count, such as bincode or postcard, reads neither. A new reader
+  expects a timestamp that an old record lacks, and an old reader leaves the timestamp's bytes
+  unread. Either fails, or, in a record nested in a larger one, reads the fields that follow from
+  the wrong bytes without an error.
 - Rolling back to a version without timestamps meets the same problems.
 
 ## Switching a running cluster
@@ -43,8 +45,8 @@ Nodes of both forms run at once during a rolling upgrade, so switch in steps:
 
 1. With a positional format, first upgrade every node to codecs that read both forms while still
    writing the old one, for example with a version prefix that no old record starts with.
-2. Upgrade every node to the timestamp type and payload, without a source. Every entry carries
-   the default timestamp, which stands for none.
+2. Upgrade every node to the timestamp type, without a source. Every entry carries the default
+   timestamp, which stands for none.
 3. Restart each node with a [`TimestampSource`]. Until every node has one, timestamps in the log
    can decrease: a leader without a source writes the default, and a node that starts on a log
    ending in such an entry does not know the timestamps before it. A state machine that keeps the
@@ -55,7 +57,7 @@ Test each codec with records that the running version wrote, not only with a fre
 
 ## Setting up
 
-Set [`RaftTypeConfig::Timestamp`] to the timestamp type, and use a payload that stores one:
+Set [`RaftTypeConfig::Timestamp`] to the timestamp type:
 
 ```ignore
 openraft::declare_raft_types!(
@@ -63,16 +65,14 @@ openraft::declare_raft_types!(
         D = Request,
         R = Response,
         Timestamp = u64,
-        Payload = MyPayload,
 );
 ```
 
 - The timestamp type, such as `u64` milliseconds since the Unix epoch, implements
   [`RaftTimestamp`]. `Default` stands for no timestamp, so it must not be greater than a real one,
   as `0` is not. A float is no timestamp, because its `NaN` breaks `Eq`.
-- The payload implements [`Timestamped`] with the same type, and an [`Entry`] stores its
-  timestamp in its payload. The default [`EntryPayload`] stores no timestamp. The [integration
-  test] has a complete config.
+- Each [`Entry`] holds its timestamp in [`Entry::timestamp`], whatever its payload, the default
+  [`EntryPayload`] included. The [integration test] has a complete config.
 - Each node gets its own [`TimestampSource`], installed before the node starts:
 
 ```ignore
@@ -84,7 +84,7 @@ let raft = Raft::build(id, config, network, log_store, state_machine)
 ```
 
 A node that [`Raft::new()`] starts has no source, and its entries carry no timestamp.
-[`with_timestamp_source()`] does not compile unless the entries store the config's timestamp type.
+[`with_timestamp_source()`] takes a source of the config's timestamp type.
 
 ## How the leader stamps entries
 
@@ -106,11 +106,11 @@ continues from the previous leader's time, even when its clock is behind.
 
 ## Reading timestamps
 
-- In [`apply()`], read [`get_timestamp()`] and keep `log_time = max(log_time, timestamp)` with the
-  state and in its snapshots. Every replica computes the same `log_time`.
+- In [`apply()`], read [`Entry::timestamp`] and keep `log_time = max(log_time, timestamp)` with
+  the state and in its snapshots. Every replica computes the same `log_time`.
 - In [`build_snapshot()`], set [`SnapshotMeta::last_timestamp`] to `log_time`. A node that
   installs the snapshot, or restarts on it with its log purged, then continues from that time.
-- An entry without a timestamp returns the default, such as one written before the switch or by a
+- An entry without a timestamp holds the default, such as one written before the switch or by a
   leader without a source.
 
 Timestamps can decrease where `last` lags behind the log, and the `max()` keeps `log_time` from
@@ -143,12 +143,11 @@ return at least `last`, so:
 [`NoTimestamp`]: `crate::impls::NoTimestamp`
 [`RaftTypeConfig::Timestamp`]: `crate::RaftTypeConfig::Timestamp`
 [`RaftTimestamp`]: `crate::timestamp::RaftTimestamp`
-[`Timestamped`]: `crate::timestamp::Timestamped`
-[`get_timestamp()`]: `crate::timestamp::Timestamped::get_timestamp`
 [`TimestampSource`]: `crate::timestamp::TimestampSource`
 [`TimestampSource::now()`]: `crate::timestamp::TimestampSource::now`
 [`TimestampSource::next()`]: `crate::timestamp::TimestampSource::next`
 [`Entry`]: `crate::impls::Entry`
+[`Entry::timestamp`]: `crate::impls::Entry::timestamp`
 [`EntryPayload`]: `crate::impls::EntryPayload`
 [`Raft::new()`]: `crate::Raft::new`
 [`Raft::initialize()`]: `crate::Raft::initialize`

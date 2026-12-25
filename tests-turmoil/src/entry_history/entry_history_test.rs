@@ -16,6 +16,7 @@ use crate::typ::*;
 fn entry() -> Entry {
     Entry {
         log_id: LogId::new(openraft::impls::leader_id_adv::LeaderId::new(1, 1), 7),
+        timestamp: Default::default(),
         payload: EntryPayload::Normal(Request {
             client_id: "client".to_string(),
             serial: 1,
@@ -137,6 +138,7 @@ fn every_request_field_is_part_of_identity() {
         history.record(1, &first);
         let second = Entry {
             log_id: first.log_id,
+            timestamp: Default::default(),
             payload: EntryPayload::Normal(request),
         };
         history.record(2, &second);

@@ -11,7 +11,7 @@ use crate::engine::Command;
 use crate::engine::Condition;
 use crate::engine::EngineConfig;
 use crate::engine::EngineOutput;
-use crate::engine::EntryStamper;
+use crate::engine::LogClock;
 use crate::engine::handler::log_handler::LogHandler;
 use crate::engine::handler::server_state_handler::ServerStateHandler;
 use crate::engine::handler::snapshot_handler::SnapshotHandler;
@@ -58,7 +58,7 @@ where
     pub(crate) config: &'x mut EngineConfig<C>,
     pub(crate) state: &'x mut RaftState<C>,
     pub(crate) output: &'x mut EngineOutput<C, SM>,
-    pub(crate) stamper: &'x mut Option<Box<dyn EntryStamper<C>>>,
+    pub(crate) log_clock: &'x mut Option<LogClock<C>>,
 }
 
 impl<C, SM> FollowingHandler<'_, C, SM>
@@ -83,14 +83,14 @@ where
             debug_assert!(first_ent.index() == prev_log_id.next_index());
         }
 
-        if let Some(stamper) = self.stamper.as_mut() {
-            stamper.assert_ascending(&entries);
+        if let Some(log_clock) = self.log_clock.as_mut() {
+            LogClock::<C>::assert_ascending(&entries);
 
             // Timestamps do not decrease in log order, so the last entry carries the newest.
             // `observe()` keeps the greater of it and `last`, so a batch this node already holds
             // lowers nothing.
             if let Some(last_entry) = entries.last() {
-                stamper.observe(last_entry);
+                log_clock.observe(&last_entry.timestamp);
             }
         }
 
@@ -347,8 +347,8 @@ where
         }
 
         // The snapshot covers entries that this node may never have received.
-        if let Some(stamper) = self.stamper.as_mut() {
-            stamper.observe_snapshot(meta);
+        if let Some(log_clock) = self.log_clock.as_mut() {
+            log_clock.observe(&meta.last_timestamp);
         }
 
         let local = self.state.get_log_id(snap_last_log_id.index());

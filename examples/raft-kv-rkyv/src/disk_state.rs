@@ -108,6 +108,7 @@ mod tests {
         for &index in indexes {
             state.entries.insert(index, Entry {
                 log_id: id(index),
+                timestamp: Default::default(),
                 payload: Payload::Blank,
             });
         }

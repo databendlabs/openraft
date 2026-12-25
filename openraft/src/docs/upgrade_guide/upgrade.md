@@ -64,9 +64,13 @@ Commit messages start with a keyword indicating the type of change:
   `RaftStateMachine::apply()` receives `EntryOf<C>` as well, and reads what it applies from
   `entry.payload`. A type that derives serde's traits and holds only `log_id: LogIdOf<C>` followed
   by `payload: C::Payload` needs no conversion: with the `serde` feature, `Entry` serializes the
-  same way, so the `raft-kv-rkyv` example replaced its type with `Entry`. Other data that the type
-  stored, such as a timestamp, moves into the payload: a payload that stores a timestamp
-  implements `Timestamped`.
+  same way, so the `raft-kv-rkyv` example replaced its type with `Entry`. A timestamp that the type
+  stored moves into `Entry::timestamp`, and other data into the payload.
+- `Entry` has a new field, `timestamp`, and takes the timestamp type as a new last type parameter,
+  which defaults to `NoTimestamp`: `Entry<CLID, P, T>`. `EntryOf<C>` passes `TimestampOf<C>`. A
+  struct literal of `Entry` adds `timestamp: Default::default()`, and a pattern adds `..`. With
+  `NoTimestamp`, the serialized form of `Entry` is unchanged. `Entry` no longer implements
+  `AsRef<Entry>`: replace `entry.as_ref()` with `&entry`.
 - The methods of `RaftEntry`, such as `log_id()`, `index()`, `new_normal()` and
   `get_membership()`, are inherent methods of `Entry`, and the trait has no items left. A method
   call on an entry needs no change, and `use openraft::entry::RaftEntry;` still compiles, with an

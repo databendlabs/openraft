@@ -65,6 +65,7 @@ async fn conflict_with_empty_entries() -> Result<()> {
             blank_ent::<openraft_memstore::TypeConfig>(1, 0, 1),
             Entry {
                 log_id: log_id(1, 0, 2),
+                timestamp: Default::default(),
                 payload: EntryPayload::Normal(ClientRequest {
                     client: "foo".to_string(),
                     serial: 1,

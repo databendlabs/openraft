@@ -789,6 +789,7 @@ async fn committed_on_quorum_excludes_unflushed_entries() {
         let mut store = Arc::new(LogStore::new(model.clone(), node_id));
         let entry = Entry {
             log_id,
+            timestamp: Default::default(),
             payload: EntryPayload::Blank,
         };
         let (tx, rx) = TypeConfig::oneshot();
@@ -1030,6 +1031,7 @@ async fn commit_index_can_recover_from_its_durable_prefix() {
         let entries: Vec<_> = (1..=3)
             .map(|index| Entry {
                 log_id: log_id(1, 1, index),
+                timestamp: Default::default(),
                 payload: EntryPayload::Blank,
             })
             .collect();
@@ -1051,6 +1053,7 @@ async fn commit_index_can_recover_from_its_durable_prefix() {
         let entries: Vec<_> = (4..=5)
             .map(|index| Entry {
                 log_id: log_id(1, 1, index),
+                timestamp: Default::default(),
                 payload: EntryPayload::Blank,
             })
             .collect();

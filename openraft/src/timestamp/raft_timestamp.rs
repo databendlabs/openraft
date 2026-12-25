@@ -6,14 +6,14 @@ use openraft_macros::since;
 use crate::base::OptionalFeatures;
 
 /// A timestamp that a log entry can carry: the type of [`RaftTypeConfig::Timestamp`] and of
-/// [`Timestamped::Timestamp`].
+/// [`Entry::timestamp`].
 ///
 /// Every replica reads the same timestamp from the same entry, so a state machine can use it as a
 /// time that all replicas agree on, where its own clock in `apply()` would differ between them.
 /// `PartialOrd` lets a reader keep the greatest timestamp it has seen.
 ///
-/// `Default` is the timestamp of none: an entry that stores no timestamp returns it, and a node
-/// that knows of none passes it to [`TimestampSource::now()`]. It must not be greater than a
+/// `Default` is the timestamp of none: an entry without a timestamp holds it, and a node that
+/// knows of none passes it to [`TimestampSource::now()`]. It must not be greater than a
 /// timestamp that a source returns, as `0` is not for `u64` milliseconds, so that keeping the
 /// greatest timestamp never keeps it in place of a real one.
 ///
@@ -35,7 +35,7 @@ use crate::base::OptionalFeatures;
 /// milliseconds since the Unix epoch.
 ///
 /// [`RaftTypeConfig::Timestamp`]: crate::RaftTypeConfig::Timestamp
-/// [`Timestamped::Timestamp`]: crate::timestamp::Timestamped::Timestamp
+/// [`Entry::timestamp`]: crate::impls::Entry::timestamp
 /// [`TimestampSource::now()`]: crate::timestamp::TimestampSource::now
 #[since(version = "0.10.3")]
 pub trait RaftTimestamp
