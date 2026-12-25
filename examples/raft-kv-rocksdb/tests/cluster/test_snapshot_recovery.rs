@@ -27,7 +27,7 @@ fn test_snapshot_followed_by_logs() -> anyhow::Result<()> {
             snapshot
         };
 
-        tracing::info!(snapshot = ?snapshot.meta.last_log_id, "Write a tail that overwrites snapshot data");
+        tracing::info!(snapshot = ?snapshot.meta.last_log_id().cloned(), "Write a tail that overwrites snapshot data");
         let (overwritten, added, expected_data) = {
             let overwritten = leader.write("shared", "after").await?;
             let added = leader.write("tail", "new").await?;
@@ -49,7 +49,7 @@ fn test_snapshot_followed_by_logs() -> anyhow::Result<()> {
             let response = leader.add_learner(&learner).await?;
             let metrics = learner.raft().metrics();
             let installed = metrics.borrow_watched().snapshot;
-            assert_eq!(snapshot.meta.last_log_id, installed);
+            assert_eq!(snapshot.meta.last_log_id().cloned(), installed);
 
             let actual_data = learner.data().await?;
             assert_eq!(expected_data, actual_data);
@@ -160,7 +160,8 @@ fn test_restarted_leader_rebuilds_snapshot_for_learner() -> anyhow::Result<()> {
         tracing::info!(dir = %leader.dir().display(), "Recover the active database and rebuild its snapshot");
         {
             leader.restart().await?;
-            let snapshot_log_id = snapshot.meta.last_log_id.context("snapshot covers the persisted write")?;
+            let snapshot_log_id =
+                snapshot.meta.last_log_id().cloned().context("snapshot covers the persisted write")?;
             let recovery_index = snapshot_log_id.index() + 1;
             leader.wait_applied(recovery_index).await?;
             let actual = leader.read("key").await?;
@@ -177,7 +178,7 @@ fn test_restarted_leader_rebuilds_snapshot_for_learner() -> anyhow::Result<()> {
             leader.add_learner(&learner).await?;
             let metrics = learner.raft().metrics();
             let installed = metrics.borrow_watched().snapshot;
-            assert_eq!(snapshot.meta.last_log_id, installed);
+            assert_eq!(snapshot.meta.last_log_id().cloned(), installed);
             let actual = learner.read("key").await?;
             assert_eq!(expected, actual);
             let expected_state = leader.applied_state().await?;

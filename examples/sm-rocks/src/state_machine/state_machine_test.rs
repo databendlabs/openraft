@@ -162,7 +162,10 @@ fn older_builder_does_not_replace_newer_snapshot() {
 
         let newer_snapshot = newer.build_snapshot().await.unwrap();
         let older_snapshot = older.build_snapshot().await.unwrap();
-        assert_eq!(newer_snapshot.meta.last_log_id, older_snapshot.meta.last_log_id);
+        assert_eq!(
+            newer_snapshot.meta.last_log_id().cloned(),
+            older_snapshot.meta.last_log_id().cloned()
+        );
 
         let current = state_machine.get_current_snapshot().await.unwrap().unwrap();
         assert_eq!(newer_snapshot.snapshot.db_path(), current.snapshot.db_path());
@@ -223,7 +226,7 @@ fn install_removes_existing_last_log_id_when_snapshot_has_none() {
     TypeConfig::run(async {
         let (_source_dir, mut source) = new_state_machine();
         let snapshot = build_snapshot(&mut source).await;
-        assert_eq!(None, snapshot.meta.last_log_id);
+        assert_eq!(None, snapshot.meta.last_log_id().cloned());
 
         let (_target_dir, mut target) = new_state_machine();
         apply_set(&mut target, 1, "old", "value").await;
@@ -346,11 +349,7 @@ fn install_rejects_checkpoint_without_data_column_family() {
         let descriptors = [ColumnFamilyDescriptor::new("sm_meta", Options::default())];
         let malformed = DB::open_cf_descriptors(&options, &received_path, descriptors).unwrap();
         drop(malformed);
-        let meta = SnapshotMetaOf::<TypeConfig> {
-            last_log_id: None,
-            last_membership: StoredMembershipOf::<TypeConfig>::default(),
-            last_timestamp: Default::default(),
-        };
+        let meta = SnapshotMetaOf::<TypeConfig>::default();
 
         target.install_snapshot(&meta, received).await.unwrap_err();
 

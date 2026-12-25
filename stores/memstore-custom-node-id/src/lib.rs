@@ -97,17 +97,19 @@ impl StateMachine {
     /// Installing a snapshot whose data and metadata disagree would make `applied_state()` and
     /// `get_current_snapshot()` describe different states.
     fn check_snapshot_meta(&self, meta: &SnapshotMetaOf<TypeConfig>) -> Result<(), io::Error> {
-        if self.last_applied_log != meta.last_log_id {
+        if self.last_applied_log != meta.last_log_id().cloned() {
             let message = format!(
                 "snapshot data is applied through {:?}, but its metadata states {:?}",
-                self.last_applied_log, meta.last_log_id
+                self.last_applied_log,
+                meta.last_log_id().cloned()
             );
             return Err(io::Error::new(io::ErrorKind::InvalidData, message));
         }
-        if self.last_membership != meta.last_membership {
+        if self.last_membership != meta.stored_membership() {
             let message = format!(
                 "snapshot data stores membership {}, but its metadata states {}",
-                self.last_membership, meta.last_membership
+                self.last_membership,
+                meta.stored_membership()
             );
             return Err(io::Error::new(io::ErrorKind::InvalidData, message));
         }
@@ -257,11 +259,7 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<MemStateMachine> {
         let sm = self.sm.read().await;
         let data = serde_json::to_vec(&*sm).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
-        let meta = SnapshotMetaOf::<TypeConfig> {
-            last_log_id: sm.last_applied_log,
-            last_membership: sm.last_membership.clone(),
-            last_timestamp: Default::default(),
-        };
+        let meta = SnapshotMetaOf::<TypeConfig>::from_applied_state(sm.last_applied_log, sm.last_membership.clone())?;
 
         *self.current_snapshot.write().await = Some((meta.clone(), data.clone()));
 

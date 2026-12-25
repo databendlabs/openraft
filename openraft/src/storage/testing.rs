@@ -140,11 +140,7 @@ impl RaftSnapshotBuilder<C> for MemStateMachine {
 
     async fn build_snapshot(&mut self) -> Result<SnapshotOf<C, SmData>, io::Error> {
         let mut sm = self.0.lock().unwrap();
-        let meta = SnapshotMetaOf::<C> {
-            last_log_id: sm.data.last_applied,
-            last_membership: sm.data.last_membership.clone(),
-            last_timestamp: Default::default(),
-        };
+        let meta = SnapshotMetaOf::<C>::from_applied_state(sm.data.last_applied, sm.data.last_membership.clone())?;
         let data = sm.data.clone();
         sm.snapshot = Some((meta.clone(), data.clone()));
         Ok(SnapshotOf::<C, SmData> { meta, snapshot: data })

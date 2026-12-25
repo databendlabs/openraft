@@ -137,7 +137,7 @@ where C: RaftTypeConfig<D = types_kv::Request, R = types_kv::Response, Payload =
 
     async fn applied_state(&mut self) -> Result<(Option<LogIdOf<C>>, StoredMembershipOf<C>), io::Error> {
         let meta = self.get_meta()?;
-        Ok((meta.last_log_id, meta.last_membership))
+        Ok((meta.last_log_id().cloned(), meta.stored_membership()))
     }
 
     async fn apply<Strm>(&mut self, mut entries: Strm) -> Result<(), io::Error>
@@ -344,11 +344,7 @@ where C: RaftTypeConfig {
         .map(|bytes| deserialize(&bytes))
         .transpose()?
         .unwrap_or_default();
-    Ok(SnapshotMetaOf::<C> {
-        last_log_id,
-        last_membership,
-        last_timestamp: Default::default(),
-    })
+    SnapshotMetaOf::<C>::from_applied_state(last_log_id, last_membership)
 }
 
 fn serialize<T>(value: &T) -> io::Result<Vec<u8>>

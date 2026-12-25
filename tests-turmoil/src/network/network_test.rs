@@ -67,11 +67,11 @@ fn ack(index: u64) -> SnapshotResponse {
 /// A snapshot whose last log id is at `index`.
 fn snapshot(index: u64) -> Snapshot {
     Snapshot {
-        meta: SnapshotMeta {
-            last_log_id: Some(LogId::new(LeaderId::new(1, 1), index)),
-            last_membership: StoredMembership::default(),
-            last_timestamp: Default::default(),
-        },
+        meta: SnapshotMeta::from_applied_state(
+            Some(LogId::new(LeaderId::new(1, 1), index)),
+            StoredMembership::default(),
+        )
+        .unwrap(),
         snapshot: Cursor::new(vec![index as u8; 16]),
     }
 }
@@ -105,7 +105,7 @@ async fn serve(mut stream: TcpStream) -> io::Result<()> {
         stream.read_exact(&mut payload).await?;
 
         let req: SnapshotRequest = deser(&payload)?;
-        let index = req.meta.last_log_id.map_or(0, |log_id| log_id.index);
+        let index = req.meta.last_log_id().cloned().map_or(0, |log_id| log_id.index);
         let reply = ser(&ack(index))?;
         let mut frame = (reply.len() as u32).to_be_bytes().to_vec();
         frame.extend(reply);

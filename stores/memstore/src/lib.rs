@@ -138,17 +138,19 @@ impl MemStoreStateMachine {
     /// Installing a snapshot whose data and metadata disagree would make `applied_state()` and
     /// `get_current_snapshot()` describe different log prefixes.
     fn check_snapshot_meta(&self, meta: &SnapshotMetaOf<TypeConfig>) -> Result<(), io::Error> {
-        if self.last_applied_log != meta.last_log_id {
+        if self.last_applied_log != meta.last_log_id().cloned() {
             let message = format!(
                 "snapshot data is applied through {:?}, but its metadata states {:?}",
-                self.last_applied_log, meta.last_log_id
+                self.last_applied_log,
+                meta.last_log_id().cloned()
             );
             return Err(io::Error::new(io::ErrorKind::InvalidData, message));
         }
-        if self.last_membership != meta.last_membership {
+        if self.last_membership != meta.stored_membership() {
             let message = format!(
                 "snapshot data stores membership {}, but its metadata states {}",
-                self.last_membership, meta.last_membership
+                self.last_membership,
+                meta.stored_membership()
             );
             return Err(io::Error::new(io::ErrorKind::InvalidData, message));
         }
@@ -489,11 +491,7 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<MemStateMachine> {
 
         let snapshot_size = data.len();
 
-        let meta = SnapshotMetaOf::<TypeConfig> {
-            last_log_id: last_applied_log,
-            last_membership,
-            last_timestamp: Default::default(),
-        };
+        let meta = SnapshotMetaOf::<TypeConfig>::from_applied_state(last_applied_log, last_membership)?;
 
         let snapshot = MemStoreSnapshot {
             meta: meta.clone(),
@@ -508,8 +506,9 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<MemStateMachine> {
             // An installation may have selected a newer snapshot after the state machine lock was
             // released. Compare under the lock that installation takes to select its snapshot, so
             // that no installation lands between the comparison and the selection.
-            let newer_selected =
-                current_snapshot.as_ref().is_some_and(|current| current.meta.last_log_id > meta.last_log_id);
+            let newer_selected = current_snapshot
+                .as_ref()
+                .is_some_and(|current| current.meta.last_log_id().cloned() > meta.last_log_id().cloned());
 
             if newer_selected {
                 tracing::info!(

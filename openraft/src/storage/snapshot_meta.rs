@@ -1,9 +1,11 @@
 use std::fmt;
+use std::io;
 
 use display_more::DisplayOptionExt;
 use openraft_macros::since;
 
 use crate::StoredMembership;
+use crate::impls::Entry;
 use crate::log_id::LogId;
 use crate::membership::RaftMembership;
 use crate::storage::SnapshotSignature;
@@ -30,26 +32,30 @@ use crate::vote::RaftCommittedLeaderId;
 /// `snapshot_id` bytes get consumed as the enclosing struct's next field, with no error.
 ///
 /// So the slot is reserved rather than removed. This type serializes as three fields, the third
-/// being an always-empty `snapshot_id`, and ignores that field when reading. 0.9 and 0.10 data are
-/// therefore interchangeable in both directions, under named and positional formats alike.
+/// being an always-empty `snapshot_id`, and ignores that field when reading. Valid 0.9 and 0.10
+/// data are therefore interchangeable under named and positional formats alike. A non-default
+/// membership without a log ID is rejected: it cannot represent an applied membership.
 ///
 /// # Compatibility with 0.10.2
 ///
 /// `T`, the timestamp type of the config, was added in 0.10.3. It defaults to [`NoTimestamp`], so
 /// `SnapshotMeta<CLID, Mem>` names the metadata of a config without timestamps.
 ///
-/// `last_timestamp` was added in 0.10.3 too. A config whose timestamp type is [`NoTimestamp`] has
-/// no timestamp to record: its metadata is written and read in the three-field layout above, so its
-/// serialized form is unchanged in every format. With any other timestamp type, a fourth field,
-/// `last_timestamp`, follows `snapshot_id`. A named format, such as JSON, reads a record without
-/// it as the default; a positional one cannot. See
+/// A config whose timestamp type is [`NoTimestamp`] keeps the three-field layout above. With any
+/// other timestamp type, `last_timestamp` and `last_membership_timestamp` follow `snapshot_id`.
+/// A named format, such as JSON, reads missing timestamps as the default; a positional format
+/// without a field count cannot. See
 /// [`RaftTypeConfig::Timestamp`](crate::RaftTypeConfig::Timestamp) for what switching a running
 /// cluster from `NoTimestamp` affects.
 ///
 /// [`NoTimestamp`]: crate::impls::NoTimestamp
 #[since(
     version = "0.10.3",
-    change = "added the timestamp type `T`, which defaults to `NoTimestamp`, and `last_timestamp`"
+    change = "stores the last log and membership as timestamped entries"
+)]
+#[since(
+    version = "0.10.3",
+    change = "added the timestamp type `T`, which defaults to `NoTimestamp`"
 )]
 #[since(version = "0.10.0", change = "removed `snapshot_id`")]
 #[since(version = "0.10.0", change = "from `SnapshotMeta<C>` to `SnapshotMeta<CLID, Mem>`")]
@@ -57,7 +63,7 @@ use crate::vote::RaftCommittedLeaderId;
 #[cfg_attr(
     feature = "serde",
     derive(serde::Deserialize),
-    serde(bound = "", from = "SnapshotMetaWire<CLID, Mem, T>")
+    serde(bound = "", try_from = "SnapshotMetaWire<CLID, Mem, T>")
 )]
 pub struct SnapshotMeta<CLID, Mem, T = crate::impls::NoTimestamp>
 where
@@ -65,28 +71,15 @@ where
     Mem: RaftMembership,
     T: RaftTimestamp,
 {
-    /// Log entries up to which this snapshot includes, inclusive.
-    pub last_log_id: Option<LogId<CLID>>,
-
-    /// The last applied membership config.
-    pub last_membership: StoredMembership<CLID, Mem>,
-
-    /// The greatest timestamp of the entries this snapshot includes, the default if none carries
-    /// one.
-    ///
-    /// The state machine sets it when it builds the snapshot, from the timestamps of the entries
-    /// it applied. When a node starts or installs the snapshot, it raises the greatest timestamp
-    /// it knows of to this one, so that as leader it does not stamp a lower one.
-    pub last_timestamp: T,
+    last_log: Option<Entry<CLID, (), T>>,
+    last_membership: Option<Entry<CLID, Mem, T>>,
 }
 
 /// The serialized layout of [`SnapshotMeta`]: the three fields of 0.9 and 0.10.2, with the
-/// `snapshot_id` slot, then `last_timestamp`.
+/// `snapshot_id` slot, then the two timestamps.
 ///
-/// `snapshot_id` is written always-empty and ignored on read; see the compatibility note on
-/// [`SnapshotMeta`]. A record without `last_timestamp` reads it as the default: the record of a
-/// config whose timestamp type is [`NoTimestamp`](crate::impls::NoTimestamp) has none, and a
-/// positional format reads a `NoTimestamp` from no bytes.
+/// `snapshot_id` is written always-empty and ignored on read; see [`SnapshotMeta`]. A positional
+/// format reads [`NoTimestamp`](crate::impls::NoTimestamp) from no bytes.
 ///
 /// Renamed to `SnapshotMeta`, the name the serializer writes and 0.9 derived, so that a format
 /// that checks struct names on read, such as RON with `struct_names`, accepts the record.
@@ -111,21 +104,27 @@ where
 
     #[serde(default)]
     last_timestamp: T,
+
+    #[serde(default)]
+    last_membership_timestamp: T,
 }
 
 #[cfg(feature = "serde")]
-impl<CLID, Mem, T> From<SnapshotMetaWire<CLID, Mem, T>> for SnapshotMeta<CLID, Mem, T>
+impl<CLID, Mem, T> TryFrom<SnapshotMetaWire<CLID, Mem, T>> for SnapshotMeta<CLID, Mem, T>
 where
     CLID: RaftCommittedLeaderId,
     Mem: RaftMembership,
     T: RaftTimestamp,
 {
-    fn from(wire: SnapshotMetaWire<CLID, Mem, T>) -> Self {
-        SnapshotMeta {
-            last_log_id: wire.last_log_id,
-            last_membership: wire.last_membership,
-            last_timestamp: wire.last_timestamp,
-        }
+    type Error = io::Error;
+
+    fn try_from(wire: SnapshotMetaWire<CLID, Mem, T>) -> Result<Self, Self::Error> {
+        Self::from_parts(
+            wire.last_log_id,
+            wire.last_membership,
+            wire.last_timestamp,
+            wire.last_membership_timestamp,
+        )
     }
 }
 
@@ -145,14 +144,19 @@ where
 
         // The field count is the compatibility contract: it must stay 3 without timestamps.
         let with_timestamp = std::any::TypeId::of::<T>() != std::any::TypeId::of::<crate::impls::NoTimestamp>();
-        let len = if with_timestamp { 4 } else { 3 };
+        let len = if with_timestamp { 5 } else { 3 };
 
         let mut s = serializer.serialize_struct("SnapshotMeta", len)?;
-        s.serialize_field("last_log_id", &self.last_log_id)?;
-        s.serialize_field("last_membership", &self.last_membership)?;
+        s.serialize_field("last_log_id", &self.last_log_id())?;
+        s.serialize_field("last_membership", &self.stored_membership())?;
         s.serialize_field("snapshot_id", "")?;
         if with_timestamp {
-            s.serialize_field("last_timestamp", &self.last_timestamp)?;
+            let default = T::default();
+            s.serialize_field("last_timestamp", self.last_timestamp().unwrap_or(&default))?;
+            s.serialize_field(
+                "last_membership_timestamp",
+                self.last_membership_timestamp().unwrap_or(&default),
+            )?;
         }
         s.end()
     }
@@ -165,16 +169,11 @@ where
     T: RaftTimestamp,
 {
     fn default() -> Self {
-        Self {
-            last_log_id: None,
-            last_membership: StoredMembership::default(),
-            last_timestamp: T::default(),
-        }
+        Self::new(None, None)
     }
 }
 
-/// Shows `last_timestamp` only when it is not the default, so a config without timestamps logs as
-/// before.
+/// Shows only non-default timestamps, so a config without timestamps logs as before.
 impl<CLID, Mem, T> fmt::Display for SnapshotMeta<CLID, Mem, T>
 where
     CLID: RaftCommittedLeaderId,
@@ -182,14 +181,20 @@ where
     T: RaftTimestamp,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{{last_log:{}, last_membership: {}",
-            self.last_log_id.display(),
-            self.last_membership
-        )?;
-        if self.last_timestamp != T::default() {
-            write!(f, ", last_timestamp: {}", self.last_timestamp)?;
+        write!(f, "{{last_log:{}, last_membership: ", self.last_log_id().display())?;
+        match self.last_membership() {
+            Some(entry) => write!(f, "{{log_id:{}, {}}}", entry.log_id, entry.payload)?,
+            None => write!(f, "{}", StoredMembership::<CLID, Mem>::default())?,
+        }
+        if let Some(timestamp) = self.last_timestamp()
+            && *timestamp != T::default()
+        {
+            write!(f, ", last_timestamp: {timestamp}")?;
+        }
+        if let Some(timestamp) = self.last_membership_timestamp()
+            && *timestamp != T::default()
+        {
+            write!(f, ", last_membership_timestamp: {timestamp}")?;
         }
         write!(f, "}}")
     }
@@ -201,17 +206,105 @@ where
     Mem: RaftMembership,
     T: RaftTimestamp,
 {
+    /// Build metadata from the last log and last membership. The last log carries the greatest
+    /// timestamp of the included entries, not necessarily its own timestamp.
+    #[since(version = "0.10.3")]
+    pub fn new(last_log: Option<Entry<CLID, (), T>>, last_membership: Option<Entry<CLID, Mem, T>>) -> Self {
+        Self {
+            last_log,
+            last_membership,
+        }
+    }
+
+    /// Build metadata from applied state without timestamps.
+    ///
+    /// Returns [`io::ErrorKind::InvalidData`] for a non-default membership without a log ID.
+    #[since(version = "0.10.3")]
+    pub fn from_applied_state(
+        last_log_id: Option<LogId<CLID>>,
+        last_membership: StoredMembership<CLID, Mem>,
+    ) -> io::Result<Self> {
+        Self::from_parts(last_log_id, last_membership, T::default(), T::default())
+    }
+
+    /// Build metadata from separate log IDs, membership and timestamps.
+    ///
+    /// A timestamp is ignored if its log ID is absent. Returns [`io::ErrorKind::InvalidData`] for
+    /// a non-default membership without a log ID.
+    #[since(version = "0.10.3")]
+    pub fn from_parts(
+        last_log_id: Option<LogId<CLID>>,
+        last_membership: StoredMembership<CLID, Mem>,
+        last_timestamp: T,
+        last_membership_timestamp: T,
+    ) -> io::Result<Self> {
+        let (membership_log_id, membership) = last_membership.into_parts();
+        let last_membership = match membership_log_id {
+            Some(log_id) => Some(Entry {
+                log_id,
+                payload: membership,
+                timestamp: last_membership_timestamp,
+            }),
+            None if membership == Mem::default() => None,
+            None => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "non-default snapshot membership is missing its log ID",
+                ));
+            }
+        };
+        let last_log = last_log_id.map(|log_id| Entry {
+            log_id,
+            payload: (),
+            timestamp: last_timestamp,
+        });
+        Ok(Self::new(last_log, last_membership))
+    }
+
     /// Get the signature of this snapshot metadata for comparison and identification.
     pub fn signature(&self) -> SnapshotSignature<CLID> {
         SnapshotSignature {
-            last_log_id: self.last_log_id.clone(),
-            last_membership_log_id: self.last_membership.log_id().as_ref().map(|x| Box::new(x.clone())),
+            last_log_id: self.last_log_id().cloned(),
+            last_membership_log_id: self.last_membership().map(|entry| Box::new(entry.log_id.clone())),
         }
+    }
+
+    /// Returns the last log position and its prefix timestamp, if the snapshot has a log ID.
+    #[since(version = "0.10.3")]
+    pub fn last_log(&self) -> Option<&Entry<CLID, (), T>> {
+        self.last_log.as_ref()
     }
 
     /// Returns a ref to the id of the last log that is included in this snapshot.
     pub fn last_log_id(&self) -> Option<&LogId<CLID>> {
-        self.last_log_id.as_ref()
+        self.last_log().map(|entry| &entry.log_id)
+    }
+
+    /// Returns the greatest timestamp of the included entries: `None` for an empty snapshot,
+    /// or `Some` with the default timestamp if no included entry carries one.
+    #[since(version = "0.10.3")]
+    pub fn last_timestamp(&self) -> Option<&T> {
+        self.last_log().map(|entry| &entry.timestamp)
+    }
+
+    /// Returns the last applied membership entry, if any.
+    #[since(version = "0.10.3")]
+    pub fn last_membership(&self) -> Option<&Entry<CLID, Mem, T>> {
+        self.last_membership.as_ref()
+    }
+
+    /// Returns the timestamp of the last applied membership entry, if any.
+    #[since(version = "0.10.3")]
+    pub fn last_membership_timestamp(&self) -> Option<&T> {
+        self.last_membership().map(|entry| &entry.timestamp)
+    }
+
+    /// Returns the last applied membership without its timestamp, or the default if absent.
+    #[since(version = "0.10.3")]
+    pub fn stored_membership(&self) -> StoredMembership<CLID, Mem> {
+        self.last_membership()
+            .map(|entry| StoredMembership::new(Some(entry.log_id.clone()), entry.payload.clone()))
+            .unwrap_or_default()
     }
 }
 
@@ -223,12 +316,27 @@ mod tests {
         use crate::engine::testing::log_id;
         use crate::type_config::alias::SnapshotMetaOf;
 
-        let meta = SnapshotMetaOf::<UTConfig> {
-            last_log_id: Some(log_id(1, 2, 3)),
-            last_membership: Default::default(),
-            last_timestamp: Default::default(),
-        };
+        let meta = SnapshotMetaOf::<UTConfig>::from_applied_state(Some(log_id(1, 2, 3)), Default::default()).unwrap();
         assert_eq!(Some(&log_id(1, 2, 3)), meta.last_log_id());
+    }
+
+    #[test]
+    fn test_empty_snapshot_has_no_timestamps() {
+        use super::SnapshotMeta;
+        use crate::engine::testing::UTConfig;
+        use crate::type_config::alias::CommittedLeaderIdOf;
+        use crate::type_config::alias::MembershipOf;
+        use crate::type_config::alias::StoredMembershipOf;
+
+        type Meta = SnapshotMeta<CommittedLeaderIdOf<UTConfig>, MembershipOf<UTConfig>, u64>;
+
+        let meta = Meta::from_parts(None, Default::default(), 1_000, 750).unwrap();
+        assert_eq!(Meta::default(), meta);
+        assert_eq!(None, meta.last_log());
+        assert_eq!(None, meta.last_timestamp());
+        assert_eq!(None, meta.last_membership());
+        assert_eq!(None, meta.last_membership_timestamp());
+        assert_eq!(StoredMembershipOf::<UTConfig>::default(), meta.stored_membership());
     }
 
     /// Covers the field names and order, the empty `snapshot_id` that is written, and that a 0.9
@@ -244,14 +352,14 @@ mod tests {
         use crate::engine::testing::log_id;
         use crate::type_config::alias::SnapshotMetaOf;
 
-        let meta = SnapshotMetaOf::<UTConfig> {
-            last_log_id: Some(log_id(1, 2, 3)),
-            last_membership: StoredMembership::new(
+        let meta = SnapshotMetaOf::<UTConfig>::from_applied_state(
+            Some(log_id(1, 2, 3)),
+            StoredMembership::new(
                 Some(log_id(4, 5, 6)),
                 Membership::new_with_defaults(vec![btreeset! {1,2}], []),
             ),
-            last_timestamp: Default::default(),
-        };
+        )
+        .unwrap();
 
         // Three fields, the last an empty `snapshot_id`. The count is the compatibility
         // contract: a positional format (bincode, postcard) encodes only the count, so this
@@ -282,14 +390,14 @@ mod tests {
         use crate::engine::testing::log_id;
         use crate::type_config::alias::SnapshotMetaOf;
 
-        let meta = SnapshotMetaOf::<UTConfig> {
-            last_log_id: Some(log_id(1, 2, 3)),
-            last_membership: StoredMembership::new(
+        let meta = SnapshotMetaOf::<UTConfig>::from_applied_state(
+            Some(log_id(1, 2, 3)),
+            StoredMembership::new(
                 Some(log_id(4, 5, 6)),
                 Membership::new_with_defaults(vec![btreeset! {1,2}], []),
             ),
-            last_timestamp: Default::default(),
-        };
+        )
+        .unwrap();
 
         // The record is written as `SnapshotMeta` and reads back to the complete value.
         let named = ron::ser::to_string_pretty(&meta, PrettyConfig::new().struct_names(true)).unwrap();
@@ -324,17 +432,17 @@ mod tests {
         use crate::engine::testing::log_id;
         use crate::type_config::alias::SnapshotMetaOf;
 
-        let meta = SnapshotMetaOf::<UTConfig> {
-            last_log_id: Some(log_id(1, 2, 3)),
-            last_membership: StoredMembership::new(
+        let meta = SnapshotMetaOf::<UTConfig>::from_applied_state(
+            Some(log_id(1, 2, 3)),
+            StoredMembership::new(
                 Some(log_id(4, 5, 6)),
                 Membership::new_with_defaults(vec![btreeset! {1,2}], []),
             ),
-            last_timestamp: Default::default(),
-        };
+        )
+        .unwrap();
 
         // bincode writes a struct as the tuple of its fields.
-        let v0102 = bincode::serialize(&(&meta.last_log_id, &meta.last_membership, "")).unwrap();
+        let v0102 = bincode::serialize(&(meta.last_log_id(), &meta.stored_membership(), "")).unwrap();
         assert_eq!(v0102, bincode::serialize(&meta).unwrap());
 
         let bytes = bincode::serialize(&(&meta, 7u8)).unwrap();
@@ -342,7 +450,43 @@ mod tests {
         assert_eq!((meta, 7), got);
     }
 
-    /// With a timestamp type, `last_timestamp` is a fourth field after `snapshot_id`. JSON reads a
+    /// MessagePack records the field count, unlike bincode. The 0.9 encoding of an empty
+    /// snapshot reads as the default and is written back with an empty transfer ID.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn test_empty_snapshot_keeps_its_messagepack_layout() {
+        use crate::engine::testing::UTConfig;
+        use crate::type_config::alias::LogIdOf;
+        use crate::type_config::alias::SnapshotMetaOf;
+        use crate::type_config::alias::StoredMembershipOf;
+
+        let last_log_id = None::<LogIdOf<UTConfig>>;
+        let membership = StoredMembershipOf::<UTConfig>::default();
+        let bytes = rmp_serde::to_vec(&(last_log_id, &membership, "old-snapshot")).unwrap();
+        let meta = rmp_serde::from_slice::<SnapshotMetaOf<UTConfig>>(&bytes).unwrap();
+        assert_eq!(SnapshotMetaOf::<UTConfig>::default(), meta);
+        let expected = rmp_serde::to_vec(&(last_log_id, &membership, "")).unwrap();
+        assert_eq!(expected, rmp_serde::to_vec(&meta).unwrap());
+    }
+
+    #[test]
+    fn test_snapshot_meta_rejects_unpositioned_membership() {
+        use std::io::ErrorKind;
+
+        use maplit::btreeset;
+
+        use crate::Membership;
+        use crate::StoredMembership;
+        use crate::engine::testing::UTConfig;
+        use crate::engine::testing::log_id;
+        use crate::type_config::alias::SnapshotMetaOf;
+
+        let stored = StoredMembership::new(None, Membership::new_with_defaults(vec![btreeset! {1, 2}], []));
+        let error = SnapshotMetaOf::<UTConfig>::from_applied_state(Some(log_id(1, 1, 3)), stored).unwrap_err();
+        assert_eq!(ErrorKind::InvalidData, error.kind());
+    }
+
+    /// With a timestamp type, both timestamps follow `snapshot_id`. JSON reads a
     /// record without it, written by a config without timestamps or by an earlier version, as the
     /// default.
     #[cfg(feature = "serde")]
@@ -360,20 +504,21 @@ mod tests {
 
         type Meta = SnapshotMeta<CommittedLeaderIdOf<UTConfig>, MembershipOf<UTConfig>, u64>;
 
-        let meta = Meta {
-            last_log_id: Some(log_id(1, 2, 3)),
-            last_membership: StoredMembership::new(
+        let meta = Meta::from_parts(
+            Some(log_id(1, 2, 3)),
+            StoredMembership::new(
                 Some(log_id(4, 5, 6)),
                 Membership::new_with_defaults(vec![btreeset! {1,2}], []),
             ),
-            last_timestamp: 1_000,
-        };
-        let none = Meta {
-            last_timestamp: 0,
-            ..meta.clone()
-        };
+            1_000,
+            750,
+        )
+        .unwrap();
+        let none = Meta::from_applied_state(meta.last_log_id().cloned(), meta.stored_membership()).unwrap();
+        assert_eq!(Some(&750), meta.last_membership_timestamp());
+        assert_eq!(Some(&0), none.last_membership_timestamp());
 
-        let want = r#"{"last_log_id":{"leader_id":{"term":1,"node_id":2},"index":3},"last_membership":{"log_id":{"leader_id":{"term":4,"node_id":5},"index":6},"membership":{"configs":[[1,2]],"nodes":{"1":null,"2":null}}},"snapshot_id":"","last_timestamp":1000}"#;
+        let want = r#"{"last_log_id":{"leader_id":{"term":1,"node_id":2},"index":3},"last_membership":{"log_id":{"leader_id":{"term":4,"node_id":5},"index":6},"membership":{"configs":[[1,2]],"nodes":{"1":null,"2":null}}},"snapshot_id":"","last_timestamp":1000,"last_membership_timestamp":750}"#;
         assert_eq!(want, serde_json::to_string(&meta).unwrap());
         assert_eq!(meta, serde_json::from_str::<Meta>(want).unwrap());
 
@@ -389,7 +534,7 @@ mod tests {
     }
 
     /// A config without timestamps reads the metadata of one with them in a human-readable format,
-    /// skipping `last_timestamp` as 0.10.2 did, so a rolling switch from `NoTimestamp` works there.
+    /// skipping timestamps as 0.10.2 did, so a rolling switch from `NoTimestamp` works there.
     #[cfg(feature = "serde")]
     #[test]
     fn test_snapshot_meta_without_timestamps_reads_one_with_a_timestamp() {
@@ -406,22 +551,25 @@ mod tests {
 
         type WithTimestamp = SnapshotMeta<CommittedLeaderIdOf<UTConfig>, MembershipOf<UTConfig>, u64>;
 
-        let with = WithTimestamp {
-            last_log_id: Some(log_id(1, 2, 3)),
-            last_membership: StoredMembership::new(
+        let with = WithTimestamp::from_parts(
+            Some(log_id(1, 2, 3)),
+            StoredMembership::new(
                 Some(log_id(4, 5, 6)),
                 Membership::new_with_defaults(vec![btreeset! {1,2}], []),
             ),
-            last_timestamp: 1_000,
-        };
-        let want = SnapshotMetaOf::<UTConfig> {
-            last_log_id: with.last_log_id,
-            last_membership: with.last_membership.clone(),
-            last_timestamp: Default::default(),
-        };
+            1_000,
+            750,
+        )
+        .unwrap();
+        let want =
+            SnapshotMetaOf::<UTConfig>::from_applied_state(with.last_log_id().cloned(), with.stored_membership())
+                .unwrap();
 
         let json = serde_json::to_string(&with).unwrap();
-        assert!(json.ends_with(r#""last_timestamp":1000}"#), "{json}");
+        assert!(
+            json.ends_with(r#""last_timestamp":1000,"last_membership_timestamp":750}"#),
+            "{json}"
+        );
         assert_eq!(want, serde_json::from_str::<SnapshotMetaOf<UTConfig>>(&json).unwrap());
 
         let ron = ron::to_string(&with).unwrap();
@@ -458,14 +606,14 @@ mod tests {
 
         type Meta = SnapshotMeta<CommittedLeaderIdOf<UTConfig>, MembershipOf<UTConfig>, u64>;
 
-        let none = Meta {
-            last_log_id: Some(log_id(1, 2, 3)),
-            ..Default::default()
-        };
-        let some = Meta {
-            last_timestamp: 1_000,
-            ..none.clone()
-        };
+        let none = Meta::from_applied_state(Some(log_id(1, 2, 3)), Default::default()).unwrap();
+        let some = Meta::from_parts(
+            none.last_log_id().cloned(),
+            none.stored_membership(),
+            1_000,
+            Default::default(),
+        )
+        .unwrap();
 
         let without = none.to_string();
         assert!(!without.contains("last_timestamp"), "{without}");

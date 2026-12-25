@@ -50,11 +50,10 @@ fn test_trigger_purge_log_no_snapshot() -> anyhow::Result<()> {
 #[test]
 fn test_trigger_purge_log_already_scheduled() -> anyhow::Result<()> {
     let mut eng = eng();
-    eng.state.snapshot_meta = SnapshotMeta {
-        last_log_id: Some(log_id(1, 0, 3)),
-        last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 0, 1)), m12()),
-        last_timestamp: Default::default(),
-    };
+    eng.state.snapshot_meta = SnapshotMeta::from_applied_state(
+        Some(log_id(1, 0, 3)),
+        StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 0, 1)), m12()),
+    )?;
     eng.state.io_state.apply_progress.try_update_all(log_id(1, 0, 3));
     eng.state.io_state.snapshot.try_update_all(log_id(1, 0, 3));
     eng.state.log_ids = LogIdList::new(Some(log_id(1, 0, 1)), [log_id(1, 0, 10)]);
@@ -95,11 +94,10 @@ fn test_trigger_purge_log_already_scheduled() -> anyhow::Result<()> {
 #[test]
 fn test_trigger_purge_log_delete_only_in_snapshot_logs() -> anyhow::Result<()> {
     let mut eng = eng();
-    eng.state.snapshot_meta = SnapshotMeta {
-        last_log_id: Some(log_id(1, 0, 3)),
-        last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 0, 1)), m12()),
-        last_timestamp: Default::default(),
-    };
+    eng.state.snapshot_meta = SnapshotMeta::from_applied_state(
+        Some(log_id(1, 0, 3)),
+        StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 0, 1)), m12()),
+    )?;
     eng.state.purge_upto = Some(log_id(1, 0, 2));
     let snapshot_log_id = log_id(1, 0, 3);
     eng.state.io_state.apply_progress.try_update_all(snapshot_log_id);
@@ -129,11 +127,10 @@ fn test_trigger_purge_log_delete_only_in_snapshot_logs() -> anyhow::Result<()> {
 #[test]
 fn test_trigger_purge_log_in_used_wont_be_delete() -> anyhow::Result<()> {
     let mut eng = eng();
-    eng.state.snapshot_meta = SnapshotMeta {
-        last_log_id: Some(log_id(1, 0, 3)),
-        last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 0, 1)), m12()),
-        last_timestamp: Default::default(),
-    };
+    eng.state.snapshot_meta = SnapshotMeta::from_applied_state(
+        Some(log_id(1, 0, 3)),
+        StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 0, 1)), m12()),
+    )?;
     eng.state.purge_upto = Some(log_id(1, 0, 2));
     eng.state.purge_progress_mut().try_update_all(log_id(1, 0, 2));
     eng.state.log_ids = LogIdList::new(Some(log_id(1, 0, 2)), [log_id(1, 0, 10)]);
@@ -170,11 +167,10 @@ fn test_trigger_purge_log_in_use_not_moved_back_by_snapshot() -> anyhow::Result<
     let mut eng = eng();
     eng.config.max_in_snapshot_log_to_keep = 10;
     eng.config.purge_batch_size = 1;
-    eng.state.snapshot_meta = SnapshotMeta {
-        last_log_id: Some(log_id(1, 0, 10)),
-        last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 0, 1)), m12()),
-        last_timestamp: Default::default(),
-    };
+    eng.state.snapshot_meta = SnapshotMeta::from_applied_state(
+        Some(log_id(1, 0, 10)),
+        StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 0, 1)), m12()),
+    )?;
     eng.state.purge_upto = Some(log_id(1, 0, 2));
     eng.state.log_ids = LogIdList::new(Some(log_id(1, 0, 2)), [log_id(1, 0, 20)]);
     let vote = Vote::new_committed(2, 1);
@@ -205,11 +201,10 @@ fn test_trigger_purge_log_in_use_not_moved_back_by_snapshot() -> anyhow::Result<
 
     tracing::info!("--- a snapshot at 15 completes: its policy purge, 15 - max_keep, is below 10");
     {
-        eng.on_building_snapshot_done(Some(SnapshotMeta {
-            last_log_id: Some(log_id(1, 0, 15)),
-            last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 0, 1)), m12()),
-            last_timestamp: Default::default(),
-        }));
+        eng.on_building_snapshot_done(Some(SnapshotMeta::from_applied_state(
+            Some(log_id(1, 0, 15)),
+            StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 0, 1)), m12()),
+        )?));
 
         assert_eq!(
             Some(log_id(1, 0, 10)),
@@ -226,11 +221,10 @@ fn test_trigger_purge_log_in_use_not_moved_back_by_snapshot() -> anyhow::Result<
 #[test]
 fn test_trigger_purge_log_right_after_the_scheduled_purge() -> anyhow::Result<()> {
     let mut eng = eng();
-    eng.state.snapshot_meta = SnapshotMeta {
-        last_log_id: Some(log_id(1, 0, 3)),
-        last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 0, 1)), m12()),
-        last_timestamp: Default::default(),
-    };
+    eng.state.snapshot_meta = SnapshotMeta::from_applied_state(
+        Some(log_id(1, 0, 3)),
+        StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 0, 1)), m12()),
+    )?;
     eng.state.purge_upto = Some(log_id(1, 0, 2));
     let snapshot_log_id = log_id(1, 0, 3);
     eng.state.io_state.apply_progress.try_update_all(snapshot_log_id);

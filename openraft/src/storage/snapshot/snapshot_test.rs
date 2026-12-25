@@ -5,10 +5,7 @@ use crate::type_config::alias::SnapshotMetaOf;
 
 #[test]
 fn test_display() {
-    let meta = SnapshotMetaOf::<UTConfig> {
-        last_log_id: Some(log_id(1, 2, 3)),
-        ..Default::default()
-    };
+    let meta = SnapshotMetaOf::<UTConfig>::from_applied_state(Some(log_id(1, 2, 3)), Default::default()).unwrap();
     let snapshot = Snapshot::new(meta.clone(), ());
     assert_eq!(format!("Snapshot{{meta: {}}}", meta), snapshot.to_string());
 }

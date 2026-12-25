@@ -529,11 +529,7 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<StateMachine> {
         let data = self.data.lock().unwrap();
         let snapshot_data = serde_json::to_vec(&*data).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
-        let meta = SnapshotMeta {
-            last_log_id: data.last_applied,
-            last_membership: data.last_membership.clone(),
-            last_timestamp: Default::default(),
-        };
+        let meta = SnapshotMeta::from_applied_state(data.last_applied, data.last_membership.clone())?;
 
         *self.snapshot.lock().unwrap() = Some((meta.clone(), snapshot_data.clone()));
 
@@ -608,17 +604,19 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachine> {
     async fn install_snapshot(&mut self, meta: &SnapshotMeta, snapshot: SnapshotData) -> Result<(), io::Error> {
         let new_data: StateMachineData =
             serde_json::from_slice(snapshot.get_ref()).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        if new_data.last_applied != meta.last_log_id {
+        if new_data.last_applied != meta.last_log_id().cloned() {
             let message = format!(
                 "snapshot data is applied through {:?}, but its metadata states {:?}",
-                new_data.last_applied, meta.last_log_id
+                new_data.last_applied,
+                meta.last_log_id().cloned()
             );
             return Err(io::Error::new(io::ErrorKind::InvalidData, message));
         }
-        if new_data.last_membership != meta.last_membership {
+        if new_data.last_membership != meta.stored_membership() {
             let message = format!(
                 "snapshot data stores membership {}, but its metadata states {}",
-                new_data.last_membership, meta.last_membership
+                new_data.last_membership,
+                meta.stored_membership()
             );
             return Err(io::Error::new(io::ErrorKind::InvalidData, message));
         }

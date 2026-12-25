@@ -366,7 +366,7 @@ fn test_stale_and_duplicate_snapshots_are_discarded() -> anyhow::Result<()> {
         let generations_before = learner.generations()?;
 
         for transfer in [&older, &current] {
-            tracing::info!(snapshot = ?transfer.meta.last_log_id, "Discard an older or duplicate checkpoint");
+            tracing::info!(snapshot = ?transfer.meta.last_log_id().cloned(), "Discard an older or duplicate checkpoint");
             {
                 let response = transfer.send(&learner).await?;
                 let expected_response = SnapshotResponse::new(current.vote);
@@ -410,7 +410,7 @@ fn test_stale_and_duplicate_snapshots_are_discarded() -> anyhow::Result<()> {
             assert_eq!(current_before, actual_current);
             let metrics = learner.raft().metrics();
             let installed = metrics.borrow_watched().snapshot;
-            assert_eq!(current.meta.last_log_id, installed);
+            assert_eq!(current.meta.last_log_id().cloned(), installed);
         }
 
         leader.cleanup().await?;

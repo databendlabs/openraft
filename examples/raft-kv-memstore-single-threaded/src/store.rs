@@ -134,11 +134,7 @@ impl RaftSnapshotBuilder<TypeConfig> for Rc<StateMachineStore> {
             last_membership = state_machine.last_membership.clone();
         }
 
-        let meta = SnapshotMeta {
-            last_log_id: last_applied_log,
-            last_membership,
-            last_timestamp: Default::default(),
-        };
+        let meta = SnapshotMeta::from_applied_state(last_applied_log, last_membership)?;
 
         let snapshot = StoredSnapshot {
             meta: meta.clone(),
@@ -216,8 +212,8 @@ impl RaftStateMachine<TypeConfig> for Rc<StateMachineStore> {
         {
             let updated_state_machine: StateMachineData = serde_json::from_slice(&new_snapshot.data)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            if updated_state_machine.last_applied != meta.last_log_id
-                || updated_state_machine.last_membership != meta.last_membership
+            if updated_state_machine.last_applied != meta.last_log_id().cloned()
+                || updated_state_machine.last_membership != meta.stored_membership()
             {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,

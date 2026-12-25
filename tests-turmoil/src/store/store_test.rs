@@ -199,14 +199,13 @@ async fn install_snapshot_checks_metadata_before_replacing_state() {
 
     tracing::info!(meta = ?incoming.meta, "Reject each metadata mismatch without replacing the selected state");
     {
-        let wrong_log_id = SnapshotMeta {
-            last_log_id: Some(log_id(3)),
-            ..incoming.meta.clone()
-        };
-        let wrong_membership = SnapshotMeta {
-            last_membership: StoredMembership::new(Some(log_id(1)), majority_membership(vec![[2].into()], vec![])),
-            ..incoming.meta.clone()
-        };
+        let wrong_log_id =
+            SnapshotMeta::from_applied_state(Some(log_id(3)), incoming.meta.stored_membership()).unwrap();
+        let wrong_membership = SnapshotMeta::from_applied_state(
+            incoming.meta.last_log_id().cloned(),
+            StoredMembership::new(Some(log_id(1)), majority_membership(vec![[2].into()], vec![])),
+        )
+        .unwrap();
         for meta in [wrong_log_id, wrong_membership] {
             let err = target.install_snapshot(&meta, incoming.snapshot.clone()).await.unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidData, "metadata: {meta:?}");
