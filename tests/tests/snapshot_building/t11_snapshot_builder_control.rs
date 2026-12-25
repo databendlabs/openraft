@@ -130,7 +130,7 @@ async fn sm_can_refuse_snapshot_building() -> Result<()> {
 
         let snapshot = snapshot.unwrap();
         assert_eq!(
-            snapshot.meta.last_log_id,
+            snapshot.meta.last_log_id().cloned(),
             Some(log_id(1, 0, log_index)),
             "snapshot should contain all applied logs"
         );
@@ -139,10 +139,10 @@ async fn sm_can_refuse_snapshot_building() -> Result<()> {
         let state = n0.with_raft_state(|st| st.clone()).await?;
         assert_eq!(
             Some(log_id(1, 0, log_index)),
-            state.snapshot_meta.last_log_id,
+            state.snapshot_meta.last_log_id().cloned(),
             "snapshot_meta should be updated"
         );
-        assert_eq!(snapshot.meta.last_log_id, n0.watch_snapshot_progress().get());
+        assert_eq!(snapshot.meta.last_log_id().cloned(), n0.watch_snapshot_progress().get());
         snapshot.meta
     };
 
@@ -169,7 +169,7 @@ async fn sm_can_refuse_snapshot_building() -> Result<()> {
         assert_eq!(built_meta, snapshot.meta, "stored snapshot should remain unchanged");
         let meta = n0.with_raft_state(|st| st.snapshot_meta.clone()).await?;
         assert_eq!(built_meta, meta, "RaftState.snapshot_meta should remain unchanged");
-        assert_eq!(built_meta.last_log_id, snapshot_progress.get());
+        assert_eq!(built_meta.last_log_id().cloned(), snapshot_progress.get());
     }
 
     tracing::info!(log_index, "--- enable building again and snapshot the final logs");
@@ -194,7 +194,7 @@ async fn sm_can_refuse_snapshot_building() -> Result<()> {
         // Verify final snapshot in storage
         let snapshot = sm.get_current_snapshot().await?;
         assert_eq!(
-            snapshot.unwrap().meta.last_log_id,
+            snapshot.unwrap().meta.last_log_id().cloned(),
             Some(log_id(1, 0, log_index)),
             "new snapshot should contain all logs"
         );
@@ -203,7 +203,7 @@ async fn sm_can_refuse_snapshot_building() -> Result<()> {
         let state = n0.with_raft_state(|st| st.clone()).await?;
         assert_eq!(
             Some(log_id(1, 0, log_index)),
-            state.snapshot_meta.last_log_id,
+            state.snapshot_meta.last_log_id().cloned(),
             "final snapshot_meta should be updated"
         );
     }

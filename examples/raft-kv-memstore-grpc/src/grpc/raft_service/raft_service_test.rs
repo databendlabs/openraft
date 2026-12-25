@@ -371,8 +371,10 @@ fn snapshot_rejects_invalid_membership_or_incomplete_meta() {
         };
         let bad_state = pb::StateMachineData {
             last_applied: complete.last_log_id,
-            last_membership_log_id: complete.last_membership_log_id,
-            last_membership: Some(bad_membership),
+            last_membership: Some(pb::MembershipAtLogPosition {
+                log_id: complete.last_membership_log_id,
+                membership: Some(bad_membership),
+            }),
             ..Default::default()
         };
         for (meta, data, context) in [

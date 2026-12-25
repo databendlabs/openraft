@@ -80,12 +80,7 @@ fn stored_membership() -> StoredMembershipOf<C> {
 }
 
 fn snapshot_meta() -> SnapshotMetaOf<C> {
-    SnapshotMetaOf::<C> {
-        last_log_id: Some(log_id(2, 3, 7)),
-        last_membership: stored_membership(),
-        // The default config has no timestamps, so the layout is that of 0.10.2.
-        last_timestamp: Default::default(),
-    }
+    SnapshotMetaOf::<C>::from_applied_state(Some(log_id(2, 3, 7)), stored_membership()).unwrap()
 }
 
 #[test]

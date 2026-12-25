@@ -35,7 +35,7 @@ async fn get_snapshot() -> anyhow::Result<()> {
 
         let curr_snap = n1.get_snapshot().await?;
         let snap = curr_snap.unwrap();
-        assert_eq!(snap.meta.last_log_id, Some(log_id(1, 0, log_index)));
+        assert_eq!(snap.meta.last_log_id().cloned(), Some(log_id(1, 0, log_index)));
     }
 
     Ok(())
