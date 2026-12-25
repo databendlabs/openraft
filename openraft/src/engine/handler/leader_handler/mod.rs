@@ -3,7 +3,7 @@ use crate::RaftTypeConfig;
 use crate::engine::Command;
 use crate::engine::EngineConfig;
 use crate::engine::EngineOutput;
-use crate::engine::EntryStamper;
+use crate::engine::LogClock;
 use crate::engine::handler::replication_handler::ReplicationHandler;
 use crate::engine::leader_log_ids::LeaderLogIds;
 use crate::engine::quorum_loss_probe::QuorumLossProbe;
@@ -45,7 +45,7 @@ where
     pub(crate) leader: &'x mut Leader<C, WriteQuorumSet<C>>,
     pub(crate) state: &'x mut RaftState<C>,
     pub(crate) output: &'x mut EngineOutput<C, SM>,
-    pub(crate) stamper: &'x mut Option<Box<dyn EntryStamper<C>>>,
+    pub(crate) log_clock: &'x mut Option<LogClock<C>>,
 }
 
 impl<'x, C, SM> LeaderHandler<'x, C, SM>
@@ -58,14 +58,14 @@ where
         leader: &'x mut Leader<C, WriteQuorumSet<C>>,
         state: &'x mut RaftState<C>,
         output: &'x mut EngineOutput<C, SM>,
-        stamper: &'x mut Option<Box<dyn EntryStamper<C>>>,
+        log_clock: &'x mut Option<LogClock<C>>,
     ) -> Self {
         Self {
             config,
             leader,
             state,
             output,
-            stamper,
+            log_clock,
         }
     }
 
@@ -114,12 +114,8 @@ where
                 let mut entry = EntryOf::<C>::new(log_id, payload);
                 // One reading of the clock stamps the batch: `now()` stamps its first entry, and
                 // `next()` of the previous timestamp each later one.
-                if let Some(stamper) = self.stamper.as_mut() {
-                    if i == 0 {
-                        stamper.stamp_first(&mut entry);
-                    } else {
-                        stamper.stamp_next(&mut entry);
-                    }
+                if let Some(log_clock) = self.log_clock.as_mut() {
+                    entry.timestamp = if i == 0 { log_clock.now() } else { log_clock.next() };
                 }
                 if let Some(m) = entry.get_membership() {
                     debug_assert!(

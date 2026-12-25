@@ -56,6 +56,7 @@ async fn stale_vote_with_newer_commit_does_not_apply_overwritten_entry() -> Resu
         let data = ClientRequest::make_request("x", 1);
         let entry = Entry {
             log_id: stale_log_id,
+            timestamp: Default::default(),
             payload: EntryPayload::Normal(data),
         };
         let request = AppendEntriesRequest {
@@ -84,6 +85,7 @@ async fn stale_vote_with_newer_commit_does_not_apply_overwritten_entry() -> Resu
         let data = ClientRequest::make_request("y", 1);
         let replacement = Entry {
             log_id: log_id(2, 1, stale_log_id.index),
+            timestamp: Default::default(),
             payload: EntryPayload::Normal(data),
         };
         let mut entries = vec![replacement];

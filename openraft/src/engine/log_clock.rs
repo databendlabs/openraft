@@ -1,67 +1,40 @@
 use std::fmt;
-use std::marker::PhantomData;
 
 use crate::RaftTypeConfig;
-use crate::engine::EntryStamper;
 use crate::timestamp::TimestampSource;
-use crate::timestamp::Timestamped;
 use crate::type_config::alias::EntryOf;
-use crate::type_config::alias::SnapshotMetaOf;
 use crate::type_config::alias::TimestampOf;
 
-/// Stamps entries with the timestamps of a [`TimestampSource`].
-pub(crate) struct Stamper<C, S>
-where
-    C: RaftTypeConfig,
-    C::Payload: Timestamped<Timestamp = TimestampOf<C>>,
+/// Gives out the timestamps of the entries this node appends as leader, and keeps the greatest
+/// timestamp this node knows of in its log.
+///
+/// The timestamps come from a [`TimestampSource`], and `last` keeps them from going back: the
+/// first timestamp of a batch is at least `last`, and each later one is greater than the one
+/// before it.
+pub(crate) struct LogClock<C>
+where C: RaftTypeConfig
 {
-    source: S,
+    source: Box<dyn TimestampSource<TimestampOf<C>>>,
 
     /// The greatest timestamp this node knows of in its log, the default if it knows none. While
     /// the leader stamps a batch, it is the timestamp of the previous entry.
     last: TimestampOf<C>,
-
-    _p: PhantomData<fn() -> C>,
 }
 
-impl<C, S> Stamper<C, S>
-where
-    C: RaftTypeConfig,
-    C::Payload: Timestamped<Timestamp = TimestampOf<C>>,
+impl<C> LogClock<C>
+where C: RaftTypeConfig
 {
-    pub(crate) fn new(source: S) -> Self {
+    pub(crate) fn new<S>(source: S) -> Self
+    where S: TimestampSource<TimestampOf<C>> {
         Self {
-            source,
+            source: Box::new(source),
             last: TimestampOf::<C>::default(),
-            _p: PhantomData,
         }
     }
 
-    /// Store `timestamp` in `entry`, and set `last` to it.
-    fn store(&mut self, entry: &mut EntryOf<C>, timestamp: TimestampOf<C>) {
-        entry.payload.set_timestamp(timestamp.clone());
-        self.last = timestamp;
-    }
-}
-
-/// Written by hand, because `S` need not implement `Debug`.
-impl<C, S> fmt::Debug for Stamper<C, S>
-where
-    C: RaftTypeConfig,
-    C::Payload: Timestamped<Timestamp = TimestampOf<C>>,
-{
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Stamper").field("last", &self.last).finish_non_exhaustive()
-    }
-}
-
-impl<C, S> EntryStamper<C> for Stamper<C, S>
-where
-    C: RaftTypeConfig,
-    C::Payload: Timestamped<Timestamp = TimestampOf<C>>,
-    S: TimestampSource<TimestampOf<C>>,
-{
-    fn stamp_first(&mut self, entry: &mut EntryOf<C>) {
+    /// Return the timestamp of the first entry of a batch, [`TimestampSource::now()`], which must
+    /// not be less than `last`, and set `last` to it.
+    pub(crate) fn now(&mut self) -> TimestampOf<C> {
         let last = &self.last;
         let now = self.source.now(last);
         debug_assert!(
@@ -69,12 +42,14 @@ where
             "TimestampSource::now() returned {now}, less than last {last}"
         );
 
-        let timestamp = at_least(now, last);
-        self.store(entry, timestamp);
+        self.last = at_least(now, last);
+        self.last.clone()
     }
 
-    fn stamp_next(&mut self, entry: &mut EntryOf<C>) {
-        // `stamp_first()` has set `last` to the timestamp of the first entry of the batch.
+    /// Return the timestamp of a later entry of the batch, [`TimestampSource::next()`] of `last`,
+    /// the timestamp of the previous entry, which it must be greater than, and set `last` to it.
+    pub(crate) fn next(&mut self) -> TimestampOf<C> {
+        // `now()` has set `last` to the timestamp of the first entry of the batch.
         let prev = &self.last;
         let next = self.source.next(prev);
         debug_assert!(
@@ -82,29 +57,31 @@ where
             "TimestampSource::next() returned {next}, not greater than the previous timestamp {prev}"
         );
 
-        let timestamp = at_least(next, prev);
-        self.store(entry, timestamp);
+        self.last = at_least(next, prev);
+        self.last.clone()
     }
 
-    fn observe(&mut self, entry: &EntryOf<C>) {
-        raise(&mut self.last, entry.payload.get_timestamp());
+    /// Raise `last` to `timestamp`, that of an entry or a snapshot this node received or holds.
+    pub(crate) fn observe(&mut self, timestamp: &TimestampOf<C>) {
+        raise(&mut self.last, timestamp);
     }
 
-    fn observe_snapshot(&mut self, meta: &SnapshotMetaOf<C>) {
-        raise(&mut self.last, meta.last_timestamp.clone());
-    }
-
-    fn assert_ascending(&self, entries: &[EntryOf<C>]) {
-        // Reading a timestamp clones it, so release builds skip the loop.
+    /// In debug builds, panic if an entry of `entries`, a batch that this node received, has a
+    /// timestamp less than that of the entry before it, when neither is the default.
+    ///
+    /// An entry without a timestamp, which holds the default, ends the comparison: a leader
+    /// without a source wrote it, and a node that restarts on a log ending in such an entry no
+    /// longer knows `last`. Release builds check nothing.
+    pub(crate) fn assert_ascending(entries: &[EntryOf<C>]) {
         if !cfg!(debug_assertions) {
             return;
         }
 
         let unset = TimestampOf::<C>::default();
         for pair in entries.windows(2) {
-            let prev = pair[0].payload.get_timestamp();
-            let timestamp = pair[1].payload.get_timestamp();
-            if prev == unset || timestamp == unset {
+            let prev = &pair[0].timestamp;
+            let timestamp = &pair[1].timestamp;
+            if *prev == unset || *timestamp == unset {
                 continue;
             }
             assert!(
@@ -116,6 +93,15 @@ where
     }
 }
 
+/// Written by hand, because the source need not implement `Debug`.
+impl<C> fmt::Debug for LogClock<C>
+where C: RaftTypeConfig
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LogClock").field("last", &self.last).finish_non_exhaustive()
+    }
+}
+
 /// Return `timestamp`, or `last` if `timestamp` is less than `last` or does not compare with it.
 fn at_least<T>(timestamp: T, last: &T) -> T
 where T: PartialOrd + Clone {
@@ -124,10 +110,10 @@ where T: PartialOrd + Clone {
 
 /// Replace `last` with `timestamp` if `timestamp` is greater. An incomparable timestamp leaves
 /// `last` as it is, and so does the default, which no timestamp is below.
-fn raise<T>(last: &mut T, timestamp: T)
-where T: PartialOrd {
-    if timestamp > *last {
-        *last = timestamp;
+fn raise<T>(last: &mut T, timestamp: &T)
+where T: PartialOrd + Clone {
+    if *timestamp > *last {
+        *last = timestamp.clone();
     }
 }
 
@@ -154,22 +140,22 @@ mod tests {
     fn test_raise_keeps_the_greatest_timestamp() {
         let mut last = f64::default();
 
-        raise(&mut last, 0.0);
+        raise(&mut last, &0.0);
         assert_eq!(0.0, last, "the default leaves the default as it is");
 
-        raise(&mut last, 2.0);
+        raise(&mut last, &2.0);
         assert_eq!(2.0, last, "a timestamp above the default replaces it");
 
-        raise(&mut last, 1.0);
+        raise(&mut last, &1.0);
         assert_eq!(2.0, last, "a smaller timestamp is ignored");
 
-        raise(&mut last, f64::NAN);
+        raise(&mut last, &f64::NAN);
         assert_eq!(2.0, last, "an incomparable timestamp is ignored");
 
-        raise(&mut last, 0.0);
+        raise(&mut last, &0.0);
         assert_eq!(2.0, last, "the default is ignored");
 
-        raise(&mut last, 3.0);
+        raise(&mut last, &3.0);
         assert_eq!(3.0, last);
     }
 }

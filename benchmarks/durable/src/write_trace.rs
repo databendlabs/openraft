@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 
 use openraft::entry::RaftPayload;
 use openraft::impls::Entry;
+use openraft::timestamp::RaftTimestamp;
 use openraft::vote::RaftCommittedLeaderId;
 use serde::Serialize;
 
@@ -74,10 +75,11 @@ pub(crate) fn now() -> Option<u64> {
 
 /// The first and last log index of `entries`, or `None` when there are none: a request without
 /// entries, such as a heartbeat, carries no write.
-pub(crate) fn indexes<CLID, P>(entries: &[Entry<CLID, P>]) -> Option<(u64, u64)>
+pub(crate) fn indexes<CLID, P, T>(entries: &[Entry<CLID, P, T>]) -> Option<(u64, u64)>
 where
     CLID: RaftCommittedLeaderId,
     P: RaftPayload,
+    T: RaftTimestamp,
 {
     match (entries.first(), entries.last()) {
         (Some(first), Some(last)) => Some((first.log_id().index(), last.log_id().index())),

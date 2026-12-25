@@ -75,7 +75,7 @@ use tracing::Level;
 use tracing::trace_span;
 
 pub use self::leader::Leader;
-use self::unstarted_raft::StamperSlot;
+use self::unstarted_raft::ClockSlot;
 pub use self::unstarted_raft::UnstartedRaft;
 pub use self::watch_handle::WatchChangeHandle;
 use crate::Extensions;
@@ -587,7 +587,7 @@ where
 
         // `UnstartedRaft::with_timestamp_source()` fills it, and the start closure empties it into
         // the Engine.
-        let stamper_slot = StamperSlot::<C>::default();
+        let clock_slot = ClockSlot::<C>::default();
 
         // The logs applied before the core starts, such as those that `get_initial_state()`
         // re-applies, are not observed: the log stages start after them.
@@ -615,11 +615,11 @@ where
             let tx_install_snapshot = tx_install_snapshot.clone();
             let rx_metrics = rx_metrics.clone();
             let rx_server_metrics = rx_server_metrics.clone();
-            let stamper_slot = stamper_slot.clone();
+            let clock_slot = clock_slot.clone();
 
             Box::new(move |_inner: &RaftInner<C>| {
                 let mut engine = engine;
-                engine.stamper = stamper_slot.lock().unwrap().take();
+                engine.log_clock = clock_slot.lock().unwrap().take();
 
                 let buffered = config.enable_unbounded_state_machine_buffer();
                 let sm_cmd_rx = sm::command_receiver::CommandReceiver::new(sm_cmd_rx, buffered);
@@ -733,7 +733,7 @@ where
                 sm_cmd_tx: weak_sm_cmd_tx,
                 install_snapshot_tx: tx_install_snapshot,
             },
-            stamper_slot,
+            clock_slot,
         ))
     }
 

@@ -135,6 +135,7 @@ fn leader_restart_preserves_entry_identity(restore: bool) {
             let entries = follower_store.try_get_log_entries(log_id.index..=log_id.index).await?;
             let expected = Entry {
                 log_id,
+                timestamp: Default::default(),
                 payload: EntryPayload::Normal(request),
             };
             assert_eq!(entries, vec![expected.clone()]);

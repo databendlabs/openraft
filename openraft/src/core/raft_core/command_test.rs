@@ -8,7 +8,7 @@ use super::*;
 use crate::core::io_flush_tracking::IoProgressWatcher;
 use crate::core::sm::command_receiver::CommandReceiver;
 use crate::core::sm::worker::Worker;
-use crate::engine::EntryStamper;
+use crate::engine::LogClock;
 use crate::engine::LogIdList;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
@@ -21,6 +21,7 @@ use crate::storage::IOCompletionSender;
 use crate::storage::LogState;
 use crate::storage::RaftStateMachine;
 use crate::testing::blank_ent;
+use crate::timestamp::TimestampSource;
 use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::OneshotReceiverOf;
 use crate::type_config::alias::OneshotSenderOf;
@@ -28,7 +29,9 @@ use crate::type_config::alias::SnapshotMetaOf;
 use crate::type_config::alias::SnapshotOf;
 use crate::type_config::alias::StoredMembershipOf;
 
-type C = UTConfig;
+/// Entries carry `u64` timestamps, which no test stamps but
+/// [`observe_last_timestamp_reads_the_snapshot_and_the_last_entry`] reads.
+type C = UTConfig<(), openraft_rt_tokio::TokioRuntime, u64>;
 type Core = RaftCore<C, NoNetwork, TestLog, TestStateMachine>;
 
 const NOTIFICATION_CAPACITY: usize = 8;
@@ -79,10 +82,16 @@ struct TestLog {
     fail_vote: bool,
 }
 
+/// Reads blank entries 0 to 2 of term 1, each stamped with 10 times its index.
 impl crate::RaftLogReader<C> for TestLog {
-    async fn try_get_log_entries<R>(&mut self, _range: R) -> Result<Vec<EntryOf<C>>, io::Error>
+    async fn try_get_log_entries<R>(&mut self, range: R) -> Result<Vec<EntryOf<C>>, io::Error>
     where R: RangeBounds<u64> + Clone + Debug + OptionalSend {
-        Ok((0..=2).filter(|i| _range.contains(i)).map(|i| blank_ent::<C>(1, 1, i)).collect())
+        let entries = (0..=2).filter(|i| range.contains(i)).map(|i| {
+            let mut entry = blank_ent::<C>(1, 1, i);
+            entry.timestamp = 10 * i;
+            entry
+        });
+        Ok(entries.collect())
     }
 
     async fn read_vote(&mut self) -> Result<Option<VoteOf<C>>, io::Error> {
@@ -437,78 +446,61 @@ async fn check_blocked_send(fail_vote: bool) {
     }
 }
 
-/// What [`ObservingStamper`] was shown.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Observed {
-    Snapshot(Option<LogIdOf<C>>),
-    Entry(LogIdOf<C>),
+/// A source whose `now()` returns `last`, so that a test reads the greatest timestamp the log
+/// clock was shown.
+struct EchoLast;
+
+impl TimestampSource<u64> for EchoLast {
+    fn now(&mut self, last: &u64) -> u64 {
+        *last
+    }
+
+    fn next(&mut self, prev: &u64) -> u64 {
+        prev + 1
+    }
 }
 
-/// An [`EntryStamper`] that records what it observes, and stamps nothing.
-#[derive(Debug)]
-struct ObservingStamper {
-    observed: Arc<std::sync::Mutex<Vec<Observed>>>,
-}
-
-impl EntryStamper<C> for ObservingStamper {
-    fn stamp_first(&mut self, _entry: &mut EntryOf<C>) {
-        unreachable!("the test stamps no entry")
-    }
-
-    fn stamp_next(&mut self, _entry: &mut EntryOf<C>) {
-        unreachable!("the test stamps no entry")
-    }
-
-    fn observe(&mut self, entry: &EntryOf<C>) {
-        self.observed.lock().unwrap().push(Observed::Entry(entry.log_id()));
-    }
-
-    fn observe_snapshot(&mut self, meta: &SnapshotMetaOf<C>) {
-        self.observed.lock().unwrap().push(Observed::Snapshot(meta.last_log_id));
-    }
-
-    fn assert_ascending(&self, _entries: &[EntryOf<C>]) {}
-}
-
-/// Before startup, the core shows the stamper its snapshot and its last log entry, unless the log
-/// is purged up to that entry.
+/// Before startup, the core raises the log clock to the timestamps of its snapshot and of its last
+/// log entry, unless the log is purged up to that entry.
 #[test]
 fn observe_last_timestamp_reads_the_snapshot_and_the_last_entry() {
     run_paused(async {
         let (mut core, _control) = core(1);
         // The test sets the log and the snapshot, but no committed log ID that includes them.
         core.engine.state.enable_validation(false);
-        let observed = Arc::<std::sync::Mutex<Vec<Observed>>>::default();
-        core.engine.stamper = Some(Box::new(ObservingStamper {
-            observed: observed.clone(),
-        }));
-        let snapshot_meta = |last_log_id| SnapshotMetaOf::<C> {
+        let snapshot_meta = |last_log_id, last_timestamp| SnapshotMetaOf::<C> {
             last_log_id: Some(last_log_id),
             last_membership: StoredMembershipOf::<C>::default(),
-            last_timestamp: Default::default(),
+            last_timestamp,
         };
 
-        tracing::info!("--- the snapshot includes index 1, and the log holds entries 0 to 2");
+        tracing::info!("--- the log holds entries 0 to 2: entry 2, stamped 20, is newer than the snapshot");
         {
-            core.engine.state.snapshot_meta = snapshot_meta(log_id(1, 1, 1));
+            core.engine.log_clock = Some(LogClock::new(EchoLast));
+            core.engine.state.snapshot_meta = snapshot_meta(log_id(1, 1, 1), 15);
             core.engine.state.log_ids = LogIdList::new(None, [log_id(1, 1, 0), log_id(1, 1, 2)]);
             core.observe_last_timestamp().await.unwrap();
 
-            let want = vec![
-                Observed::Snapshot(Some(log_id(1, 1, 1))),
-                Observed::Entry(log_id(1, 1, 2)),
-            ];
-            assert_eq!(want, std::mem::take(&mut *observed.lock().unwrap()));
+            assert_eq!(20, core.engine.log_clock.as_mut().unwrap().now());
+        }
+
+        tracing::info!("--- the snapshot, stamped 25, is newer than entry 2");
+        {
+            core.engine.log_clock = Some(LogClock::new(EchoLast));
+            core.engine.state.snapshot_meta = snapshot_meta(log_id(1, 1, 1), 25);
+            core.observe_last_timestamp().await.unwrap();
+
+            assert_eq!(25, core.engine.log_clock.as_mut().unwrap().now());
         }
 
         tracing::info!("--- the log is purged up to its last entry, 3, which only the snapshot includes");
         {
-            core.engine.state.snapshot_meta = snapshot_meta(log_id(1, 1, 3));
+            core.engine.log_clock = Some(LogClock::new(EchoLast));
+            core.engine.state.snapshot_meta = snapshot_meta(log_id(1, 1, 3), 35);
             core.engine.state.log_ids = LogIdList::new(Some(log_id(1, 1, 3)), []);
             core.observe_last_timestamp().await.unwrap();
 
-            let want = vec![Observed::Snapshot(Some(log_id(1, 1, 3)))];
-            assert_eq!(want, std::mem::take(&mut *observed.lock().unwrap()));
+            assert_eq!(35, core.engine.log_clock.as_mut().unwrap().now());
         }
     });
 }
