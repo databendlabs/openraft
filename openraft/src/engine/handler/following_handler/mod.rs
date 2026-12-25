@@ -300,7 +300,7 @@ where
         let meta = &snapshot.meta;
         tracing::info!("install full snapshot, meta: {:?}", meta);
 
-        let snap_last_log_id = meta.last_log_id.clone();
+        let snap_last_log_id = meta.last_log_id().cloned();
 
         if snap_last_log_id.as_ref() <= self.state.local_committed() {
             tracing::info!(
@@ -393,7 +393,7 @@ where
         self.state.apply_progress_mut().accept(snap_last_log_id.clone());
         self.state.snapshot_progress_mut().accept(snap_last_log_id.clone());
 
-        self.membership_install_snapshot(meta.last_membership.clone(), snap_last_log_id.index());
+        self.membership_install_snapshot(meta.stored_membership(), snap_last_log_id.index());
 
         self.output.push_command(Command::from(sm::Command::install_full_snapshot(snapshot, log_io_id)));
 

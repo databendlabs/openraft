@@ -47,11 +47,19 @@ Commit messages start with a keyword indicating the type of change:
   log ID and timestamp. With `NoTimestamp`, use `AtLogPositionOf::<C, ()>::new(log_id, ())`
   for the applied position and `try_into_entry(Default::default())` for the stored membership.
   Return `AppliedState::default()` when both are absent. Stored `NoTimestamp` data is unchanged.
-- `SnapshotMeta` has a new field, `last_timestamp`, the greatest timestamp of the entries a
-  snapshot includes, and so does `openraft_legacy::network_v1::SnapshotMeta`. A struct literal of
-  either adds `last_timestamp: Default::default()`, or, in a config whose entries carry
-  timestamps, the greatest timestamp its state machine applied. With `NoTimestamp`, the serialized
-  form of both is unchanged.
+- Replace `SnapshotMeta` struct literals with `SnapshotMeta::new(applied.last_applied,
+  applied.last_membership)` when both positions describe the captured prefix. Do not include a
+  stored membership ahead of that prefix. Stores with separate fields can use
+  `SnapshotMeta::from_parts(last_log_id, last_membership, log_time, membership_timestamp)`,
+  or `SnapshotMeta::from_applied_state(last_log_id, last_membership)` without timestamps.
+  Both constructors that take `StoredMembership` reject a non-default membership without a
+  log ID. So does deserialization into the core `SnapshotMeta`.
+  `last_log_id()` borrows the ID, `stored_membership()` returns a `StoredMembership`, and
+  `last_membership()` borrows the timestamped membership entry if present.
+  For `openraft_legacy::network_v1::SnapshotMeta`, use `SnapshotMeta::new(meta, snapshot_id)`
+  or add both `last_timestamp` and `last_membership_timestamp` to its struct literal.
+  Its `into_meta()` returns a `Result` and applies the same validation.
+  With `NoTimestamp`, the serialized form of valid metadata is unchanged.
 - `SnapshotMeta` and `Snapshot` take the timestamp type as a new last type parameter, which
   defaults to `NoTimestamp`: `SnapshotMeta<CLID, Mem, T>` and `Snapshot<CLID, Mem, SD, T>`. Code
   that names them without it keeps compiling for a config without timestamps. A config with

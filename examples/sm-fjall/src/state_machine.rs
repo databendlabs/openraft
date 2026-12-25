@@ -111,16 +111,21 @@ where C: RaftTypeConfig
         bytes.map(|bytes| deserialize(&bytes)).transpose()
     }
 
-    /// Read the applied state in `view`, as the metadata of a snapshot of it.
-    pub(crate) fn read_applied<R>(&self, view: &R) -> Result<SnapshotMetaOf<C>, io::Error>
+    /// Read both applied positions from the same view.
+    pub(crate) fn read_applied<R>(&self, view: &R) -> io::Result<AppliedState<C>>
     where R: Readable {
         let last_log_id = read(view, &self.meta, LAST_APPLIED_LOG)?;
-        let last_membership = read(view, &self.meta, LAST_MEMBERSHIP)?.unwrap_or_default();
-
-        Ok(SnapshotMetaOf::<C> {
-            last_log_id,
-            last_membership,
-            last_timestamp: self.read_timestamp(view, LAST_TIMESTAMP)?,
+        let last_membership = read::<StoredMembershipOf<C>, _>(view, &self.meta, LAST_MEMBERSHIP)?.unwrap_or_default();
+        let timestamp = self.read_timestamp(view, LAST_TIMESTAMP)?;
+        let last_applied = last_log_id.map(|log_id| AtLogPositionOf::<C, ()> {
+            log_id,
+            payload: (),
+            timestamp,
+        });
+        let timestamp = self.read_timestamp(view, LAST_MEMBERSHIP_TIMESTAMP)?;
+        Ok(AppliedState {
+            last_applied,
+            last_membership: last_membership.try_into_entry(timestamp)?,
         })
     }
 
@@ -151,7 +156,7 @@ where C: RaftTypeConfig
         let _guard = self.snapshot_lock.lock().unwrap_or_else(PoisonError::into_inner);
 
         let current = read::<SnapshotMetaOf<C>, _>(&self.db.snapshot(), &self.snapshot, SNAPSHOT_META)?;
-        if current.is_some_and(|current| current.last_log_id > meta.last_log_id) {
+        if current.is_some_and(|current| current.last_log_id() > meta.last_log_id()) {
             tracing::info!("a newer snapshot is installed, do not store the built one: {}", meta);
             return Ok(());
         }
@@ -184,19 +189,21 @@ where C: RaftTypeConfig
             batch.insert(&self.data, key.as_str(), serialize(value)?);
         }
 
-        match &meta.last_log_id {
+        match meta.last_log_id() {
             Some(log_id) => batch.insert(&self.meta, LAST_APPLIED_LOG, serialize(log_id)?),
             None => batch.remove(&self.meta, LAST_APPLIED_LOG),
         }
-        batch.insert(&self.meta, LAST_MEMBERSHIP, serialize(&meta.last_membership)?);
+        batch.insert(&self.meta, LAST_MEMBERSHIP, serialize(&meta.stored_membership())?);
         if std::any::TypeId::of::<C::Timestamp>() != std::any::TypeId::of::<openraft::impls::NoTimestamp>() {
-            if meta.last_log_id.is_some() && meta.last_timestamp != C::Timestamp::default() {
-                batch.insert(&self.meta, LAST_TIMESTAMP, serialize(&meta.last_timestamp)?);
-            } else {
-                batch.remove(&self.meta, LAST_TIMESTAMP);
+            for (key, timestamp) in [
+                (LAST_TIMESTAMP, meta.last_timestamp()),
+                (LAST_MEMBERSHIP_TIMESTAMP, meta.last_membership_timestamp()),
+            ] {
+                match timestamp.filter(|timestamp| **timestamp != C::Timestamp::default()) {
+                    Some(timestamp) => batch.insert(&self.meta, key, serialize(timestamp)?),
+                    None => batch.remove(&self.meta, key),
+                }
             }
-            // The current snapshot format does not carry a membership timestamp.
-            batch.remove(&self.meta, LAST_MEMBERSHIP_TIMESTAMP);
         }
 
         batch.insert(&self.snapshot, SNAPSHOT_META, serialize(meta)?);
@@ -213,19 +220,8 @@ where C: RaftTypeConfig<D = types_kv::Request, R = types_kv::Response, Payload =
 
     type SnapshotBuilder = FjallSnapshotBuilder<C>;
 
-    async fn applied_state(&mut self) -> Result<AppliedState<C>, io::Error> {
-        let view = self.db.snapshot();
-        let meta = self.read_applied(&view)?;
-        let last_applied = meta.last_log_id.map(|log_id| AtLogPositionOf::<C, ()> {
-            log_id,
-            payload: (),
-            timestamp: meta.last_timestamp,
-        });
-        let timestamp = self.read_timestamp(&view, LAST_MEMBERSHIP_TIMESTAMP)?;
-        Ok(AppliedState {
-            last_applied,
-            last_membership: meta.last_membership.try_into_entry(timestamp)?,
-        })
+    async fn applied_state(&mut self) -> io::Result<AppliedState<C>> {
+        self.read_applied(&self.db.snapshot())
     }
 
     async fn apply<Strm>(&mut self, mut entries: Strm) -> Result<(), io::Error>

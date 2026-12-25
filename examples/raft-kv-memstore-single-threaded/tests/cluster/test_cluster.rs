@@ -310,14 +310,8 @@ fn test_install_snapshot_metadata() {
             let snapshot = source.build_snapshot().await.unwrap();
             target.install_snapshot(&snapshot.meta, snapshot.snapshot.clone()).await.unwrap();
             let applied = target.applied_state().await.unwrap();
-            assert_eq!(
-                snapshot.meta.last_log_id,
-                applied.last_applied.map(|entry| entry.log_id)
-            );
-            assert_eq!(
-                snapshot.meta.last_membership.clone().try_into_entry(Default::default()).unwrap(),
-                applied.last_membership
-            );
+            assert_eq!(snapshot.meta.last_log(), applied.last_applied.as_ref());
+            assert_eq!(snapshot.meta.last_membership(), applied.last_membership.as_ref());
             assert_eq!("old", target.state_machine.borrow().data["key"]);
             snapshot
         };
@@ -327,17 +321,17 @@ fn test_install_snapshot_metadata() {
             *source.state_machine.borrow_mut() = state_at(2, 2, "new");
             source.build_snapshot().await.unwrap()
         };
-        let wrong_log_id = SnapshotMeta {
-            last_log_id: previous.meta.last_log_id,
-            ..incoming.meta.clone()
-        };
-        let wrong_membership = SnapshotMeta {
-            last_membership: StoredMembership::new(
-                incoming.meta.last_log_id,
-                previous.meta.last_membership.membership().clone(),
+        let wrong_log_id =
+            SnapshotMeta::from_applied_state(previous.meta.last_log_id().cloned(), incoming.meta.stored_membership())
+                .unwrap();
+        let wrong_membership = SnapshotMeta::from_applied_state(
+            incoming.meta.last_log_id().cloned(),
+            StoredMembership::new(
+                incoming.meta.last_log_id().cloned(),
+                previous.meta.stored_membership().membership().clone(),
             ),
-            ..incoming.meta.clone()
-        };
+        )
+        .unwrap();
 
         for (field, meta) in [("last_log_id", wrong_log_id), ("last_membership", wrong_membership)] {
             tracing::info!(field, "--- reject the mismatch without changing state or snapshot");
@@ -349,14 +343,8 @@ fn test_install_snapshot_metadata() {
                     "mismatched {field}"
                 );
                 let applied = target.applied_state().await.unwrap();
-                assert_eq!(
-                    previous.meta.last_log_id,
-                    applied.last_applied.map(|entry| entry.log_id)
-                );
-                assert_eq!(
-                    previous.meta.last_membership.clone().try_into_entry(Default::default()).unwrap(),
-                    applied.last_membership
-                );
+                assert_eq!(previous.meta.last_log(), applied.last_applied.as_ref());
+                assert_eq!(previous.meta.last_membership(), applied.last_membership.as_ref());
                 assert_eq!("old", target.state_machine.borrow().data["key"]);
                 let current = target.get_current_snapshot().await.unwrap().unwrap();
                 assert_eq!(previous.meta, current.meta);

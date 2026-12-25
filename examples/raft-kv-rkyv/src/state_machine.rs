@@ -38,11 +38,7 @@ impl RaftSnapshotBuilder<TypeConfig> for StateMachine {
 
     async fn build_snapshot(&mut self) -> io::Result<Snapshot> {
         let state = self.state.lock().await;
-        let meta = SnapshotMeta {
-            last_log_id: state.last_applied,
-            last_membership: state.membership.clone(),
-            last_timestamp: Default::default(),
-        };
+        let meta = SnapshotMeta::from_applied_state(state.last_applied, state.membership.clone())?;
         let bytes = Codec::encode(&*state)?;
         let snapshot = Snapshot {
             meta,
@@ -98,7 +94,7 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
     async fn install_snapshot(&mut self, meta: &SnapshotMeta, snapshot: Self::SnapshotData) -> io::Result<()> {
         let bytes = snapshot.into_inner();
         let state: State = Codec::decode(&bytes)?;
-        if state.last_applied != meta.last_log_id || state.membership != meta.last_membership {
+        if state.last_applied != meta.last_log_id().cloned() || state.membership != meta.stored_membership() {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "snapshot metadata mismatch"));
         }
         // Take both guards, in the order build_snapshot takes them, before assigning either value,
@@ -142,11 +138,7 @@ mod tests {
                 ..State::default()
             };
             state.values.insert("key".to_string(), ArchiveBuffer::new("key", value)?);
-            let meta = SnapshotMeta {
-                last_log_id: state.last_applied,
-                last_membership: state.membership.clone(),
-                last_timestamp: Default::default(),
-            };
+            let meta = SnapshotMeta::from_applied_state(state.last_applied, state.membership.clone())?;
             Ok((meta, Codec::encode(&state)?))
         };
         let (old_meta, old_bytes) = snapshot_at(1, "old")?;
@@ -179,10 +171,7 @@ mod tests {
         );
         let previous = {
             assert_eq!("old", sm.get("key").await.unwrap().archived().value.as_str());
-            assert_eq!(
-                old_meta.last_log_id,
-                sm.applied_state().await?.last_applied.map(|entry| entry.log_id)
-            );
+            assert_eq!(old_meta.last_log(), sm.applied_state().await?.last_applied.as_ref());
             let previous = sm.get_current_snapshot().await?.unwrap();
             assert_eq!(old_meta, previous.meta);
             previous
@@ -192,10 +181,7 @@ mod tests {
         {
             sm.install_snapshot(&new_meta, io::Cursor::new(new_bytes.clone())).await?;
             assert_eq!("new", sm.get("key").await.unwrap().archived().value.as_str());
-            assert_eq!(
-                new_meta.last_log_id,
-                sm.applied_state().await?.last_applied.map(|entry| entry.log_id)
-            );
+            assert_eq!(new_meta.last_log(), sm.applied_state().await?.last_applied.as_ref());
             let current = sm.get_current_snapshot().await?.unwrap();
             assert_eq!(new_meta, current.meta);
             assert_eq!(new_bytes, current.snapshot.into_inner());

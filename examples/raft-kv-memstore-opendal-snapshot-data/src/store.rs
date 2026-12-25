@@ -86,6 +86,8 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<StateMachineStore> {
             data = state_machine;
         }
 
+        let meta = SnapshotMeta::from_applied_state(last_applied_log, last_membership)?;
+
         // Generate a unique path to store the snapshot at.
         // Users can design their own logic for this like using uuid.
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
@@ -101,12 +103,6 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<StateMachineStore> {
             .await
             .map_err(|e| storage_error("write", &snapshot_filename, e))?;
 
-        let meta = SnapshotMeta {
-            last_log_id: last_applied_log,
-            last_membership,
-            last_timestamp: Default::default(),
-        };
-
         let snapshot = StoredSnapshot {
             meta: meta.clone(),
             data: snapshot_filename.clone(),
@@ -115,7 +111,10 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<StateMachineStore> {
         {
             let mut current_snapshot = self.current_snapshot.lock().unwrap();
             // A newer snapshot may have been installed while this upload was in flight.
-            if current_snapshot.as_ref().is_none_or(|current| current.meta.last_log_id < meta.last_log_id) {
+            if current_snapshot
+                .as_ref()
+                .is_none_or(|current| current.meta.last_log_id().cloned() < meta.last_log_id().cloned())
+            {
                 *current_snapshot = Some(snapshot);
             }
         }
@@ -260,18 +259,22 @@ fn storage_error(operation: &str, path: &str, err: opendal::Error) -> io::Error 
 /// metadata disagree would make `applied_state()` and `get_current_snapshot()` describe different
 /// states.
 fn check_snapshot_meta(path: &str, state: &StateMachineData, meta: &SnapshotMeta) -> Result<(), io::Error> {
-    if state.last_applied != meta.last_log_id {
+    if state.last_applied != meta.last_log_id().cloned() {
         let message = format!(
             "snapshot object {} is applied through {:?}, but its metadata states {:?}",
-            path, state.last_applied, meta.last_log_id
+            path,
+            state.last_applied,
+            meta.last_log_id().cloned()
         );
         return Err(io::Error::new(io::ErrorKind::InvalidData, message));
     }
 
-    if state.last_membership != meta.last_membership {
+    if state.last_membership != meta.stored_membership() {
         let message = format!(
             "snapshot object {} stores membership {}, but its metadata states {}",
-            path, state.last_membership, meta.last_membership
+            path,
+            state.last_membership,
+            meta.stored_membership()
         );
         return Err(io::Error::new(io::ErrorKind::InvalidData, message));
     }
@@ -313,11 +316,7 @@ mod tests {
         };
         op.write(path, encode(&state)).await.unwrap();
 
-        SnapshotMeta {
-            last_log_id: Some(last_log_id),
-            last_membership: StoredMembership::default(),
-            last_timestamp: Default::default(),
-        }
+        SnapshotMeta::from_applied_state(Some(last_log_id), StoredMembership::default()).unwrap()
     }
 
     /// An installation whose object is missing, is not a state image, or disagrees with the
@@ -349,22 +348,21 @@ mod tests {
                 (
                     "an image applied through 20 with metadata applied through 21",
                     "at-20",
-                    SnapshotMeta {
-                        last_log_id: Some(log_id::<TypeConfig>(1, 1, 21)),
-                        ..meta_20.clone()
-                    },
+                    SnapshotMeta::from_applied_state(Some(log_id::<TypeConfig>(1, 1, 21)), meta_20.stored_membership())
+                        .unwrap(),
                     io::ErrorKind::InvalidData,
                 ),
                 (
                     "an image with metadata of another membership config",
                     "at-20",
-                    SnapshotMeta {
-                        last_membership: StoredMembership::new(
-                            None,
+                    SnapshotMeta::from_applied_state(
+                        meta_20.last_log_id().cloned(),
+                        StoredMembership::new(
+                            Some(log_id::<TypeConfig>(1, 1, 1)),
                             Membership::new_with_defaults(vec![btreeset! {1, 2, 3}], []),
                         ),
-                        ..meta_20.clone()
-                    },
+                    )
+                    .unwrap(),
                     io::ErrorKind::InvalidData,
                 ),
             ];
@@ -377,11 +375,8 @@ mod tests {
                     assert!(err.to_string().contains(path), "{desc}: {err}");
 
                     let applied = sm.applied_state().await.unwrap();
-                    assert_eq!(meta_10.last_log_id, applied.last_applied.map(|entry| entry.log_id));
-                    assert_eq!(
-                        meta_10.last_membership.clone().try_into_entry(Default::default()).unwrap(),
-                        applied.last_membership
-                    );
+                    assert_eq!(meta_10.last_log(), applied.last_applied.as_ref());
+                    assert_eq!(meta_10.last_membership(), applied.last_membership.as_ref());
                     assert_eq!(installed_10, sm.state_machine.lock().await.data);
 
                     let current = sm.get_current_snapshot().await.unwrap().unwrap();
@@ -395,11 +390,8 @@ mod tests {
                 sm.install_snapshot(&meta_20, "at-20".to_string()).await.unwrap();
 
                 let applied = sm.applied_state().await.unwrap();
-                assert_eq!(meta_20.last_log_id, applied.last_applied.map(|entry| entry.log_id));
-                assert_eq!(
-                    meta_20.last_membership.clone().try_into_entry(Default::default()).unwrap(),
-                    applied.last_membership
-                );
+                assert_eq!(meta_20.last_log(), applied.last_applied.as_ref());
+                assert_eq!(meta_20.last_membership(), applied.last_membership.as_ref());
 
                 let current = sm.get_current_snapshot().await.unwrap().unwrap();
                 assert_eq!(meta_20, current.meta);

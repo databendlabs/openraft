@@ -1144,7 +1144,7 @@ async fn bounded_send_handles_full_notification_channel() -> Result<()> {
     {
         sm_gate.release();
         let snapshot = TypeConfig::timeout(WAIT_TIMEOUT, build).await???;
-        let held = snapshot.meta.last_log_id;
+        let held = snapshot.meta.last_log_id().cloned();
         assert_eq!(
             Some(first_snapshot),
             held,

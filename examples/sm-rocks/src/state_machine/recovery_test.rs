@@ -69,14 +69,14 @@ fn membership(installed: bool) -> MembershipOf<TypeConfig> {
 fn expected_meta(installed: bool) -> SnapshotMetaOf<TypeConfig> {
     let index = if installed { 5 } else { 2 };
     let membership_index = if installed { 3 } else { 1 };
-    SnapshotMetaOf::<TypeConfig> {
-        last_log_id: Some(log_id::<TypeConfig>(1, 1, index)),
-        last_membership: StoredMembershipOf::<TypeConfig>::new(
+    SnapshotMetaOf::<TypeConfig>::from_applied_state(
+        Some(log_id::<TypeConfig>(1, 1, index)),
+        StoredMembershipOf::<TypeConfig>::new(
             Some(log_id::<TypeConfig>(1, 1, membership_index)),
             membership(installed),
         ),
-        last_timestamp: Default::default(),
-    }
+    )
+    .unwrap()
 }
 
 fn expected_data(installed: bool) -> BTreeMap<String, VersionedValue> {
@@ -144,7 +144,7 @@ async fn recover(root: &Path, installed: bool) {
     let mut logs = RocksLogStore::<TypeConfig>::open(root.join("log")).unwrap();
     logs.save_vote(&Vote::new_committed(1, 1)).await.unwrap();
     let meta = expected_meta(installed);
-    logs.purge(meta.last_log_id.unwrap()).await.unwrap();
+    logs.purge(meta.last_log_id().cloned().unwrap()).await.unwrap();
     let _initial = StorageHelper::new(&mut logs, &mut state).with_id(1).get_initial_state().await.unwrap();
     let snapshot = state.get_current_snapshot().await.unwrap().unwrap();
     assert_eq!(meta, snapshot.meta);
@@ -178,12 +178,19 @@ fn mismatched_snapshot_metadata_preserves_complete_previous_state() {
             let before = target.get_current_snapshot().await.unwrap().unwrap();
             let directories = generations(&target.base_dir);
             let current = fs::read(target.base_dir.join(CURRENT_FILE)).unwrap();
-            let mut metadata = snapshot.meta.clone();
-            if mismatch == "last_log_id" {
-                metadata.last_log_id = Some(log_id::<TypeConfig>(1, 1, 6));
+            let metadata = if mismatch == "last_log_id" {
+                SnapshotMetaOf::<TypeConfig>::from_applied_state(
+                    Some(log_id::<TypeConfig>(1, 1, 6)),
+                    snapshot.meta.stored_membership(),
+                )
+                .unwrap()
             } else {
-                metadata.last_membership = expected_meta(false).last_membership;
-            }
+                SnapshotMetaOf::<TypeConfig>::from_applied_state(
+                    snapshot.meta.last_log_id().cloned(),
+                    expected_meta(false).stored_membership(),
+                )
+                .unwrap()
+            };
             tracing::info!(mismatch, "Reject metadata that disagrees with the received database");
             {
                 let error = target.install_snapshot(&metadata, snapshot.snapshot).await.unwrap_err();

@@ -430,11 +430,11 @@ mod tests {
 
         let log_id = LogIdOf::<TypeConfig>::new(LeaderId::new(1, 2), 3);
         let membership = Membership::<u64, NodeInfo>::new_with_defaults(vec![BTreeSet::from([1, 2])], []);
-        let meta = SnapshotMetaOf::<TypeConfig> {
-            last_log_id: Some(log_id),
-            last_membership: StoredMembership::new(Some(log_id), membership),
-            last_timestamp: Default::default(),
-        };
+        let meta = SnapshotMetaOf::<TypeConfig>::from_applied_state(
+            Some(log_id),
+            StoredMembership::new(Some(log_id), membership),
+        )
+        .unwrap();
         let vote = Vote::new_committed(1, 2);
         let request = (vote, meta, serde_json::to_vec(&data).unwrap());
         let len = serde_json::to_vec(&request).unwrap().len();
