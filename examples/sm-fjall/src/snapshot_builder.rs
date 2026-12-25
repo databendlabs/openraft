@@ -5,6 +5,7 @@ use std::io::Cursor;
 
 use openraft::RaftSnapshotBuilder;
 use openraft::RaftTypeConfig;
+use openraft::alias::SnapshotMetaOf;
 use openraft::alias::SnapshotOf;
 use openraft::type_config::TypeConfigExt;
 
@@ -44,7 +45,8 @@ where C: RaftTypeConfig
 
         // Scanning and storing the whole state is blocking IO: keep it off the async runtime.
         C::spawn_blocking(move || {
-            let meta = sm.read_applied(&view)?;
+            let applied = sm.read_applied(&view)?;
+            let meta = SnapshotMetaOf::<C>::new(applied.last_applied, applied.last_membership);
             let data = sm.encode_data(&view)?;
             sm.save_built_snapshot(&meta, &data)?;
 

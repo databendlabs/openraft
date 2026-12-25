@@ -3,12 +3,15 @@ use std::fmt;
 use display_more::DisplayOptionExt;
 use openraft::RaftTypeConfig;
 use openraft::SnapshotId;
+use openraft::type_config::alias::AtLogPositionOf;
 use openraft::type_config::alias::LogIdOf;
 use openraft::type_config::alias::SnapshotMetaOf;
 use openraft::type_config::alias::SnapshotSignatureOf;
 use openraft::type_config::alias::StoredMembershipOf;
 use openraft::type_config::alias::TimestampOf;
 use openraft_macros::since;
+
+use crate::network_v1::InstallSnapshotError;
 
 /// The metadata of a snapshot in the chunked v1 snapshot protocol.
 ///
@@ -21,15 +24,18 @@ use openraft_macros::since;
 /// combines that metadata with a transfer id on the sending side, and [`Self::into_meta()`]
 /// drops the id again on the receiving side.
 ///
-/// `last_timestamp`, added in 0.10.3, follows `snapshot_id` as a fourth field, as in the 0.10
-/// [`SnapshotMeta`](openraft::storage::SnapshotMeta), and is written only when the timestamp type
+/// `last_timestamp` and `last_membership_timestamp` follow `snapshot_id`, as in the 0.10
+/// [`SnapshotMeta`](openraft::storage::SnapshotMeta), and are written only when the timestamp type
 /// of the config is not [`NoTimestamp`]. A config without timestamps therefore keeps the 0.9
 /// layout. A config with them changes the serialized form; see [`RaftTypeConfig::Timestamp`] for
 /// switching a running cluster.
 ///
 /// [`InstallSnapshotRequest`]: crate::network_v1::InstallSnapshotRequest
 /// [`NoTimestamp`]: openraft::impls::NoTimestamp
-#[since(version = "0.10.3", change = "added `last_timestamp`")]
+#[since(
+    version = "0.10.3",
+    change = "added `last_timestamp` and `last_membership_timestamp`"
+)]
 #[since(
     version = "0.10.0",
     change = "split from `openraft::storage::SnapshotMeta` to keep the 0.9 wire layout"
@@ -52,11 +58,15 @@ where C: RaftTypeConfig
     pub snapshot_id: SnapshotId,
 
     /// The greatest timestamp of the entries this snapshot includes, the default if none carries
-    /// one; see [`SnapshotMeta::last_timestamp`](openraft::storage::SnapshotMeta::last_timestamp).
+    /// one; see [`SnapshotMeta::last_timestamp()`](openraft::storage::SnapshotMeta::last_timestamp).
     ///
     /// A record without it, such as one from 0.9, reads it as the default.
     #[cfg_attr(feature = "serde", serde(default))]
     pub last_timestamp: TimestampOf<C>,
+
+    /// The timestamp of the last membership entry, or the default if none was stored.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub last_membership_timestamp: TimestampOf<C>,
 }
 
 /// Hand-written, so that a config whose timestamp type is
@@ -71,7 +81,7 @@ where C: RaftTypeConfig
 
         let with_timestamp =
             std::any::TypeId::of::<TimestampOf<C>>() != std::any::TypeId::of::<openraft::impls::NoTimestamp>();
-        let len = if with_timestamp { 4 } else { 3 };
+        let len = if with_timestamp { 5 } else { 3 };
 
         let mut s = serializer.serialize_struct("SnapshotMeta", len)?;
         s.serialize_field("last_log_id", &self.last_log_id)?;
@@ -79,6 +89,7 @@ where C: RaftTypeConfig
         s.serialize_field("snapshot_id", &self.snapshot_id)?;
         if with_timestamp {
             s.serialize_field("last_timestamp", &self.last_timestamp)?;
+            s.serialize_field("last_membership_timestamp", &self.last_membership_timestamp)?;
         }
         s.end()
     }
@@ -90,20 +101,29 @@ where C: RaftTypeConfig
     /// Combine a snapshot's metadata with the id of the transfer it is sent in.
     pub fn new(meta: SnapshotMetaOf<C>, snapshot_id: SnapshotId) -> Self {
         Self {
-            last_log_id: meta.last_log_id,
-            last_membership: meta.last_membership,
+            last_log_id: meta.last_log_id().cloned(),
+            last_membership: meta.stored_membership(),
             snapshot_id,
-            last_timestamp: meta.last_timestamp,
+            last_timestamp: meta.last_timestamp().cloned().unwrap_or_default(),
+            last_membership_timestamp: meta.last_membership_timestamp().cloned().unwrap_or_default(),
         }
     }
 
     /// The snapshot's own metadata, without the transfer id.
-    pub fn into_meta(self) -> SnapshotMetaOf<C> {
-        SnapshotMetaOf::<C> {
-            last_log_id: self.last_log_id,
-            last_membership: self.last_membership,
-            last_timestamp: self.last_timestamp,
-        }
+    ///
+    /// Rejects a non-default membership without a log ID.
+    #[since(version = "0.10.3", change = "returns an error for invalid metadata")]
+    pub fn into_meta(self) -> Result<SnapshotMetaOf<C>, InstallSnapshotError> {
+        let last_log = self.last_log_id.map(|log_id| AtLogPositionOf::<C, ()> {
+            log_id,
+            payload: (),
+            timestamp: self.last_timestamp,
+        });
+        let last_membership = self
+            .last_membership
+            .try_into_entry(self.last_membership_timestamp)
+            .map_err(|error| InstallSnapshotError::InvalidSnapshotMeta(error.to_string()))?;
+        Ok(SnapshotMetaOf::<C>::new(last_log, last_membership))
     }
 
     /// Get the signature of this snapshot metadata for comparison and identification.
@@ -111,8 +131,8 @@ where C: RaftTypeConfig
     /// The transfer id is not part of it: a signature identifies the snapshot, and the id
     /// identifies a transfer session.
     ///
-    /// Equal to the signature of [`Self::into_meta()`], but copies only the two log ids instead
-    /// of cloning the membership.
+    /// For valid metadata, this matches the signature after [`Self::into_meta()`], without
+    /// cloning the membership.
     pub fn signature(&self) -> SnapshotSignatureOf<C> {
         SnapshotSignatureOf::<C> {
             last_log_id: self.last_log_id.clone(),
@@ -134,6 +154,9 @@ where C: RaftTypeConfig
         )?;
         if self.last_timestamp != TimestampOf::<C>::default() {
             write!(f, ", last_timestamp: {}", self.last_timestamp)?;
+        }
+        if self.last_membership_timestamp != TimestampOf::<C>::default() {
+            write!(f, ", last_membership_timestamp: {}", self.last_membership_timestamp)?;
         }
         write!(f, "}}")
     }
@@ -162,10 +185,7 @@ mod tests {
                 Some(log_id::<TestConfig>(1, 2, 3)),
                 StoredMembership::new(Some(log_id::<TestConfig>(4, 5, 6)), membership()),
             ),
-            (
-                Some(log_id::<TestConfig>(1, 2, 3)),
-                StoredMembership::new(None, membership()),
-            ),
+            (Some(log_id::<TestConfig>(1, 2, 3)), StoredMembership::default()),
             (None, StoredMembership::default()),
         ];
 
@@ -175,9 +195,12 @@ mod tests {
                 last_membership,
                 snapshot_id: "1-2-3-4".to_string(),
                 last_timestamp: Default::default(),
+                last_membership_timestamp: Default::default(),
             };
 
-            let want = meta.clone().into_meta().signature();
+            let core = meta.clone().into_meta().unwrap();
+            assert_eq!(meta, SnapshotMeta::new(core.clone(), meta.snapshot_id.clone()));
+            let want = core.signature();
             assert_eq!(want.last_log_id, meta.last_log_id);
             assert_eq!(
                 want.last_membership_log_id.as_deref(),
@@ -214,6 +237,7 @@ mod tests {
             ),
             snapshot_id: "1-2-3-4".to_string(),
             last_timestamp: Default::default(),
+            last_membership_timestamp: Default::default(),
         };
 
         // The exact 0.9 `SnapshotMeta` layout, with a meaningful `snapshot_id` third field.
@@ -230,7 +254,7 @@ mod tests {
     #[cfg(feature = "serde")]
     #[test]
     fn test_snapshot_meta_serde_with_a_timestamp() {
-        use openraft::StoredMembership;
+        use openraft::storage::AtLogPosition;
         use openraft::testing::log_id;
         use openraft::type_config::alias::SnapshotMetaOf;
 
@@ -238,24 +262,32 @@ mod tests {
 
         openraft::declare_raft_types!(TsConfig: Timestamp = u64);
 
-        let core = SnapshotMetaOf::<TsConfig> {
-            last_log_id: Some(log_id::<TsConfig>(1, 2, 3)),
-            last_membership: StoredMembership::default(),
-            last_timestamp: 1_000,
-        };
+        let core = SnapshotMetaOf::<TsConfig>::new(
+            Some(AtLogPosition {
+                log_id: log_id::<TsConfig>(1, 2, 3),
+                payload: (),
+                timestamp: 1_000,
+            }),
+            Some(AtLogPosition {
+                log_id: log_id::<TsConfig>(1, 2, 1),
+                payload: Default::default(),
+                timestamp: 750,
+            }),
+        );
         let meta = SnapshotMeta::<TsConfig>::new(core.clone(), "1-2-3-4".to_string());
-        assert_eq!(core, meta.clone().into_meta(), "new() and into_meta() keep it");
+        assert_eq!(core, meta.clone().into_meta().unwrap(), "new() and into_meta() keep it");
 
         let json = serde_json::to_string(&meta).unwrap();
         assert!(
-            json.ends_with(r#","snapshot_id":"1-2-3-4","last_timestamp":1000}"#),
+            json.ends_with(r#","snapshot_id":"1-2-3-4","last_timestamp":1000,"last_membership_timestamp":750}"#),
             "{json}"
         );
         assert_eq!(meta, serde_json::from_str::<SnapshotMeta<TsConfig>>(&json).unwrap());
 
-        let v09 = json.replace(r#","last_timestamp":1000"#, "");
+        let v09 = json.replace(r#","last_timestamp":1000,"last_membership_timestamp":750"#, "");
         let got = serde_json::from_str::<SnapshotMeta<TsConfig>>(&v09).unwrap();
         assert_eq!(0, got.last_timestamp);
+        assert_eq!(0, got.last_membership_timestamp);
 
         // A config without timestamps skips it, as 0.10.2 did.
         let got = serde_json::from_str::<SnapshotMeta<crate::testing::TestConfig>>(&json).unwrap();

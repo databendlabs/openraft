@@ -453,8 +453,9 @@ where
     /// Raise the watermark from the snapshot and the last log entry before startup can stamp an
     /// entry.
     async fn observe_last_timestamp(&mut self) -> Result<(), StorageError<C>> {
-        let snapshot_timestamp = self.engine.state.snapshot_meta.last_timestamp.clone();
-        self.engine.state.observe_timestamp(&snapshot_timestamp);
+        if let Some(timestamp) = self.engine.state.snapshot_meta.last_timestamp().cloned() {
+            self.engine.state.observe_timestamp(&timestamp);
+        }
 
         let Some(last_log_id) = self.engine.state.last_log_id() else {
             return Ok(());
@@ -2645,7 +2646,7 @@ where
                 );
 
                 let st = self.engine.state.io_state_mut();
-                if let Some(last) = &meta.last_log_id {
+                if let Some(last) = meta.last_log_id() {
                     // This node applied none of the logs that the snapshot covers past its applied
                     // ones, so the stages a later record gives them would describe other logs.
                     let applied_end = st.apply_progress.flushed().cloned().next_index();

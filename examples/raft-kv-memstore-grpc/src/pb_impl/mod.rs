@@ -10,6 +10,7 @@ mod impl_log_id;
 mod impl_membership;
 mod impl_set_request;
 mod impl_snapshot_request;
+mod impl_snapshot_request_meta;
 mod impl_vote;
 mod impl_vote_request;
 mod impl_vote_response;

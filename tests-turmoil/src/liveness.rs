@@ -92,10 +92,11 @@ pub fn check_converged(snapshots: &[(NodeId, FullNodeSnapshot)]) -> Result<Conve
                 s.raft.last_applied, leader_applied
             ));
         }
-        if s.sm.last_applied != s.raft.last_applied {
+        let sm_applied = s.sm.last_applied_log_id();
+        if sm_applied != s.raft.last_applied {
             return Err(format!(
                 "member n{member} state machine applied={:?} lags metrics applied={:?}",
-                s.sm.last_applied, s.raft.last_applied
+                sm_applied, s.raft.last_applied
             ));
         }
         if s.sm.data != ls.sm.data {
@@ -106,7 +107,7 @@ pub fn check_converged(snapshots: &[(NodeId, FullNodeSnapshot)]) -> Result<Conve
         let member_membership = &s.sm.last_membership;
         if member_membership != leader_membership {
             return Err(format!(
-                "member n{member} applied membership {member_membership} != leader n{leader}'s {leader_membership}"
+                "member n{member} applied membership {member_membership:?} != leader n{leader}'s {leader_membership:?}"
             ));
         }
     }
@@ -119,6 +120,7 @@ mod tests {
     use std::sync::Arc;
 
     use openraft::ServerState;
+    use openraft::alias::AtLogPositionOf;
     use openraft::metrics::RaftMetrics;
     use openraft::vote::RaftLeaderId;
 
@@ -150,11 +152,12 @@ mod tests {
 
         let sets: Vec<BTreeSet<NodeId>> = voters.into_iter().map(|v| v.into_iter().collect()).collect();
         let mem = crate::typ::majority_membership(sets, learners);
-        raft.membership_config = Arc::new(StoredMembership::new(Some(log_id(1, 1, 1)), mem));
+        let membership_id = log_id(1, 1, 1);
+        raft.membership_config = Arc::new(StoredMembership::new(Some(membership_id), mem.clone()));
 
         let mut sm = StateMachineData {
-            last_applied: applied,
-            last_membership: raft.membership_config.as_ref().clone(),
+            last_applied: applied.map(|id| AtLogPositionOf::<TypeConfig, ()>::new(id, ())),
+            last_membership: Some(AtLogPositionOf::<TypeConfig, _>::new(membership_id, mem)),
             ..Default::default()
         };
         sm.data.insert("k".to_string(), ValueMeta {
@@ -292,13 +295,16 @@ mod tests {
             node(2, ServerState::Follower, vec![vec![1, 2]], vec![3], applied, "v"),
             node(3, ServerState::Learner, vec![vec![1, 2]], vec![3], applied, "v"),
         ];
-        let expected = snapshots[0].1.sm.last_membership.clone();
+        let expected = snapshots[0].1.sm.last_membership.clone().unwrap();
 
         tracing::info!(?applied, "Reject n2's different voters at the same membership log ID");
         {
             let membership = crate::typ::majority_membership(vec![BTreeSet::from([1])], vec![2, 3]);
-            let divergent = StoredMembership::new(*expected.log_id(), membership);
-            let want = format!("member n2 applied membership {divergent} != leader n1's {expected}");
+            let divergent = Some(AtLogPositionOf::<TypeConfig, _>::new(expected.log_id, membership));
+            let want = format!(
+                "member n2 applied membership {divergent:?} != leader n1's {:?}",
+                Some(&expected)
+            );
             snapshots[1].1.sm.last_membership = divergent;
             let err = check_converged(&snapshots).unwrap_err();
             assert_eq!(err, want);
@@ -306,16 +312,18 @@ mod tests {
 
         tracing::info!(?applied, "Reject n3's matching config at a different membership log ID");
         {
-            snapshots[1].1.sm.last_membership = expected.clone();
-            snapshots[2].1.sm.last_membership =
-                StoredMembership::new(Some(log_id(1, 1, 2)), expected.membership().clone());
+            snapshots[1].1.sm.last_membership = Some(expected.clone());
+            snapshots[2].1.sm.last_membership = Some(AtLogPositionOf::<TypeConfig, _>::new(
+                log_id(1, 1, 2),
+                expected.payload.clone(),
+            ));
             let err = check_converged(&snapshots).unwrap_err();
             assert!(err.contains("member n3 applied membership"), "{err}");
         }
 
         tracing::info!(?applied, "Accept the cluster once all applied memberships agree");
         {
-            snapshots[2].1.sm.last_membership = expected;
+            snapshots[2].1.sm.last_membership = Some(expected);
             assert!(check_converged(&snapshots).is_ok());
         }
     }

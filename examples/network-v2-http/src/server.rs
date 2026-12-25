@@ -266,12 +266,12 @@ mod tests {
     use openraft::Config;
     use openraft::Membership;
     use openraft::Raft;
-    use openraft::StoredMembership;
     use openraft::Vote;
     use openraft::async_runtime::WatchReceiver;
     use openraft::impls::leader_id_adv::LeaderId;
     use openraft::raft::VoteRequest;
     use openraft::raft::VoteResponse;
+    use openraft::storage::AtLogPosition;
     use openraft::type_config::alias::LogIdOf;
     use openraft::type_config::alias::SnapshotMetaOf;
     use openraft::vote::RaftLeaderId;
@@ -430,11 +430,10 @@ mod tests {
 
         let log_id = LogIdOf::<TypeConfig>::new(LeaderId::new(1, 2), 3);
         let membership = Membership::<u64, NodeInfo>::new_with_defaults(vec![BTreeSet::from([1, 2])], []);
-        let meta = SnapshotMetaOf::<TypeConfig> {
-            last_log_id: Some(log_id),
-            last_membership: StoredMembership::new(Some(log_id), membership),
-            last_timestamp: Default::default(),
-        };
+        let meta = SnapshotMetaOf::<TypeConfig>::new(
+            Some(AtLogPosition::new(log_id, ())),
+            Some(AtLogPosition::new(log_id, membership)),
+        );
         let vote = Vote::new_committed(1, 2);
         let request = (vote, meta, serde_json::to_vec(&data).unwrap());
         let len = serde_json::to_vec(&request).unwrap().len();

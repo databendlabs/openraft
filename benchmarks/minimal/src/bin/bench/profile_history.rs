@@ -186,7 +186,7 @@ impl History {
                 unavailable_nodes.push(*node);
                 continue;
             };
-            let applied = actual.last_applied_log.map_or(0, |log| log.index());
+            let applied = actual.last_applied_log_id().map_or(0, |log| log.index());
             let mut behind = 0;
             for (key, (version, operation)) in &state.acknowledged {
                 if applied < *version {

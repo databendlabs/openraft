@@ -18,6 +18,7 @@ use crate::engine::testing::log_id;
 use crate::impls::EntryPayload;
 use crate::raft::LogSegment;
 use crate::raft_state::LogStateReader;
+use crate::storage::AtLogPosition;
 use crate::timestamp::TimestampSource;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::EntryOf;
@@ -370,11 +371,14 @@ fn test_without_a_source_entries_carry_no_timestamp() -> anyhow::Result<()> {
 
 /// The metadata of a snapshot that includes the log up to `last_log_id`.
 fn snapshot_meta(last_log_id: LogIdOf<TsConfig>, last_timestamp: u64) -> SnapshotMetaOf<TsConfig> {
-    SnapshotMetaOf::<TsConfig> {
-        last_log_id: Some(last_log_id),
-        last_membership: StoredMembershipOf::<TsConfig>::new(Some(log_id(1, 1, 1)), m1()),
-        last_timestamp,
-    }
+    SnapshotMetaOf::<TsConfig>::new(
+        Some(AtLogPosition {
+            log_id: last_log_id,
+            payload: (),
+            timestamp: last_timestamp,
+        }),
+        Some(AtLogPosition::new(log_id(1, 1, 1), m1())),
+    )
 }
 
 /// Install a snapshot with `meta` from the leader of term 2.

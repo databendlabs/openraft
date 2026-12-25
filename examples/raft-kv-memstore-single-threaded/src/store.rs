@@ -14,6 +14,7 @@ use openraft::OptionalSend;
 use openraft::RaftLogReader;
 use openraft::RaftSnapshotBuilder;
 use openraft::alias::AtLogPositionOf;
+use openraft::alias::MembershipOf;
 use openraft::storage::AppliedState;
 use openraft::storage::EntryResponder;
 use openraft::storage::RaftLogStorage;
@@ -69,11 +70,15 @@ pub struct StoredSnapshot {
 /// Note that we are using `serde` to serialize the
 /// `data`, which has a implementation to be serialized. Note that for this test we set both the key
 /// and value as String, but you could set any type of value that has the serialization impl.
+#[openraft::macros::since(
+    version = "0.10.3",
+    change = "stores the applied log and membership as `AtLogPosition` values"
+)]
 #[derive(Serialize, Deserialize, Debug, Default, Clone)]
 pub struct StateMachineData {
-    pub last_applied: Option<LogId>,
+    pub last_applied: Option<AtLogPositionOf<TypeConfig, ()>>,
 
-    pub last_membership: StoredMembership,
+    pub last_membership: Option<AtLogPositionOf<TypeConfig, MembershipOf<TypeConfig>>>,
 
     /// Application data.
     pub data: BTreeMap<String, String>,
@@ -123,23 +128,15 @@ impl RaftSnapshotBuilder<TypeConfig> for Rc<StateMachineStore> {
 
     #[tracing::instrument(level = "trace", skip(self))]
     async fn build_snapshot(&mut self) -> Result<Snapshot, io::Error> {
-        let data;
-        let last_applied_log;
-        let last_membership;
-
-        {
-            // Serialize the data of the state machine.
+        let (meta, data) = {
             let state_machine = self.state_machine.borrow();
-            data = serde_json::to_vec(&*state_machine).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-
-            last_applied_log = state_machine.last_applied;
-            last_membership = state_machine.last_membership.clone();
-        }
-
-        let meta = SnapshotMeta {
-            last_log_id: last_applied_log,
-            last_membership,
-            last_timestamp: Default::default(),
+            let data =
+                serde_json::to_vec(&*state_machine).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            let meta = SnapshotMeta::new(
+                state_machine.last_applied.clone(),
+                state_machine.last_membership.clone(),
+            );
+            (meta, data)
         };
 
         let snapshot = StoredSnapshot {
@@ -166,11 +163,9 @@ impl RaftStateMachine<TypeConfig> for Rc<StateMachineStore> {
 
     async fn applied_state(&mut self) -> Result<AppliedState<TypeConfig>, io::Error> {
         let state_machine = self.state_machine.borrow();
-        let last_applied = state_machine.last_applied.map(|log_id| AtLogPositionOf::<TypeConfig, ()>::new(log_id, ()));
-        let last_membership = state_machine.last_membership.clone().try_into_entry(Default::default())?;
         Ok(AppliedState {
-            last_applied,
-            last_membership,
+            last_applied: state_machine.last_applied.clone(),
+            last_membership: state_machine.last_membership.clone(),
         })
     }
 
@@ -182,7 +177,7 @@ impl RaftStateMachine<TypeConfig> for Rc<StateMachineStore> {
 
             let mut sm = self.state_machine.borrow_mut();
 
-            sm.last_applied = Some(entry.log_id);
+            sm.last_applied = Some(AtLogPositionOf::<TypeConfig, ()>::new(entry.log_id, ()));
 
             let response = match entry.payload {
                 EntryPayload::Blank => Response { value: None },
@@ -194,8 +189,8 @@ impl RaftStateMachine<TypeConfig> for Rc<StateMachineStore> {
                         }
                     }
                 },
-                EntryPayload::Membership(ref mem) => {
-                    sm.last_membership = StoredMembership::new(Some(entry.log_id), mem.clone());
+                EntryPayload::Membership(mem) => {
+                    sm.last_membership = Some(AtLogPositionOf::<TypeConfig, _>::new(entry.log_id, mem));
                     Response { value: None }
                 }
             };
@@ -223,8 +218,8 @@ impl RaftStateMachine<TypeConfig> for Rc<StateMachineStore> {
         {
             let updated_state_machine: StateMachineData = serde_json::from_slice(&new_snapshot.data)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            if updated_state_machine.last_applied != meta.last_log_id
-                || updated_state_machine.last_membership != meta.last_membership
+            if updated_state_machine.last_applied.as_ref() != meta.last_log()
+                || updated_state_machine.last_membership.as_ref() != meta.last_membership()
             {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,

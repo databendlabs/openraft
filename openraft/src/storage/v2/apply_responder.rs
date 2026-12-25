@@ -60,13 +60,11 @@ use crate::storage::v2::apply_responder_inner::ApplyResponderInner;
 /// use futures_util::TryStreamExt;
 /// use openraft::EntryPayload;
 /// use openraft::OptionalSend;
-/// use openraft::StoredMembership;
 /// use openraft::storage::AppliedState;
 /// use openraft::storage::EntryResponder;
 /// use openraft::storage::RaftStateMachine;
 /// use openraft::type_config::alias::AtLogPositionOf;
-/// use openraft::type_config::alias::LogIdOf;
-/// use openraft::type_config::alias::StoredMembershipOf;
+/// use openraft::type_config::alias::MembershipOf;
 /// # use openraft::RaftSnapshotBuilder;
 /// # use openraft::type_config::alias::SnapshotMetaOf;
 /// # use openraft::type_config::alias::SnapshotOf;
@@ -76,8 +74,8 @@ use crate::storage::v2::apply_responder_inner::ApplyResponderInner;
 ///
 /// pub struct StateMachine {
 ///     value: Option<String>,
-///     last_applied: Option<LogIdOf<TypeConfig>>,
-///     last_membership: StoredMembershipOf<TypeConfig>,
+///     last_applied: Option<AtLogPositionOf<TypeConfig, ()>>,
+///     last_membership: Option<AtLogPositionOf<TypeConfig, MembershipOf<TypeConfig>>>,
 /// }
 ///
 /// impl RaftStateMachine<TypeConfig> for StateMachine {
@@ -88,13 +86,13 @@ use crate::storage::v2::apply_responder_inner::ApplyResponderInner;
 ///     where Strm: Stream<Item = Result<EntryResponder<TypeConfig>, io::Error>> + Unpin + OptionalSend {
 ///         // `?` returns the error of an entry that could not be read.
 ///         while let Some((entry, responder)) = entries.try_next().await? {
-///             self.last_applied = Some(entry.log_id);
+///             self.last_applied = Some(AtLogPositionOf::<TypeConfig, ()>::new(entry.log_id, ()));
 ///
 ///             let response = match entry.payload {
 ///                 EntryPayload::Blank => None,
 ///                 EntryPayload::Normal(value) => self.value.replace(value),
 ///                 EntryPayload::Membership(membership) => {
-///                     self.last_membership = StoredMembership::new(Some(entry.log_id), membership);
+///                     self.last_membership = Some(AtLogPositionOf::<TypeConfig, _>::new(entry.log_id, membership));
 ///                     None
 ///                 }
 ///             };
@@ -108,10 +106,9 @@ use crate::storage::v2::apply_responder_inner::ApplyResponderInner;
 ///     }
 /// #
 /// #   async fn applied_state(&mut self) -> Result<AppliedState<TypeConfig>, io::Error> {
-/// #       let last_applied = self.last_applied.map(|log_id| AtLogPositionOf::<TypeConfig, ()>::new(log_id, ()));
 /// #       Ok(AppliedState {
-/// #           last_applied,
-/// #           last_membership: self.last_membership.clone().try_into_entry(Default::default())?,
+/// #           last_applied: self.last_applied.clone(),
+/// #           last_membership: self.last_membership.clone(),
 /// #       })
 /// #   }
 /// #
@@ -171,7 +168,6 @@ use crate::storage::v2::apply_responder_inner::ApplyResponderInner;
 /// use futures_util::TryStreamExt;
 /// use openraft::EntryPayload;
 /// use openraft::OptionalSend;
-/// use openraft::StoredMembership;
 /// use openraft::async_runtime::MpscReceiver;
 /// use openraft::async_runtime::MpscSender;
 /// use openraft::async_runtime::OneshotSender;
@@ -181,12 +177,11 @@ use crate::storage::v2::apply_responder_inner::ApplyResponderInner;
 /// use openraft::storage::RaftStateMachine;
 /// use openraft::type_config::TypeConfigExt;
 /// use openraft::type_config::alias::AtLogPositionOf;
-/// use openraft::type_config::alias::LogIdOf;
+/// use openraft::type_config::alias::MembershipOf;
 /// use openraft::type_config::alias::MpscReceiverOf;
 /// use openraft::type_config::alias::MpscSenderOf;
 /// use openraft::type_config::alias::OneshotReceiverOf;
 /// use openraft::type_config::alias::OneshotSenderOf;
-/// use openraft::type_config::alias::StoredMembershipOf;
 /// # use openraft::RaftSnapshotBuilder;
 /// # use openraft::type_config::alias::SnapshotMetaOf;
 /// # use openraft::type_config::alias::SnapshotOf;
@@ -199,8 +194,8 @@ use crate::storage::v2::apply_responder_inner::ApplyResponderInner;
 /// #[derive(Clone, Default)]
 /// pub struct State {
 ///     value: Option<String>,
-///     last_applied: Option<LogIdOf<TypeConfig>>,
-///     last_membership: StoredMembershipOf<TypeConfig>,
+///     last_applied: Option<AtLogPositionOf<TypeConfig, ()>>,
+///     last_membership: Option<AtLogPositionOf<TypeConfig, MembershipOf<TypeConfig>>>,
 /// }
 ///
 /// /// Stands in for the store's backend: it writes records durably on its own thread, in the
@@ -282,12 +277,12 @@ use crate::storage::v2::apply_responder_inner::ApplyResponderInner;
 ///             // Publish the entry to readers, then release the lock.
 ///             let response = {
 ///                 let mut state = self.state.lock().unwrap();
-///                 state.last_applied = Some(entry.log_id);
+///                 state.last_applied = Some(AtLogPositionOf::<TypeConfig, ()>::new(entry.log_id, ()));
 ///                 match entry.payload {
 ///                     EntryPayload::Blank => None,
 ///                     EntryPayload::Normal(value) => state.value.replace(value),
 ///                     EntryPayload::Membership(membership) => {
-///                         state.last_membership = StoredMembership::new(Some(entry.log_id), membership);
+///                         state.last_membership = Some(AtLogPositionOf::<TypeConfig, _>::new(entry.log_id, membership));
 ///                         None
 ///                     }
 ///                 }
@@ -310,10 +305,9 @@ use crate::storage::v2::apply_responder_inner::ApplyResponderInner;
 ///         // Once drained, the published state is durable.
 ///         self.drain().await?;
 ///         let state = self.state.lock().unwrap();
-///         let last_applied = state.last_applied.map(|log_id| AtLogPositionOf::<TypeConfig, ()>::new(log_id, ()));
 ///         Ok(AppliedState {
-///             last_applied,
-///             last_membership: state.last_membership.clone().try_into_entry(Default::default())?,
+///             last_applied: state.last_applied.clone(),
+///             last_membership: state.last_membership.clone(),
 ///         })
 ///     }
 /// #

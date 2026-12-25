@@ -93,7 +93,7 @@ fn leader_restart_preserves_entry_identity(restore: bool) {
                 let snapshots = cs.lock().unwrap().get_all_full_snapshots();
                 let converged = liveness::check_converged(&snapshots);
                 converged.ok()?;
-                snapshots[0].1.sm.last_applied
+                snapshots[0].1.sm.last_applied_log_id()
             })
             .await;
             (raft, base)
@@ -129,7 +129,7 @@ fn leader_restart_preserves_entry_identity(restore: bool) {
             let durable = leader_store.durable_log_id_list();
             let last_durable = durable.last().copied();
             assert_eq!(last_durable, Some(base));
-            let applied = cs.lock().unwrap().state_machines[&1].get_data().last_applied;
+            let applied = cs.lock().unwrap().state_machines[&1].get_data().last_applied_log_id();
             assert_eq!(applied, Some(base));
             let mut follower_store = cs.lock().unwrap().log_stores[&2].clone();
             let entries = follower_store.try_get_log_entries(log_id.index..=log_id.index).await?;

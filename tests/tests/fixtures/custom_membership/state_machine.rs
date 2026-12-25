@@ -11,7 +11,6 @@ use openraft::alias::EntryOf;
 use openraft::alias::MembershipOf;
 use openraft::alias::SnapshotMetaOf;
 use openraft::alias::SnapshotOf;
-use openraft::alias::TimestampOf;
 use openraft::storage::AppliedState;
 use openraft::storage::EntryResponder;
 use openraft::storage::RaftStateMachine;
@@ -23,12 +22,13 @@ use crate::fixtures::custom_membership::test_cluster::TestConfig;
 pub struct StateMachine<C>(Arc<Mutex<StateMachineInner<C>>>)
 where C: TestConfig;
 
+#[openraft::macros::since(version = "0.10.3", change = "stores the applied watermark in the last log position")]
 #[derive(Debug, Default)]
 pub struct StateMachineInner<C>
 where C: TestConfig
 {
     applied: Vec<EntryOf<C>>,
-    watermark: TimestampOf<C>,
+    last_applied: Option<AtLogPositionOf<C, ()>>,
     membership: Option<AtLogPositionOf<C, MembershipOf<C>>>,
 }
 
@@ -61,13 +61,8 @@ where C: TestConfig
 
     async fn applied_state(&mut self) -> Result<AppliedState<C>, io::Error> {
         let inner = self.0.lock().unwrap();
-        let last_applied = inner.applied.last().map(|entry| AtLogPositionOf::<C, ()> {
-            log_id: entry.log_id(),
-            payload: (),
-            timestamp: inner.watermark.clone(),
-        });
         Ok(AppliedState {
-            last_applied,
+            last_applied: inner.last_applied.clone(),
             last_membership: inner.membership.clone(),
         })
     }
@@ -77,12 +72,19 @@ where C: TestConfig
         while let Some((entry, responder)) = entries.try_next().await? {
             {
                 let mut inner = self.0.lock().unwrap();
-                if inner.watermark < entry.timestamp {
-                    inner.watermark = entry.timestamp.clone();
+                let log_id = entry.log_id();
+                let mut timestamp = inner.last_applied.as_ref().map(|last| last.timestamp.clone()).unwrap_or_default();
+                if timestamp < entry.timestamp {
+                    timestamp = entry.timestamp.clone();
                 }
+                inner.last_applied = Some(AtLogPositionOf::<C, ()> {
+                    log_id: log_id.clone(),
+                    payload: (),
+                    timestamp,
+                });
                 if let Some(membership) = entry.get_membership() {
                     inner.membership = Some(AtLogPositionOf::<C, MembershipOf<C>> {
-                        log_id: entry.log_id(),
+                        log_id,
                         payload: membership,
                         timestamp: entry.timestamp.clone(),
                     });

@@ -8,9 +8,9 @@ use crate::engine::Engine;
 use crate::engine::LogIdList;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
+use crate::storage::AtLogPosition;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::SnapshotMetaOf;
-use crate::type_config::alias::StoredMembershipOf;
 
 fn m12() -> Membership<u64, ()> {
     Membership::<u64, ()>::new_with_defaults(vec![btreeset! {1,2}], [])
@@ -44,15 +44,14 @@ fn snapshot_progress(eng: &Engine<UTConfig>) -> [Option<LogIdOf<UTConfig>>; 3] {
 /// log id is greater panicked. The duplicate completion must clear the build flag and change
 /// nothing else.
 #[test]
-fn test_on_building_snapshot_done_twice_at_same_log_id() -> anyhow::Result<()> {
+fn test_on_building_snapshot_done_twice_at_same_log_id() {
     let mut eng = eng();
 
     let snapshot_log_id = log_id(1, 0, 3);
-    let meta = SnapshotMetaOf::<UTConfig> {
-        last_log_id: Some(snapshot_log_id),
-        last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 0, 1)), m12()),
-        last_timestamp: Default::default(),
-    };
+    let meta = SnapshotMetaOf::<UTConfig>::new(
+        Some(AtLogPosition::new(snapshot_log_id, ())),
+        Some(AtLogPosition::new(log_id(1, 0, 1), m12())),
+    );
 
     tracing::info!(
         "--- first build completes at {}: records the snapshot and purges the logs it includes",
@@ -109,6 +108,4 @@ fn test_on_building_snapshot_done_twice_at_same_log_id() -> anyhow::Result<()> {
             eng.output.take_commands()
         );
     }
-
-    Ok(())
 }

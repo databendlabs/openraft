@@ -20,6 +20,7 @@ use openraft::impls::leader_id_adv::LeaderId;
 use openraft::network::RPCOption;
 use openraft::network::RaftNetworkFactory;
 use openraft::network::v2::RaftNetworkV2;
+use openraft::storage::AtLogPosition;
 use openraft::vote::RaftLeaderId;
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
@@ -67,11 +68,10 @@ fn ack(index: u64) -> SnapshotResponse {
 /// A snapshot whose last log id is at `index`.
 fn snapshot(index: u64) -> Snapshot {
     Snapshot {
-        meta: SnapshotMeta {
-            last_log_id: Some(LogId::new(LeaderId::new(1, 1), index)),
-            last_membership: StoredMembership::default(),
-            last_timestamp: Default::default(),
-        },
+        meta: SnapshotMeta::new(
+            Some(AtLogPosition::new(LogId::new(LeaderId::new(1, 1), index), ())),
+            None,
+        ),
         snapshot: Cursor::new(vec![index as u8; 16]),
     }
 }
@@ -105,7 +105,7 @@ async fn serve(mut stream: TcpStream) -> io::Result<()> {
         stream.read_exact(&mut payload).await?;
 
         let req: SnapshotRequest = deser(&payload)?;
-        let index = req.meta.last_log_id.map_or(0, |log_id| log_id.index);
+        let index = req.meta.last_log_id().cloned().map_or(0, |log_id| log_id.index);
         let reply = ser(&ack(index))?;
         let mut frame = (reply.len() as u32).to_be_bytes().to_vec();
         frame.extend(reply);
