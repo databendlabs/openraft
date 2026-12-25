@@ -32,11 +32,7 @@ impl RaftSnapshotBuilder<TypeConfig> for Rc<StateMachine> {
 
     async fn build_snapshot(&mut self) -> Result<Snapshot, io::Error> {
         Ok(Snapshot {
-            meta: SnapshotMeta {
-                last_log_id: *self.last_applied.borrow(),
-                last_membership: self.membership.borrow().clone(),
-                last_timestamp: Default::default(),
-            },
+            meta: SnapshotMeta::from_applied_state(*self.last_applied.borrow(), self.membership.borrow().clone()),
             snapshot: Cursor::new(Vec::new()),
         })
     }
@@ -70,8 +66,8 @@ impl RaftStateMachine<TypeConfig> for Rc<StateMachine> {
     }
 
     async fn install_snapshot(&mut self, meta: &SnapshotMeta, _snapshot: SnapshotData) -> Result<(), io::Error> {
-        *self.last_applied.borrow_mut() = meta.last_log_id;
-        *self.membership.borrow_mut() = meta.last_membership.clone();
+        *self.last_applied.borrow_mut() = meta.last_log_id().cloned();
+        *self.membership.borrow_mut() = meta.stored_membership();
         Ok(())
     }
 

@@ -113,11 +113,7 @@ where C: RaftTypeConfig
         let last_log_id = read(view, &self.meta, LAST_APPLIED_LOG)?;
         let last_membership = read(view, &self.meta, LAST_MEMBERSHIP)?.unwrap_or_default();
 
-        Ok(SnapshotMetaOf::<C> {
-            last_log_id,
-            last_membership,
-            last_timestamp: Default::default(),
-        })
+        Ok(SnapshotMetaOf::<C>::from_applied_state(last_log_id, last_membership))
     }
 
     /// Encode the application data in `view` as snapshot data.
@@ -139,7 +135,7 @@ where C: RaftTypeConfig
         let _guard = self.snapshot_lock.lock().unwrap_or_else(PoisonError::into_inner);
 
         let current = read::<SnapshotMetaOf<C>, _>(&self.db.snapshot(), &self.snapshot, SNAPSHOT_META)?;
-        if current.is_some_and(|current| current.last_log_id > meta.last_log_id) {
+        if current.is_some_and(|current| current.last_log_id() > meta.last_log_id()) {
             tracing::info!("a newer snapshot is installed, do not store the built one: {}", meta);
             return Ok(());
         }
@@ -172,11 +168,11 @@ where C: RaftTypeConfig
             batch.insert(&self.data, key.as_str(), serialize(value)?);
         }
 
-        match &meta.last_log_id {
+        match meta.last_log_id() {
             Some(log_id) => batch.insert(&self.meta, LAST_APPLIED_LOG, serialize(log_id)?),
             None => batch.remove(&self.meta, LAST_APPLIED_LOG),
         }
-        batch.insert(&self.meta, LAST_MEMBERSHIP, serialize(&meta.last_membership)?);
+        batch.insert(&self.meta, LAST_MEMBERSHIP, serialize(&meta.stored_membership())?);
 
         batch.insert(&self.snapshot, SNAPSHOT_META, serialize(meta)?);
         batch.insert(&self.snapshot, SNAPSHOT_DATA, data);
@@ -194,7 +190,7 @@ where C: RaftTypeConfig<D = types_kv::Request, R = types_kv::Response, Payload =
 
     async fn applied_state(&mut self) -> Result<(Option<LogIdOf<C>>, StoredMembershipOf<C>), io::Error> {
         let applied = self.read_applied(&self.db.snapshot())?;
-        Ok((applied.last_log_id, applied.last_membership))
+        Ok((applied.last_log_id().cloned(), applied.stored_membership()))
     }
 
     async fn apply<Strm>(&mut self, mut entries: Strm) -> Result<(), io::Error>

@@ -218,10 +218,10 @@ impl GroupRouter<C, u64> for Router {
         self.partition().hold().await;
         let mut client = self.client(target).map_err(StreamingError::Unreachable)?;
 
-        let membership = &snapshot.meta.last_membership;
+        let membership = &snapshot.meta.stored_membership();
         let meta = raftpb::SnapshotRequestMeta {
             vote: Some(vote),
-            last_log_id: snapshot.meta.last_log_id.map(Into::into),
+            last_log_id: snapshot.meta.last_log_id().cloned().map(Into::into),
             last_membership_log_id: membership.log_id().map(Into::into),
             last_membership: Some(membership.membership().clone().into()),
         };

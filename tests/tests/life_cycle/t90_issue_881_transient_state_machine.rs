@@ -119,7 +119,7 @@ async fn issue_881_transient_state_machine() -> anyhow::Result<()> {
             assert_eq!(Some(last_applied), ls.read_committed().await?);
 
             let snapshot = sm.get_current_snapshot().await?.expect("snapshot is persisted");
-            assert_eq!(Some(snapshot_log_id), snapshot.meta.last_log_id);
+            assert_eq!(Some(snapshot_log_id), snapshot.meta.last_log_id().cloned());
         }
 
         tracing::info!(log_index, "--- state machine before clearing it");

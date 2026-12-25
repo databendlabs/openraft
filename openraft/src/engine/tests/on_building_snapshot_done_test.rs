@@ -48,11 +48,10 @@ fn test_on_building_snapshot_done_twice_at_same_log_id() -> anyhow::Result<()> {
     let mut eng = eng();
 
     let snapshot_log_id = log_id(1, 0, 3);
-    let meta = SnapshotMetaOf::<UTConfig> {
-        last_log_id: Some(snapshot_log_id),
-        last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 0, 1)), m12()),
-        last_timestamp: Default::default(),
-    };
+    let meta = SnapshotMetaOf::<UTConfig>::from_applied_state(
+        Some(snapshot_log_id),
+        StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 0, 1)), m12()),
+    );
 
     tracing::info!(
         "--- first build completes at {}: records the snapshot and purges the logs it includes",

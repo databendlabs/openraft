@@ -76,6 +76,7 @@ mod tests {
                 ),
                 snapshot_id: "1-2-3-4".to_string(),
                 last_timestamp: Default::default(),
+                last_membership_timestamp: Default::default(),
             },
             offset: 7,
             data: vec![1, 2, 3],

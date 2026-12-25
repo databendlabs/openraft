@@ -162,10 +162,8 @@ fn membership() -> impl Strategy<Value = Mem> {
 
 fn snapshot_meta() -> impl Strategy<Value = Meta<NoTimestamp>> {
     (option::of(log_ids()), option::of(log_ids()), membership()).prop_map(
-        |(last_log_id, membership_log_id, membership)| SnapshotMeta {
-            last_log_id,
-            last_membership: StoredMembership::new(membership_log_id, membership),
-            last_timestamp: NoTimestamp,
+        |(last_log_id, membership_log_id, membership)| {
+            SnapshotMeta::from_applied_state(last_log_id, StoredMembership::new(membership_log_id, membership))
         },
     )
 }
@@ -179,11 +177,12 @@ fn snapshot_signature() -> impl Strategy<Value = SnapshotSignature<Clid>> {
 
 /// `meta` with the timestamp type `u64` and the timestamp `timestamp`.
 fn with_timestamp(meta: &Meta<NoTimestamp>, timestamp: u64) -> Meta<u64> {
-    SnapshotMeta {
-        last_log_id: meta.last_log_id,
-        last_membership: meta.last_membership.clone(),
-        last_timestamp: timestamp,
-    }
+    SnapshotMeta::from_parts(
+        meta.last_log_id().cloned(),
+        meta.stored_membership(),
+        timestamp,
+        Default::default(),
+    )
 }
 
 /// A duration: zero, any, a whole number of milliseconds, or `Duration::MAX`.
@@ -232,8 +231,8 @@ proptest! {
         at in any::<Index>(),
         byte in any::<u8>(),
     ) {
-        check_encodings(meta.last_membership.membership(), at, byte)?;
-        check_encodings(&meta.last_membership, at, byte)?;
+        check_encodings(meta.stored_membership().membership(), at, byte)?;
+        check_encodings(&meta.stored_membership(), at, byte)?;
         check_encodings(&meta, at, byte)?;
         check_encodings(&with_timestamp(&meta, timestamp), at, byte)?;
         check_encodings(&signature, at, byte)?;
@@ -265,9 +264,11 @@ proptest! {
         signature in snapshot_signature(),
         snapshot_id in any::<String>(),
     ) {
+        let last_log_id = meta.last_log_id().cloned();
+        let last_membership = meta.stored_membership();
         let meta_v09 = |snapshot_id| SnapshotMetaV09 {
-            last_log_id: &meta.last_log_id,
-            last_membership: &meta.last_membership,
+            last_log_id: &last_log_id,
+            last_membership: &last_membership,
             snapshot_id,
         };
         prop_assert_eq!(encodings(&meta), encodings(&meta_v09("")));
@@ -290,7 +291,7 @@ proptest! {
     #[test]
     fn prop_snapshot_meta_writes_its_timestamp_last(meta in snapshot_meta(), timestamp in any::<u64>()) {
         let with = with_timestamp(&meta, timestamp);
-        let fields = (&with.last_log_id, &with.last_membership, "", timestamp);
+        let fields = (with.last_log_id(), with.stored_membership(), "", timestamp, 0u64);
         prop_assert_eq!(bincode::serialize(&with).ok(), bincode::serialize(&fields).ok());
 
         let json = serde_json::to_vec(&meta).expect("JSON encodes every generated value");

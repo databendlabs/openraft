@@ -321,11 +321,10 @@ fn new_raft_state(purge_upto: u64, snap_last: u64, last: u64) -> RaftState<UTCon
     // TODO: setup log_ids
 
     st.purge_upto = Some(log_id(purge_upto));
-    st.snapshot_meta = SnapshotMetaOf::<UTConfig> {
-        last_log_id: Some(log_id(snap_last)),
-        last_membership: StoredMembershipOf::<UTConfig>::default(),
-        last_timestamp: Default::default(),
-    };
+    st.snapshot_meta = SnapshotMetaOf::<UTConfig>::from_applied_state(
+        Some(log_id(snap_last)),
+        StoredMembershipOf::<UTConfig>::default(),
+    );
 
     st.log_ids = LogIdList::new(None, [log_id(purge_upto - 1), log_id(last)]);
 

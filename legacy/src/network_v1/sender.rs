@@ -104,7 +104,7 @@ where
         // continuation of an earlier aborted transfer.
         let snapshot_id = format!(
             "{}-{}-{}",
-            snapshot.meta.last_log_id.as_ref().map(|l| l.index()).unwrap_or(0),
+            snapshot.meta.last_log_id().map(|l| l.index()).unwrap_or(0),
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
         );

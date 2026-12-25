@@ -58,7 +58,7 @@ async fn snapshot_overrides_membership() -> Result<()> {
         assert_eq!(last_applied, Some(log_id(1, 0, log_index)));
 
         let snap = sm.get_current_snapshot().await?.unwrap();
-        assert_eq!(snap.meta.last_log_id, Some(log_id(1, 0, log_index)));
+        assert_eq!(snap.meta.last_log_id().cloned(), Some(log_id(1, 0, log_index)));
     }
 
     tracing::info!(log_index, "--- create learner");
@@ -125,7 +125,7 @@ async fn snapshot_overrides_membership() -> Result<()> {
                 assert_eq!(last_applied, Some(log_id(1, 0, log_index)));
 
                 let snap = sm.get_current_snapshot().await?.unwrap();
-                assert_eq!(snap.meta.last_log_id, Some(log_id(1, 0, snapshot_index)));
+                assert_eq!(snap.meta.last_log_id().cloned(), Some(log_id(1, 0, snapshot_index)));
             }
 
             let m = StorageHelper::new(&mut sto, &mut sm).get_membership().await?;

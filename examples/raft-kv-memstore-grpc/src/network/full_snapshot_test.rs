@@ -74,14 +74,13 @@ impl RaftService for SnapshotReceiver {
 
         let first = stream.next().await.ok_or_else(|| Status::invalid_argument("empty snapshot stream"))??;
         let meta = first.into_meta().ok_or_else(|| Status::invalid_argument("first request is not meta"))?;
-        let snapshot_meta = SnapshotMeta {
-            last_log_id: meta.last_log_id.map(Into::into),
-            last_membership: StoredMembership::new(
+        let snapshot_meta = SnapshotMeta::from_applied_state(
+            meta.last_log_id.map(Into::into),
+            StoredMembership::new(
                 meta.last_membership_log_id.map(Into::into),
                 Membership::try_from(meta.last_membership.unwrap()).unwrap(),
             ),
-            last_timestamp: Default::default(),
-        };
+        );
 
         let mut data = Vec::new();
         while let Some(request) = stream.next().await {
@@ -142,11 +141,10 @@ fn snapshot(data: Vec<u8>) -> Snapshot {
     let membership = Membership::new(vec![btreeset! {1, 2}], btreemap! {1 => node(1), 2 => node(2)}).unwrap();
 
     Snapshot {
-        meta: SnapshotMeta {
-            last_log_id: Some(LogId::new(3, 10)),
-            last_membership: StoredMembership::new(Some(LogId::new(2, 4)), membership),
-            last_timestamp: Default::default(),
-        },
+        meta: SnapshotMeta::from_applied_state(
+            Some(LogId::new(3, 10)),
+            StoredMembership::new(Some(LogId::new(2, 4)), membership),
+        ),
         snapshot: data,
     }
 }

@@ -103,7 +103,7 @@ async fn client_writes() -> Result<()> {
 
             router.wait(&id).metrics(|m| m.snapshot.is_some(), "snapshot published").await?;
             let snap = sm.get_current_snapshot().await?.unwrap();
-            let snap_log_id = snap.meta.last_log_id.unwrap();
+            let snap_log_id = snap.meta.last_log_id().cloned().unwrap();
             // Log index 0 counts toward the first snapshot threshold.
             assert!(
                 snap_log_id.index() >= snapshot_threshold - 1,

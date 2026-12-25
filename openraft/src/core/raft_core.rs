@@ -460,7 +460,7 @@ where
         let Some(log_clock) = self.engine.log_clock.as_mut() else {
             return Ok(());
         };
-        log_clock.observe(&self.engine.state.snapshot_meta.last_timestamp);
+        log_clock.observe(self.engine.state.snapshot_meta.last_timestamp());
 
         let Some(last_log_id) = self.engine.state.last_log_id() else {
             return Ok(());
@@ -2651,7 +2651,7 @@ where
                 );
 
                 let st = self.engine.state.io_state_mut();
-                if let Some(last) = &meta.last_log_id {
+                if let Some(last) = meta.last_log_id() {
                     // This node applied none of the logs that the snapshot covers past its applied
                     // ones, so the stages a later record gives them would describe other logs.
                     let applied_end = st.apply_progress.flushed().cloned().next_index();

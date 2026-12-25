@@ -16,11 +16,7 @@ fn state_through(index: u64) -> anyhow::Result<(SnapshotMetaOf<TypeConfig>, Vec<
         applied_writes: index,
         ..StateMachine::default()
     };
-    let meta = SnapshotMetaOf::<TypeConfig> {
-        last_log_id,
-        last_membership: state.last_membership.clone(),
-        last_timestamp: Default::default(),
-    };
+    let meta = SnapshotMetaOf::<TypeConfig>::from_applied_state(last_log_id, state.last_membership.clone());
     Ok((meta, serde_json::to_vec(&state)?))
 }
 
@@ -65,7 +61,7 @@ async fn late_build_keeps_a_newer_installed_snapshot() -> anyhow::Result<()> {
         assert_eq!(&data_20, current.snapshot.get_ref());
 
         let applied = machine.read().await;
-        assert_eq!((meta_20.last_log_id, 20), applied);
+        assert_eq!((meta_20.last_log_id().cloned(), 20), applied);
     }
     Ok(())
 }
@@ -89,7 +85,7 @@ async fn build_before_install_selects_the_built_then_the_installed_snapshot() ->
     {
         let mut builder = machine.get_snapshot_builder().await;
         let built = builder.build_snapshot().await?;
-        assert_eq!(Some(log_id::<TypeConfig>(1, 0, 15)), built.meta.last_log_id);
+        assert_eq!(Some(log_id::<TypeConfig>(1, 0, 15)), built.meta.last_log_id().cloned());
 
         let current = machine.get_current_snapshot().await?.unwrap();
         assert_eq!(built.meta, current.meta);
@@ -105,7 +101,7 @@ async fn build_before_install_selects_the_built_then_the_installed_snapshot() ->
         assert_eq!(&data_20, current.snapshot.get_ref());
 
         let applied = machine.read().await;
-        assert_eq!((meta_20.last_log_id, 20), applied);
+        assert_eq!((meta_20.last_log_id().cloned(), 20), applied);
     }
     Ok(())
 }
@@ -125,40 +121,40 @@ async fn mismatched_metadata_keeps_the_installed_snapshot() -> anyhow::Result<()
 
     tracing::info!("install data applied through 20 with metadata applied through 21: it fails");
     {
-        let meta = SnapshotMetaOf::<TypeConfig> {
-            last_log_id: Some(log_id::<TypeConfig>(1, 0, 21)),
-            ..meta_20.clone()
-        };
+        let meta = SnapshotMetaOf::<TypeConfig>::from_applied_state(
+            Some(log_id::<TypeConfig>(1, 0, 21)),
+            meta_20.stored_membership(),
+        );
         let res = machine.install_snapshot(&meta, SnapshotData::new(data_20.clone())).await;
         let err = res.unwrap_err();
         assert_eq!(io::ErrorKind::InvalidData, err.kind(), "{err}");
 
         let applied = machine.applied_state().await?;
-        assert_eq!((meta_10.last_log_id, meta_10.last_membership.clone()), applied);
+        assert_eq!((meta_10.last_log_id().cloned(), meta_10.stored_membership()), applied);
         let current = machine.get_current_snapshot().await?.unwrap();
         assert_eq!(meta_10, current.meta);
         assert_eq!(&data_10, current.snapshot.get_ref());
-        assert_eq!((meta_10.last_log_id, 10), machine.read().await);
+        assert_eq!((meta_10.last_log_id().cloned(), 10), machine.read().await);
     }
 
     tracing::info!("install data applied through 20 with metadata of another membership config: it fails");
     {
-        let stored_log_id = *meta_20.last_membership.log_id();
+        let stored_log_id = *meta_20.stored_membership().log_id();
         let membership = Membership::new_with_defaults(vec![BTreeSet::from([1, 2, 3])], []);
-        let meta = SnapshotMetaOf::<TypeConfig> {
-            last_membership: StoredMembershipOf::<TypeConfig>::new(stored_log_id, membership),
-            ..meta_20.clone()
-        };
+        let meta = SnapshotMetaOf::<TypeConfig>::from_applied_state(
+            meta_20.last_log_id().cloned(),
+            StoredMembershipOf::<TypeConfig>::new(stored_log_id, membership),
+        );
         let res = machine.install_snapshot(&meta, SnapshotData::new(data_20.clone())).await;
         let err = res.unwrap_err();
         assert_eq!(io::ErrorKind::InvalidData, err.kind(), "{err}");
 
         let applied = machine.applied_state().await?;
-        assert_eq!((meta_10.last_log_id, meta_10.last_membership.clone()), applied);
+        assert_eq!((meta_10.last_log_id().cloned(), meta_10.stored_membership()), applied);
         let current = machine.get_current_snapshot().await?.unwrap();
         assert_eq!(meta_10, current.meta);
         assert_eq!(&data_10, current.snapshot.get_ref());
-        assert_eq!((meta_10.last_log_id, 10), machine.read().await);
+        assert_eq!((meta_10.last_log_id().cloned(), 10), machine.read().await);
     }
 
     tracing::info!("install snapshot 20 with matching metadata: it replaces snapshot 10");
@@ -168,7 +164,7 @@ async fn mismatched_metadata_keeps_the_installed_snapshot() -> anyhow::Result<()
         let current = machine.get_current_snapshot().await?.unwrap();
         assert_eq!(meta_20, current.meta);
         assert_eq!(&data_20, current.snapshot.get_ref());
-        assert_eq!((meta_20.last_log_id, 20), machine.read().await);
+        assert_eq!((meta_20.last_log_id().cloned(), 20), machine.read().await);
     }
     Ok(())
 }

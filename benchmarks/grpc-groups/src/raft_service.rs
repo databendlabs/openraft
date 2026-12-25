@@ -133,11 +133,10 @@ impl GroupRaft for RaftService {
         let membership = Membership::try_from(membership).map_err(|e| Status::invalid_argument(e.to_string()))?;
 
         let snapshot = Snapshot {
-            meta: SnapshotMeta {
-                last_log_id: meta.last_log_id.map(Into::into),
-                last_membership: StoredMembership::new(meta.last_membership_log_id.map(Into::into), membership),
-                last_timestamp: Default::default(),
-            },
+            meta: SnapshotMeta::from_applied_state(
+                meta.last_log_id.map(Into::into),
+                StoredMembership::new(meta.last_membership_log_id.map(Into::into), membership),
+            ),
             snapshot: data,
         };
         let response = self.group(group_id)?.install_full_snapshot(vote, snapshot).await.map_err(internal)?;

@@ -167,16 +167,15 @@ impl RaftService for RaftServiceImpl {
                 .last_membership
                 .ok_or_else(|| Status::invalid_argument("Missing `last_membership` in snapshot meta"))?;
 
-            snapshot_meta = SnapshotMeta {
-                last_log_id: meta.last_log_id.map(|log_id| log_id.into()),
-                last_membership: StoredMembership::new(
+            snapshot_meta = SnapshotMeta::from_applied_state(
+                meta.last_log_id.map(|log_id| log_id.into()),
+                StoredMembership::new(
                     meta.last_membership_log_id.map(|x| x.into()),
                     Membership::try_from(last_membership).map_err(|e| {
                         Status::invalid_argument(format!("Invalid `last_membership` in snapshot meta: {}", e))
                     })?,
                 ),
-                last_timestamp: Default::default(),
-            };
+            );
         }
 
         // Collect snapshot data

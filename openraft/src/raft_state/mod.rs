@@ -121,7 +121,7 @@ where C: RaftTypeConfig
     }
 
     fn snapshot_last_log_id(&self) -> Option<&LogIdOf<C>> {
-        self.snapshot_meta.last_log_id.as_ref()
+        self.snapshot_meta.last_log_id()
     }
 
     fn purge_upto(&self) -> Option<&LogIdOf<C>> {

@@ -20,21 +20,21 @@ What changes:
 - **Log entries**, in the WAL and in `AppendEntries` requests: each [`Entry`] gains a `timestamp`
   field, written after the payload.
 - **[`SnapshotMeta`]**, wherever the state machine stores it and the network sends it: with a
-  timestamp type other than [`NoTimestamp`], it gains a fourth field, `last_timestamp`. So does
-  `openraft_legacy::network_v1::SnapshotMeta`, the metadata of the chunked v1 snapshot protocol.
+  timestamp type other than [`NoTimestamp`], it writes `last_timestamp` and
+  `last_membership_timestamp` after `snapshot_id`. The chunked v1 snapshot protocol writes both
+  fields too.
 - **The state machine's own data and snapshots**, if it stores the log time described in
   [Reading timestamps](#reading-timestamps).
 
-Whether a codec reads both forms depends on the format. [`Entry`] and [`SnapshotMeta`] write the
-timestamp last and read a record without it as the default:
+Whether a codec reads both forms depends on the format. [`Entry`] and [`SnapshotMeta`] write
+timestamp fields last and read missing timestamps as the default where the format allows it:
 
 - A format that names its fields, such as JSON or RON, reads both. A reader without timestamps
-  skips the field, unless it denies unknown fields.
+  skips the fields, unless it denies unknown fields.
 - A positional format that records the field count, such as `rmp_serde::to_vec`, reads a record
-  without the timestamp as the default, but a reader without timestamps fails on a record with
-  one.
+  without timestamps as the default, but a reader without timestamps fails on a record with them.
 - A positional format without the count, such as bincode or postcard, reads neither. A new reader
-  expects a timestamp that an old record lacks, and an old reader leaves the timestamp's bytes
+  expects timestamps that an old record lacks, and an old reader leaves those bytes
   unread. Either fails, or, in a record nested in a larger one, reads the fields that follow from
   the wrong bytes without an error.
 - Rolling back to a version without timestamps meets the same problems.
@@ -93,10 +93,10 @@ leader, the leader stamps the first entry with [`now(last)`][`TimestampSource::n
 later entry with [`next(prev)`][`TimestampSource::next()`]. A batch reads the clock once. The
 entry that [`Raft::initialize()`] appends is stamped the same way.
 
-`last` is the greatest timestamp the node knows of in its log: those it stamped, that of the last
-entry of each batch it received, the `last_timestamp` of each snapshot it installs, and, at
-startup, those of its snapshot and its last log entry. A follower that becomes leader therefore
-continues from the previous leader's time, even when its clock is behind.
+`last` is the greatest timestamp the node knows: from entries it stamped, the last entry of each
+received batch, and the [`log_time`][`SnapshotMeta::last_timestamp()`] of each installed snapshot.
+At startup it observes the snapshot and the last log entry. A follower that becomes leader
+therefore continues from the previous leader's time, even if its clock is behind.
 
 - `now()` must not return less than `last`, and `next()` must return more than `prev`. Debug builds
   panic on a smaller value; release builds store `last` or `prev` in its place.
@@ -108,8 +108,11 @@ continues from the previous leader's time, even when its clock is behind.
 
 - In [`apply()`], read [`Entry::timestamp`] and keep `log_time = max(log_time, timestamp)` with
   the state and in its snapshots. Every replica computes the same `log_time`.
-- In [`build_snapshot()`], set [`SnapshotMeta::last_timestamp`] to `log_time`. A node that
-  installs the snapshot, or restarts on it with its log purged, then continues from that time.
+- In [`build_snapshot()`], store `log_time` with the snapshot's last log ID, even when that last
+  entry had no timestamp. With [`SnapshotMeta::new()`], pass it as the timestamp of the `last_log`
+  entry. A node that installs or restarts from the snapshot continues from that time.
+- Store the last membership entry with its own timestamp, not `log_time`. When installing a
+  snapshot, restore both timestamps so the state machine can rebuild it after the logs are purged.
 - An entry without a timestamp holds the default, such as one written before the switch or by a
   leader without a source.
 
@@ -139,7 +142,8 @@ return at least `last`, so:
 [integration test]: https://github.com/databendlabs/openraft/blob/main/tests/tests/client_api/t10_entry_timestamp.rs
 [`with_timestamp_source()`]: `crate::UnstartedRaft::with_timestamp_source`
 [`SnapshotMeta`]: `crate::storage::SnapshotMeta`
-[`SnapshotMeta::last_timestamp`]: `crate::storage::SnapshotMeta::last_timestamp`
+[`SnapshotMeta::last_timestamp()`]: `crate::storage::SnapshotMeta::last_timestamp`
+[`SnapshotMeta::new()`]: `crate::storage::SnapshotMeta::new`
 [`NoTimestamp`]: `crate::impls::NoTimestamp`
 [`RaftTypeConfig::Timestamp`]: `crate::RaftTypeConfig::Timestamp`
 [`RaftTimestamp`]: `crate::timestamp::RaftTimestamp`

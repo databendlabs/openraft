@@ -150,11 +150,15 @@ impl StateMachineData {
 }
 
 /// Inner storage for the state machine.
+#[since(version = "0.10.3", change = "retains log time and the last membership timestamp")]
 #[derive(Debug)]
 pub struct StateMachineStoreInner<C: RaftTypeConfig> {
     pub last_applied_log: Option<LogIdOf<C>>,
 
     pub last_membership: StoredMembershipOf<C>,
+
+    log_time: C::Timestamp,
+    last_membership_timestamp: C::Timestamp,
 
     /// The Raft state machine.
     pub state_machine: StateMachineData,
@@ -168,6 +172,8 @@ impl<C: RaftTypeConfig> Default for StateMachineStoreInner<C> {
         Self {
             last_applied_log: None,
             last_membership: StoredMembershipOf::<C>::default(),
+            log_time: Default::default(),
+            last_membership_timestamp: Default::default(),
             state_machine: StateMachineData::default(),
             current_snapshot: None,
         }
@@ -211,11 +217,12 @@ where
         let data =
             serde_json::to_vec(&inner.state_machine).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
-        let meta = SnapshotMetaOf::<C> {
-            last_log_id: inner.last_applied_log.clone(),
-            last_membership: inner.last_membership.clone(),
-            last_timestamp: Default::default(),
-        };
+        let meta = SnapshotMetaOf::<C>::from_parts(
+            inner.last_applied_log.clone(),
+            inner.last_membership.clone(),
+            inner.log_time.clone(),
+            inner.last_membership_timestamp.clone(),
+        );
 
         let snapshot = StoredSnapshot {
             meta: meta.clone(),
@@ -255,12 +262,16 @@ where
 
             let version = entry.log_id.index();
             inner.last_applied_log = Some(entry.log_id.clone());
+            if entry.timestamp > inner.log_time {
+                inner.log_time = entry.timestamp.clone();
+            }
 
             let response = match &entry.payload {
                 EntryPayload::Blank => types_kv::Response::none(),
                 EntryPayload::Normal(command) => inner.state_machine.apply(command, version),
                 EntryPayload::Membership(mem) => {
                     inner.last_membership = StoredMembershipOf::<C>::new(Some(entry.log_id.clone()), mem.clone());
+                    inner.last_membership_timestamp = entry.timestamp.clone();
                     types_kv::Response::none()
                 }
             };
@@ -291,8 +302,10 @@ where
         let state_machine = StateMachineData::decode_snapshot(&new_snapshot.data)?;
 
         let mut inner = self.0.lock().await;
-        inner.last_applied_log = meta.last_log_id.clone();
-        inner.last_membership = meta.last_membership.clone();
+        inner.last_applied_log = meta.last_log_id().cloned();
+        inner.last_membership = meta.stored_membership();
+        inner.log_time = meta.last_timestamp().clone();
+        inner.last_membership_timestamp = meta.last_membership_timestamp().clone();
         inner.state_machine = state_machine;
         inner.current_snapshot = Some(new_snapshot);
 
@@ -414,6 +427,47 @@ mod tests {
                 response: Response::new("a", 5),
             };
             assert_eq!(Some(&session), inner.state_machine.sessions.get(&7));
+        });
+    }
+
+    #[test]
+    fn snapshot_rebuild_preserves_log_time_and_membership_timestamp() {
+        openraft::declare_raft_types!(TsConfig: D = DedupRequest, R = Response, Timestamp = u64);
+
+        block_on(async {
+            let mut source = StateMachineStore::<TsConfig>::default();
+            let membership_id = log_id::<TsConfig>(1, 1, 1);
+            let last_id = log_id::<TsConfig>(1, 1, 3);
+
+            tracing::info!(%last_id, %membership_id, "Snapshot a membership and a later unstamped entry");
+            let snapshot = {
+                let mut membership = EntryOf::<TsConfig>::new_membership(membership_id, Default::default());
+                membership.timestamp = 750;
+                let mut write = EntryOf::<TsConfig>::new_normal(log_id::<TsConfig>(1, 1, 2), write(7, 1, "a"));
+                write.timestamp = 1_000;
+                let blank = EntryOf::<TsConfig>::new_blank(last_id);
+                source
+                    .apply(futures::stream::iter(
+                        [membership, write, blank].map(|entry| Ok((entry, None))),
+                    ))
+                    .await
+                    .unwrap();
+                let snapshot = source.build_snapshot().await.unwrap();
+                assert_eq!(Some(&last_id), snapshot.meta.last_log_id());
+                assert_eq!(1_000, snapshot.meta.last_log().unwrap().timestamp);
+                let membership = snapshot.meta.last_membership().unwrap();
+                assert_eq!(membership_id, membership.log_id);
+                assert_eq!(750, membership.timestamp);
+                snapshot
+            };
+
+            tracing::info!(%last_id, "Install and rebuild without replaying any covered log");
+            {
+                let mut target = StateMachineStore::<TsConfig>::default();
+                target.install_snapshot(&snapshot.meta, snapshot.snapshot).await.unwrap();
+                let rebuilt = target.build_snapshot().await.unwrap();
+                assert_eq!(snapshot.meta, rebuilt.meta);
+            }
         });
     }
 

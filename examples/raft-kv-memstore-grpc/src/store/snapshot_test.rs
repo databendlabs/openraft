@@ -62,11 +62,7 @@ fn snapshot_at(index: u64, value: &str) -> (SnapshotMeta, Vec<u8>) {
         last_membership: None,
     };
 
-    let meta = SnapshotMeta {
-        last_log_id: Some(last_log_id),
-        last_membership: StoredMembership::default(),
-        last_timestamp: Default::default(),
-    };
+    let meta = SnapshotMeta::from_applied_state(Some(last_log_id), StoredMembership::default());
     (meta, prost::Message::encode_to_vec(&state))
 }
 
@@ -144,7 +140,7 @@ fn test_build_snapshot_before_install() {
         {
             let mut builder = sm.get_snapshot_builder().await;
             let built = builder.build_snapshot().await.unwrap();
-            assert_eq!(Some(LogId::new(1, 15)), built.meta.last_log_id);
+            assert_eq!(Some(LogId::new(1, 15)), built.meta.last_log_id().cloned());
 
             let current = sm.get_current_snapshot().await.unwrap().unwrap();
             assert_eq!(built.meta, current.meta);
@@ -181,17 +177,17 @@ fn test_invalid_snapshot_keeps_installed_snapshot() {
         }
 
         let mismatched = [
-            ("applied through 21", SnapshotMeta {
-                last_log_id: Some(LogId::new(1, 21)),
-                ..meta_20.clone()
-            }),
-            ("of another membership config", SnapshotMeta {
-                last_membership: StoredMembership::new(
-                    None,
-                    Membership::new_with_defaults(vec![btreeset! {1, 2, 3}], []),
+            (
+                "applied through 21",
+                SnapshotMeta::from_applied_state(Some(LogId::new(1, 21)), meta_20.stored_membership()),
+            ),
+            (
+                "of another membership config",
+                SnapshotMeta::from_applied_state(
+                    meta_20.last_log_id().cloned(),
+                    StoredMembership::new(None, Membership::new_with_defaults(vec![btreeset! {1, 2, 3}], [])),
                 ),
-                ..meta_20.clone()
-            }),
+            ),
         ];
 
         for (desc, meta) in mismatched {
@@ -201,7 +197,7 @@ fn test_invalid_snapshot_keeps_installed_snapshot() {
                 assert_eq!(io::ErrorKind::InvalidData, err.kind(), "{desc}: {err}");
 
                 let applied = sm.applied_state().await.unwrap();
-                assert_eq!((meta_10.last_log_id, meta_10.last_membership.clone()), applied);
+                assert_eq!((meta_10.last_log_id().cloned(), meta_10.stored_membership()), applied);
                 assert_eq!(installed_10, *sm.state_machine.lock().await);
 
                 let current = sm.get_current_snapshot().await.unwrap().unwrap();
@@ -238,7 +234,7 @@ fn test_invalid_snapshot_keeps_installed_snapshot() {
             sm.install_snapshot(&meta_20, data_20.clone()).await.unwrap();
 
             let applied = sm.applied_state().await.unwrap();
-            assert_eq!((meta_20.last_log_id, meta_20.last_membership.clone()), applied);
+            assert_eq!((meta_20.last_log_id().cloned(), meta_20.stored_membership()), applied);
 
             let current = sm.get_current_snapshot().await.unwrap().unwrap();
             assert_eq!(meta_20, current.meta);

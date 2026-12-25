@@ -66,7 +66,8 @@ fn test_calc_purge_upto() -> anyhow::Result<()> {
         if let Some(last_purged) = last_purged {
             eng.state.log_ids.purge(&last_purged);
         }
-        eng.state.snapshot_meta.last_log_id = snapshot_last_log_id;
+        eng.state.snapshot_meta =
+            crate::storage::SnapshotMeta::from_applied_state(snapshot_last_log_id, Default::default());
         let got = eng.log_handler().calc_purge_upto();
 
         assert_eq!(
@@ -114,7 +115,8 @@ fn test_calc_purge_upto_batch_size() -> anyhow::Result<()> {
         if let Some(last_purged) = last_purged {
             eng.state.log_ids.purge(&last_purged);
         }
-        eng.state.snapshot_meta.last_log_id = snapshot_last_log_id;
+        eng.state.snapshot_meta =
+            crate::storage::SnapshotMeta::from_applied_state(snapshot_last_log_id, Default::default());
         let got = eng.log_handler().calc_purge_upto();
 
         assert_eq!(
