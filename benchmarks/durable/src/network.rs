@@ -272,11 +272,7 @@ mod tests {
             faults: Faults::new(),
         };
         let snapshot = SnapshotOf::<TypeConfig, Cursor<Vec<u8>>> {
-            meta: openraft::alias::SnapshotMetaOf::<TypeConfig> {
-                last_log_id: None,
-                last_membership: Default::default(),
-                last_timestamp: Default::default(),
-            },
+            meta: openraft::alias::SnapshotMetaOf::<TypeConfig>::default(),
             snapshot: Cursor::new(vec![]),
         };
         let (cancel, cancelled) = tokio::sync::oneshot::channel();

@@ -103,7 +103,7 @@ async fn compatible_edit_reuses_learner_api_and_waits_for_replication() -> Resul
         let expected = Membership::new_with_defaults(vec![btreeset! {1}], [2, 3]);
         assert_eq!(Some(expected), response.membership);
         let metrics = raft.metrics().borrow_watched().clone();
-        assert!(metrics.membership_config.log_id().as_ref() >= Some(&response.log_id));
+        assert!(metrics.membership.last_log_id() >= Some(&response.log_id));
         let replication = metrics.replication.as_ref().expect("the node remains leader");
         let matched = replication.get(&3).expect("blocking addition observes learner replication");
         assert!(matched.as_ref() >= Some(&response.log_id));

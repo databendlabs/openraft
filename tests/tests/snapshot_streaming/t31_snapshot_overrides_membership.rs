@@ -7,7 +7,6 @@ use openraft::Membership;
 use openraft::RaftLogReader;
 use openraft::SnapshotPolicy;
 use openraft::Vote;
-use openraft::alias::StoredMembershipOf;
 use openraft::raft::AppendEntriesRequest;
 use openraft::storage::RaftLogStorage;
 use openraft::storage::RaftStateMachine;
@@ -58,7 +57,7 @@ async fn snapshot_overrides_membership() -> Result<()> {
         assert_eq!(last_applied.map(|entry| entry.log_id), Some(log_id(1, 0, log_index)));
 
         let snap = sm.get_current_snapshot().await?.unwrap();
-        assert_eq!(snap.meta.last_log_id, Some(log_id(1, 0, log_index)));
+        assert_eq!(snap.meta.last_log_id().cloned(), Some(log_id(1, 0, log_index)));
     }
 
     tracing::info!(log_index, "--- create learner");
@@ -88,13 +87,10 @@ async fn snapshot_overrides_membership() -> Result<()> {
             {
                 let m = StorageHelper::new(&mut sto, &mut sm).get_membership().await?;
 
-                assert_eq!(
-                    &StoredMembershipOf::<openraft_memstore::TypeConfig>::default(),
-                    m.committed().as_ref()
-                );
+                assert!(m.committed().is_none());
                 assert_eq!(
                     &Membership::new_with_defaults(vec![btreeset! {2,3}], []),
-                    m.effective().membership()
+                    &m.effective().unwrap().payload
                 );
             }
         }
@@ -125,19 +121,19 @@ async fn snapshot_overrides_membership() -> Result<()> {
                 assert_eq!(last_applied.map(|entry| entry.log_id), Some(log_id(1, 0, log_index)));
 
                 let snap = sm.get_current_snapshot().await?.unwrap();
-                assert_eq!(snap.meta.last_log_id, Some(log_id(1, 0, snapshot_index)));
+                assert_eq!(snap.meta.last_log_id().cloned(), Some(log_id(1, 0, snapshot_index)));
             }
 
             let m = StorageHelper::new(&mut sto, &mut sm).get_membership().await?;
 
             assert_eq!(
                 &Membership::new_with_defaults(vec![btreeset! {0}], btreeset! {1}),
-                m.committed().membership(),
+                &m.committed().unwrap().payload,
                 "membership should be overridden by the snapshot"
             );
             assert_eq!(
                 &Membership::new_with_defaults(vec![btreeset! {0}], btreeset! {1}),
-                m.effective().membership(),
+                &m.effective().unwrap().payload,
                 "membership should be overridden by the snapshot"
             );
         }

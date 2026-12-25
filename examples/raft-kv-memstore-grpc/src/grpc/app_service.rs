@@ -130,7 +130,9 @@ impl AppService for AppServiceImpl {
     async fn metrics(&self, _request: Request<()>) -> Result<Response<pb::MetricsResponse>, Status> {
         let metrics = self.raft_node.metrics().borrow_watched().clone();
         let resp = pb::MetricsResponse {
-            membership: Some(metrics.membership_config.membership().clone().into()),
+            membership: Some(
+                metrics.membership.last.as_ref().map(|entry| entry.payload.clone()).unwrap_or_default().into(),
+            ),
             other_metrics: metrics.to_string(),
         };
         Ok(Response::new(resp))

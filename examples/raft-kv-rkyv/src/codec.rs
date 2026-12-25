@@ -8,7 +8,8 @@ use serde::de::DeserializeOwned;
 pub(crate) struct Codec;
 
 impl Codec {
-    const VERSION: u8 = 1;
+    // Version 2 encodes the snapshot's applied log and membership as positions.
+    const VERSION: u8 = 2;
     const MAX_FRAME: u64 = 8 * 1024 * 1024;
 
     pub(crate) fn encode<T>(value: &T) -> io::Result<Vec<u8>>
@@ -53,9 +54,9 @@ mod tests {
     fn reject_wrong_version_truncation_and_trailing_bytes() -> anyhow::Result<()> {
         let mut frame = Codec::encode(&42_u64)?;
         assert_eq!(42, Codec::decode::<u64>(&frame)?);
-        frame[0] = 2;
-        assert!(Codec::decode::<u64>(&frame).is_err());
         frame[0] = 1;
+        assert!(Codec::decode::<u64>(&frame).is_err());
+        frame[0] = Codec::VERSION;
         assert!(Codec::decode::<u64>(&frame[..frame.len() - 1]).is_err());
         frame.push(0);
         assert!(Codec::decode::<u64>(&frame).is_err());

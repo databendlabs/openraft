@@ -18,6 +18,7 @@ use openraft::errors::Timeout;
 use openraft::network::NetSnapshot;
 use openraft::network::RPCOption;
 use openraft::network::RPCTypes;
+use openraft::storage::AtLogPosition;
 use openraft::type_config::TypeConfigExt;
 use openraft::vote::RaftLeaderId;
 use openraft::vote::RaftVote;
@@ -74,14 +75,7 @@ impl RaftService for SnapshotReceiver {
 
         let first = stream.next().await.ok_or_else(|| Status::invalid_argument("empty snapshot stream"))??;
         let meta = first.into_meta().ok_or_else(|| Status::invalid_argument("first request is not meta"))?;
-        let snapshot_meta = SnapshotMeta {
-            last_log_id: meta.last_log_id.map(Into::into),
-            last_membership: StoredMembership::new(
-                meta.last_membership_log_id.map(Into::into),
-                Membership::try_from(meta.last_membership.unwrap()).unwrap(),
-            ),
-            last_timestamp: Default::default(),
-        };
+        let (vote, snapshot_meta) = meta.into_parts().map_err(|e| Status::invalid_argument(e.to_string()))?;
 
         let mut data = Vec::new();
         while let Some(request) = stream.next().await {
@@ -89,7 +83,7 @@ impl RaftService for SnapshotReceiver {
             data.extend_from_slice(&chunk);
         }
 
-        self.received.unbounded_send((meta.vote.unwrap(), snapshot_meta, data)).unwrap();
+        self.received.unbounded_send((vote, snapshot_meta, data)).unwrap();
         Ok(Response::new(pb::SnapshotResponse { vote: Some(self.vote) }))
     }
 
@@ -142,11 +136,10 @@ fn snapshot(data: Vec<u8>) -> Snapshot {
     let membership = Membership::new(vec![btreeset! {1, 2}], btreemap! {1 => node(1), 2 => node(2)}).unwrap();
 
     Snapshot {
-        meta: SnapshotMeta {
-            last_log_id: Some(LogId::new(3, 10)),
-            last_membership: StoredMembership::new(Some(LogId::new(2, 4)), membership),
-            last_timestamp: Default::default(),
-        },
+        meta: SnapshotMeta::new(
+            Some(AtLogPosition::new(LogId::new(3, 10), ())),
+            Some(AtLogPosition::new(LogId::new(2, 4), membership)),
+        ),
         snapshot: data,
     }
 }

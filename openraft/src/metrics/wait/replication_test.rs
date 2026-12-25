@@ -10,7 +10,7 @@ use crate::Membership;
 use crate::async_runtime::WatchSender;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
-use crate::type_config::alias::StoredMembershipOf;
+use crate::storage::AtLogPosition;
 
 #[test]
 fn test_replication_wait() {
@@ -18,10 +18,10 @@ fn test_replication_wait() {
         let mut metrics = RaftMetrics::<UTConfig>::new_initial(0);
         metrics.state = ServerState::Leader;
         metrics.last_log_index = Some(10);
-        metrics.membership_config = Arc::new(StoredMembershipOf::<UTConfig>::new(
-            Some(log_id(1, 0, 5)),
+        metrics.membership.last = Some(Arc::new(AtLogPosition::new(
+            log_id(1, 0, 5),
             Membership::new_with_defaults(vec![btreeset! {0}], [1]),
-        ));
+        )));
         let (tx, rx) = UTConfig::<()>::watch_channel(metrics.clone());
         let wait = Wait::<UTConfig> { timeout: None, rx };
         let mut pending = Box::pin(wait.replication(1, Some(8), 3));
@@ -113,10 +113,10 @@ fn test_replication_wait_metrics_freshness() {
         tracing::info!("fresh metrics include the learner, but replication must also reach index 5");
         {
             metrics.last_log_index = Some(5);
-            metrics.membership_config = Arc::new(StoredMembershipOf::<UTConfig>::new(
-                Some(log_id(1, 0, 5)),
+            metrics.membership.last = Some(Arc::new(AtLogPosition::new(
+                log_id(1, 0, 5),
                 Membership::new_with_defaults(vec![btreeset! {0}], [1]),
-            ));
+            )));
             metrics.replication = Some(btreemap! {1 => Some(log_id(1, 0, 4))});
             tx.send(metrics.clone())?;
             assert!(poll!(&mut pending).is_pending());
@@ -128,7 +128,7 @@ fn test_replication_wait_metrics_freshness() {
         tracing::info!("a missing target becomes an error only once metrics reach the requested index 6");
         {
             let mut pending = Box::pin(wait.replication(1, Some(6), 0));
-            metrics.membership_config = Arc::new(StoredMembershipOf::<UTConfig>::default());
+            metrics.membership.last = None;
             tx.send(metrics.clone())?;
             assert!(poll!(&mut pending).is_pending());
             metrics.last_log_index = Some(6);
@@ -175,10 +175,10 @@ fn test_replication_while_receiving_logs() {
         tracing::info!("node 1 receives logs, so missing or stale replication keeps the wait pending");
         {
             metrics.last_log_index = Some(5);
-            metrics.membership_config = Arc::new(StoredMembershipOf::<UTConfig>::new(
-                Some(log_id(1, 0, 5)),
+            metrics.membership.last = Some(Arc::new(AtLogPosition::new(
+                log_id(1, 0, 5),
                 Membership::new_with_defaults(vec![btreeset! {0}], [1]),
-            ));
+            )));
             tx.send(metrics.clone())?;
             assert!(poll!(&mut pending).is_pending());
             metrics.replication = Some(btreemap! {1 => Some(log_id(1, 0, 4))});
@@ -204,7 +204,7 @@ fn test_replication_while_receiving_logs() {
         tracing::info!("fresh metrics without node 1 end the wait with NodeNotFound, not as a target without logs");
         {
             let mut removed = metrics.clone();
-            removed.membership_config = Arc::new(StoredMembershipOf::<UTConfig>::default());
+            removed.membership.last = None;
             tx.send(removed)?;
             let res = wait.replication_while_receiving_logs(1, Some(7), 0).await;
             assert_eq!(Err(ReplicationWaitError::NodeNotFound), res);
@@ -232,10 +232,10 @@ fn test_replication_wait_errors() {
         metrics.state = ServerState::Leader;
         metrics.last_log_index = Some(10);
         metrics.replication = Some(btreemap! {1 => Some(log_id(1, 0, 5))});
-        metrics.membership_config = Arc::new(StoredMembershipOf::<UTConfig>::new(
-            Some(log_id(1, 0, 5)),
+        metrics.membership.last = Some(Arc::new(AtLogPosition::new(
+            log_id(1, 0, 5),
             Membership::new_with_defaults(vec![btreeset! {0}], [1]),
-        ));
+        )));
         let (tx, rx) = UTConfig::<()>::watch_channel(metrics.clone());
         let mut wait = Wait::<UTConfig> { timeout: None, rx };
 
@@ -244,7 +244,7 @@ fn test_replication_wait_errors() {
             let mut pending = Box::pin(wait.replication(1, Some(10), 0));
             assert!(poll!(&mut pending).is_pending());
             let mut removed = metrics.clone();
-            removed.membership_config = Arc::new(StoredMembershipOf::<UTConfig>::default());
+            removed.membership.last = None;
             tx.send(removed)?;
             assert_eq!(ReplicationWaitError::NodeNotFound, pending.await.unwrap_err());
             assert_eq!(
@@ -304,10 +304,10 @@ fn test_replication_wait_shutdown_metrics() {
         metrics.state = ServerState::Leader;
         metrics.last_log_index = Some(10);
         metrics.replication = Some(btreemap! {1 => Some(log_id(1, 0, 10))});
-        metrics.membership_config = Arc::new(StoredMembershipOf::<UTConfig>::new(
-            Some(log_id(1, 0, 5)),
+        metrics.membership.last = Some(Arc::new(AtLogPosition::new(
+            log_id(1, 0, 5),
             Membership::new_with_defaults(vec![btreeset! {0}], [1]),
-        ));
+        )));
         let (tx, rx) = UTConfig::<()>::watch_channel(metrics.clone());
         let wait = Wait::<UTConfig> { timeout: None, rx };
 

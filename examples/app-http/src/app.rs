@@ -19,6 +19,7 @@ use openraft::errors::LinearizableReadError;
 use openraft::errors::RaftError;
 use openraft::impls::ChangeMembers;
 use openraft::macros::since;
+use openraft::membership::RaftMembership;
 use openraft::membership::RaftMembershipEditOps;
 use openraft::raft::ClientWriteResponse;
 use openraft::raft::linearizable_read::LinearizeState;
@@ -255,10 +256,11 @@ where
             let Some(leader_id) = metrics.current_leader else {
                 return Err(FollowerReadError::NoLeader);
             };
-            let Some(leader_node) = metrics.membership_config.get_node(&leader_id) else {
+            let leader_node = metrics.membership.last.as_ref().and_then(|entry| entry.payload.get_node(&leader_id));
+            let Some(leader_node) = leader_node else {
                 return Err(FollowerReadError::NoLeader);
             };
-            (leader_id, leader_node.data.clone())
+            (leader_id, leader_node.node.data.clone())
         };
 
         // The leader hint is this read's own; only the connection pool is shared.

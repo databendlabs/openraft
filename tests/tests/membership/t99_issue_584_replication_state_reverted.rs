@@ -60,11 +60,9 @@ async fn t99_issue_584_replication_state_reverted() -> Result<()> {
         let response = TypeConfig::timeout(WAIT_TIMEOUT, promoting).await??;
         let metrics =
             router.wait(&1).applied_index(Some(response.log_id.index()), "node 1 applies its promotion").await?;
-        assert_eq!(
-            Some(&response.log_id),
-            metrics.committed_membership_config.log_id().as_ref()
-        );
-        assert!(metrics.committed_membership_config.voter_ids().any(|id| id == 1));
+        let committed = metrics.membership.committed.as_ref().unwrap();
+        assert_eq!(&response.log_id, &committed.log_id);
+        assert!(committed.payload.voter_ids().any(|id| id == 1));
     }
 
     tracing::info!("--- verify replication and application of a write after promotion");

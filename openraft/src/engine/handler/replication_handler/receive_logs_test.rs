@@ -33,8 +33,8 @@ use crate::replication::payload::Payload;
 use crate::replication::replicate::Replicate;
 use crate::replication::response::Progress;
 use crate::replication::response::ReplicationResult;
+use crate::storage::AtLogPosition;
 use crate::type_config::TypeConfigExt;
-use crate::type_config::alias::StoredMembershipOf;
 use crate::utime::Leased;
 use crate::vote::raft_vote::RaftVoteExt;
 
@@ -146,10 +146,10 @@ fn roles(role_of_2: NodeRole) -> RoleMembership {
 fn eng(inflight_of_2: Inflight<RoleConfig>) -> Engine<RoleConfig> {
     let mut eng = Engine::testing_default(1);
     eng.state.vote = Leased::new(RoleConfig::now(), Duration::from_millis(500), Vote::new_committed(3, 1));
-    let stored = Arc::new(StoredMembershipOf::<RoleConfig>::new(
-        Some(log_id(1, 1, 1)),
+    let stored = Some(Arc::new(AtLogPosition::new(
+        log_id(1, 1, 1),
         roles(NodeRole::ReceiveLogs),
-    ));
+    )));
     eng.state.membership_state = MembershipState::new(stored.clone(), stored);
     eng.state.log_ids = LogIdList::new(None, [log_id(1, 1, 1), log_id(2, 1, 3)]);
     eng.state.server_state = eng.calc_server_state();
@@ -211,7 +211,8 @@ fn test_stop_and_restart_receiving_logs() {
             let mut dropped = entry_of(&eng, 2);
             dropped.data.inflight = Inflight::None;
 
-            eng.replication_handler().append_membership(&log_id(3, 1, 4), &roles(NodeRole::Empty));
+            eng.replication_handler()
+                .append_membership(AtLogPosition::new(log_id(3, 1, 4), roles(NodeRole::Empty)));
             eng.replication_handler().initiate_replication();
 
             assert_eq!(dropped, entry_of(&eng, 2));
@@ -222,7 +223,8 @@ fn test_stop_and_restart_receiving_logs() {
 
         tracing::info!(%inflight, "--- node 2 receives logs again: it gets new work, after its matching log");
         let entry_of_2 = {
-            eng.replication_handler().append_membership(&log_id(3, 1, 5), &roles(NodeRole::ReceiveLogs));
+            eng.replication_handler()
+                .append_membership(AtLogPosition::new(log_id(3, 1, 5), roles(NodeRole::ReceiveLogs)));
             let idle = entry_of(&eng, 2);
             assert_eq!(Inflight::None, idle.data.inflight);
             eng.replication_handler().initiate_replication();
@@ -283,7 +285,8 @@ fn test_stop_receiving_logs_releases_a_pending_purge() {
         dropped.data.inflight = Inflight::None;
         let entry_of_3 = entry_of(&eng, 3);
 
-        eng.replication_handler().append_membership(&log_id(3, 1, 4), &roles(NodeRole::Empty));
+        eng.replication_handler()
+            .append_membership(AtLogPosition::new(log_id(3, 1, 4), roles(NodeRole::Empty)));
 
         let expected = vec![rebuild([dropped, entry_of_3]), Command::PurgeLog {
             upto: log_id(2, 1, 3),

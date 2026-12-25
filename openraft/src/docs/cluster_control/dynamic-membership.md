@@ -139,15 +139,15 @@ in between is silently overwritten.
 
 **Example:**
 ```ignore
-let observed = raft.metrics().borrow().membership_config.clone();
+let observed = raft.metrics().borrow_watched().membership.last.clone().expect("initialized cluster");
 
 // Promote learner 4 to voter, keeping every node's metadata as observed.
 let voters = BTreeSet::from([1, 2, 3, 4]);
-let nodes = observed.membership().nodes().map(|(id, n)| (id.clone(), n.clone()));
+let nodes = observed.payload.nodes().map(|(id, n)| (id.clone(), n.clone()));
 let proposed = Membership::new(vec![voters], nodes.collect::<BTreeMap<_, _>>())?;
 
 raft.append_membership(proposed, Request::blank(), [Precondition::LastMembershipLogId {
-    last_membership_log_id: observed.log_id().clone(),
+    last_membership_log_id: Some(observed.log_id()),
 }])
 .await?;
 ```

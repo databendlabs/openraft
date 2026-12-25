@@ -18,13 +18,13 @@ use crate::engine::testing::log_id;
 use crate::impls::EntryPayload;
 use crate::raft::LogSegment;
 use crate::raft_state::LogStateReader;
+use crate::storage::AtLogPosition;
 use crate::timestamp::TimestampSource;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::SnapshotMetaOf;
 use crate::type_config::alias::SnapshotOf;
-use crate::type_config::alias::StoredMembershipOf;
 use crate::utime::Leased;
 
 declare_raft_types!(
@@ -105,10 +105,7 @@ fn leader_eng() -> Engine<TsConfig> {
     eng.config.id = 1;
     eng.state.vote = Leased::new(TsConfig::now(), Duration::from_millis(500), Vote::new_committed(3, 1));
     eng.state.log_ids.append(log_id(2, 1, 3));
-    eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<TsConfig>::new(
-        Some(log_id(1, 1, 1)),
-        m1(),
-    )));
+    eng.state.membership_state.set_effective(AtLogPosition::new(log_id(1, 1, 1), m1()));
     eng.testing_new_leader();
     eng.state.server_state = eng.calc_server_state();
     eng.output.take_commands();
@@ -125,10 +122,12 @@ fn follower_eng() -> Engine<TsConfig> {
     // Last-per-leader format: leader 1's last at index 2, leader 2's last at index 3
     eng.state.log_ids.append(log_id(1, 1, 2));
     eng.state.log_ids.append(log_id(2, 1, 3));
-    eng.state.membership_state = MembershipState::new(
-        Arc::new(StoredMembershipOf::<TsConfig>::new(Some(log_id(1, 1, 1)), m1())),
-        Arc::new(StoredMembershipOf::<TsConfig>::new(Some(log_id(1, 1, 1)), m1())),
-    );
+    let membership = Some(Arc::new(AtLogPosition {
+        log_id: log_id(1, 1, 1),
+        payload: m1(),
+        timestamp: 10,
+    }));
+    eng.state.membership_state = MembershipState::new(membership.clone(), membership);
     eng.state.server_state = eng.calc_server_state();
     eng
 }
@@ -143,10 +142,13 @@ fn test_leader_reads_the_clock_once_per_batch() -> anyhow::Result<()> {
     {
         eng.try_leader_handler()?.leader_append_entries([
             EntryPayload::Normal(1),
-            EntryPayload::Normal(2),
+            EntryPayload::Membership(m1()),
             EntryPayload::Normal(3),
         ]);
 
+        let membership = eng.state.membership_state.effective().unwrap();
+        assert_eq!(log_id(3, 1, 5), membership.log_id);
+        assert_eq!(1_001, membership.timestamp);
         let want = vec![vec![1_000, 1_001, 1_002]];
         assert_eq!(want, take_appended_timestamps(&mut eng));
         assert_eq!(1_002, eng.state.last_seen_timestamp);
@@ -282,6 +284,7 @@ fn test_initial_entry_and_blank_entry_of_a_new_leader_are_stamped() -> anyhow::R
         eng.initialize(m1())?;
 
         assert_eq!(vec![vec![500]], take_appended_timestamps(&mut eng));
+        assert_eq!(500, eng.state.membership_state.effective().unwrap().timestamp);
         assert_eq!(500, eng.state.last_seen_timestamp);
         assert_eq!(vec![0], clock.lasts());
     }
@@ -294,10 +297,7 @@ fn test_initial_entry_and_blank_entry_of_a_new_leader_are_stamped() -> anyhow::R
         eng.config.id = 1;
         eng.state.vote = Leased::new(TsConfig::now(), Duration::from_millis(500), Vote::new_committed(2, 1));
         eng.state.server_state = ServerState::Candidate;
-        eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<TsConfig>::new(
-            Some(log_id(1, 1, 1)),
-            m1(),
-        )));
+        eng.state.membership_state.set_effective(AtLogPosition::new(log_id(1, 1, 1), m1()));
         clock.install(&mut eng);
 
         eng.vote_handler().become_leader();
@@ -331,14 +331,14 @@ fn test_follower_keeps_observed_timestamps_across_truncation() -> anyhow::Result
         "--- accept a stamped entry followed by an unstamped entry in the same batch"
     );
     {
-        let entries = vec![
-            stamped(log_id(2, 1, 4), 40),
-            EntryOf::<TsConfig>::new_blank(log_id(2, 1, 5)),
-        ];
+        let mut membership = EntryOf::<TsConfig>::new_membership(log_id(2, 1, 4), m1());
+        membership.timestamp = 40;
+        let entries = vec![membership, EntryOf::<TsConfig>::new_blank(log_id(2, 1, 5))];
         eng.append_entries(
             &Vote::new_committed(2, 1),
             LogSegment::new(Some(log_id(2, 1, 3)), entries),
         )?;
+        assert_eq!(40, eng.state.membership_state.effective().unwrap().timestamp);
         assert_eq!(40, eng.state.last_seen_timestamp);
     }
 
@@ -350,6 +350,7 @@ fn test_follower_keeps_observed_timestamps_across_truncation() -> anyhow::Result
             LogSegment::new(Some(log_id(2, 1, 3)), entries),
         )?;
         assert_eq!(Some(&log_id(3, 1, 4)), eng.state.last_log_id());
+        assert_eq!(10, eng.state.membership_state.effective().unwrap().timestamp);
         assert_eq!(40, eng.state.last_seen_timestamp);
     }
 
@@ -370,11 +371,18 @@ fn test_without_a_source_entries_carry_no_timestamp() -> anyhow::Result<()> {
 
 /// The metadata of a snapshot that includes the log up to `last_log_id`.
 fn snapshot_meta(last_log_id: LogIdOf<TsConfig>, last_timestamp: u64) -> SnapshotMetaOf<TsConfig> {
-    SnapshotMetaOf::<TsConfig> {
-        last_log_id: Some(last_log_id),
-        last_membership: StoredMembershipOf::<TsConfig>::new(Some(log_id(1, 1, 1)), m1()),
-        last_timestamp,
-    }
+    SnapshotMetaOf::<TsConfig>::new(
+        Some(AtLogPosition {
+            log_id: last_log_id,
+            payload: (),
+            timestamp: last_timestamp,
+        }),
+        Some(AtLogPosition {
+            log_id: log_id(1, 1, 1),
+            payload: m1(),
+            timestamp: 10,
+        }),
+    )
 }
 
 /// Install a snapshot with `meta` from the leader of term 2.
@@ -393,8 +401,12 @@ fn test_installing_a_snapshot_raises_last() {
         "--- a snapshot raises the watermark without a timestamp source"
     );
     {
-        install_snapshot(&mut eng, snapshot_meta(log_id(2, 1, 3), 5_000));
+        eng.state.membership_state = MembershipState::default();
+        let meta = snapshot_meta(log_id(2, 1, 3), 5_000);
+        install_snapshot(&mut eng, meta.clone());
         assert_eq!(Some(&log_id(2, 1, 3)), eng.state.snapshot_last_log_id(), "installed");
+        assert_eq!(meta.last_membership(), eng.state.membership_state.committed());
+        assert_eq!(meta.last_membership(), eng.state.membership_state.effective());
         assert_eq!(5_000, eng.state.last_seen_timestamp);
     }
 

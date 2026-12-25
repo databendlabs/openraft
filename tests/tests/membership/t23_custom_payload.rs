@@ -27,14 +27,13 @@ use openraft::RaftSnapshotBuilder;
 use openraft::RaftTypeConfig;
 use openraft::Snapshot;
 use openraft::SnapshotPolicy;
-use openraft::StoredMembership;
 use openraft::alias::AsyncRuntimeOf;
 use openraft::alias::AtLogPositionOf;
 use openraft::alias::EntryOf;
 use openraft::alias::LogIdOf;
+use openraft::alias::MembershipOf;
 use openraft::alias::SnapshotMetaOf;
 use openraft::alias::SnapshotOf;
-use openraft::alias::StoredMembershipOf;
 use openraft::alias::VoteOf;
 use openraft::async_runtime::WatchReceiver;
 use openraft::entry::RaftPayload;
@@ -59,6 +58,7 @@ use openraft::storage::EntryResponder;
 use openraft::storage::IOFlushed;
 use openraft::storage::RaftLogStorage;
 use openraft::storage::RaftStateMachine;
+use openraft::testing::unstamped_snapshot_fields;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -207,8 +207,10 @@ type TestRaft = Raft<TestConfig, TestStateMachine>;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 struct AppliedState {
-    last_applied: Option<LogIdOf<TestConfig>>,
-    membership: StoredMembershipOf<TestConfig>,
+    #[serde(default, with = "unstamped_snapshot_fields::log_id")]
+    last_applied: Option<AtLogPositionOf<TestConfig, ()>>,
+    #[serde(with = "unstamped_snapshot_fields::membership")]
+    membership: Option<AtLogPositionOf<TestConfig, MembershipOf<TestConfig>>>,
     commands: Vec<(LogIdOf<TestConfig>, String)>,
 }
 
@@ -237,9 +239,9 @@ impl TestStateMachine {
         let payload = entry.payload;
         let mut inner = self.0.lock().unwrap();
 
-        inner.state.last_applied = Some(log_id);
+        inner.state.last_applied = Some(AtLogPositionOf::<TestConfig, ()>::new(log_id, ()));
         if let Some(membership) = payload.membership {
-            inner.state.membership = StoredMembership::new(Some(log_id), membership);
+            inner.state.membership = Some(AtLogPositionOf::<TestConfig, _>::new(log_id, membership));
         }
         if let Some(normal) = payload.normal {
             inner.state.commands.push((log_id, normal));
@@ -253,11 +255,7 @@ impl RaftSnapshotBuilder<TestConfig> for TestStateMachine {
     async fn build_snapshot(&mut self) -> Result<SnapshotOf<TestConfig, Self::SnapshotData>, io::Error> {
         let mut inner = self.0.lock().unwrap();
         let data = bincode::serialize(&inner.state).map_err(invalid_data)?;
-        let meta = SnapshotMetaOf::<TestConfig> {
-            last_log_id: inner.state.last_applied,
-            last_membership: inner.state.membership.clone(),
-            last_timestamp: Default::default(),
-        };
+        let meta = SnapshotMetaOf::<TestConfig>::new(inner.state.last_applied.clone(), inner.state.membership.clone());
 
         inner.snapshot = Some(StoredSnapshot {
             meta: meta.clone(),
@@ -276,11 +274,10 @@ impl RaftStateMachine<TestConfig> for TestStateMachine {
     type SnapshotBuilder = Self;
 
     async fn applied_state(&mut self) -> Result<RaftAppliedState<TestConfig>, io::Error> {
-        let state = self.state();
-        let last_applied = state.last_applied.map(|log_id| AtLogPositionOf::<TestConfig, ()>::new(log_id, ()));
+        let inner = self.0.lock().unwrap();
         Ok(RaftAppliedState {
-            last_applied,
-            last_membership: state.membership.try_into_entry(Default::default())?,
+            last_applied: inner.state.last_applied.clone(),
+            last_membership: inner.state.membership.clone(),
         })
     }
 
@@ -303,8 +300,8 @@ impl RaftStateMachine<TestConfig> for TestStateMachine {
     ) -> Result<(), io::Error> {
         let data = snapshot.into_inner();
         let mut state: AppliedState = bincode::deserialize(&data).map_err(invalid_data)?;
-        state.last_applied = meta.last_log_id;
-        state.membership = meta.last_membership.clone();
+        state.last_applied = meta.last_log().cloned();
+        state.membership = meta.last_membership().cloned();
 
         let mut inner = self.0.lock().unwrap();
         inner.state = state;
@@ -517,8 +514,11 @@ async fn custom_payload_survives_membership_change_and_recovery() -> anyhow::Res
         assert_eq!(expected_payloads, read_payloads(&log1, 4..=5).await?);
 
         let expected_state = AppliedState {
-            last_applied: Some(uniform_log_id),
-            membership: StoredMembership::new(Some(uniform_log_id), uniform_membership.clone()),
+            last_applied: Some(AtLogPositionOf::<TestConfig, ()>::new(uniform_log_id, ())),
+            membership: Some(AtLogPositionOf::<TestConfig, _>::new(
+                uniform_log_id,
+                uniform_membership.clone(),
+            )),
             commands: vec![
                 (joint_log_id, "joint application data".to_string()),
                 (uniform_log_id, "uniform application data".to_string()),
@@ -527,10 +527,11 @@ async fn custom_payload_survives_membership_change_and_recovery() -> anyhow::Res
         assert_eq!(expected_state, sm0.state());
         assert_eq!(expected_state, sm1.state());
 
+        let expected_membership = AtLogPositionOf::<TestConfig, _>::new(uniform_log_id, uniform_membership.clone());
         let leader_metrics = node0.metrics().borrow_watched().clone();
-        assert_eq!(&expected_state.membership, leader_metrics.membership_config.as_ref());
+        assert_eq!(Some(&expected_membership), leader_metrics.membership.last.as_deref());
         let follower_metrics = node1.metrics().borrow_watched().clone();
-        assert_eq!(&expected_state.membership, follower_metrics.membership_config.as_ref());
+        assert_eq!(Some(&expected_membership), follower_metrics.membership.last.as_deref());
     }
 
     let final_joint_membership = Membership::new_with_defaults(vec![btreeset! {0,1,2}, btreeset! {0}], []);
@@ -614,9 +615,13 @@ async fn custom_payload_survives_membership_change_and_recovery() -> anyhow::Res
         resp.log_id
     };
 
+    let expected_membership = AtLogPositionOf::<TestConfig, _>::new(appended_log_id, learner_membership.clone());
     let mut expected_final_state = AppliedState {
-        last_applied: Some(appended_log_id),
-        membership: StoredMembership::new(Some(appended_log_id), learner_membership),
+        last_applied: Some(AtLogPositionOf::<TestConfig, ()>::new(appended_log_id, ())),
+        membership: Some(AtLogPositionOf::<TestConfig, _>::new(
+            appended_log_id,
+            learner_membership,
+        )),
         commands: vec![
             (joint_log_id, "joint application data".to_string()),
             (uniform_log_id, "uniform application data".to_string()),
@@ -629,7 +634,7 @@ async fn custom_payload_survives_membership_change_and_recovery() -> anyhow::Res
     let mut recovery_log_id = appended_log_id;
     recovery_log_id.leader_id.term += 1;
     recovery_log_id.index += 1;
-    expected_final_state.last_applied = Some(recovery_log_id);
+    expected_final_state.last_applied = Some(AtLogPositionOf::<TestConfig, ()>::new(recovery_log_id, ()));
 
     tracing::info!("--- re-elect node 0 after rebuilding its empty state machine from the log");
     let recovered_node = {
@@ -648,7 +653,7 @@ async fn custom_payload_survives_membership_change_and_recovery() -> anyhow::Res
         let recovered_state = recovered_sm.state();
         assert_eq!(expected_final_state, recovered_state);
         let metrics = recovered.metrics().borrow_watched().clone();
-        assert_eq!(&expected_final_state.membership, metrics.membership_config.as_ref());
+        assert_eq!(Some(&expected_membership), metrics.membership.last.as_deref());
         recovered
     };
 
@@ -670,7 +675,7 @@ async fn custom_payload_survives_membership_change_and_recovery() -> anyhow::Res
 
         assert_eq!(expected_final_state, snapshot_sm.state());
         let metrics = node.metrics().borrow_watched().clone();
-        assert_eq!(&expected_final_state.membership, metrics.membership_config.as_ref());
+        assert_eq!(Some(&expected_membership), metrics.membership.last.as_deref());
         node
     };
 

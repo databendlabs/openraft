@@ -5,7 +5,7 @@
 //! ## Key Types
 //!
 //! - [`Membership`] - Cluster membership configuration (voters and learners)
-//! - [`StoredMembership`] - Membership state stored in state machine
+//! - [`StoredMembership`] - Unstamped membership used in metrics and older snapshot formats
 //! - [`IntoNodes`] - Trait for converting node sets with metadata
 //! - [`QuorumSet`] and [`QuorumIntersection`] - Traits from the quorum-set crate that the quorum
 //!   set of a [`RaftMembership`] implements

@@ -51,19 +51,20 @@ pub fn check(
         let has_entry = |v: &NodeId| -> bool {
             match durable_logs.get(v).and_then(|logs| logs.get(idx)) {
                 Some(lid) => lid.committed_leader_id() == expected,
-                None => by_id.get(v).and_then(|vs| vs.sm.last_applied.as_ref()).is_some_and(|lid| {
+                None => by_id.get(v).and_then(|vs| vs.sm.last_applied_log_id()).is_some_and(|lid| {
                     // Later application witnesses the prefix even after compaction.
                     // At the exact index, require the full applied ID to match.
-                    lid.index() > idx || lid == committed
+                    lid.index() > idx || lid == *committed
                 }),
             }
         };
 
-        let membership = s.raft.membership_config.as_ref();
-        let joint_config = membership.membership().write_configs();
-        let membership_log_index = membership.log_id().map(|id| id.index());
+        let Some(membership) = s.raft.membership.last.as_ref() else {
+            continue;
+        };
+        let joint_config = membership.payload.write_configs();
 
-        let configs: Vec<(BTreeSet<NodeId>, usize)> = if membership_log_index.is_some_and(|i| idx < i) {
+        let configs: Vec<(BTreeSet<NodeId>, usize)> = if idx < membership.index() {
             let Some(old_config) = joint_config.first() else {
                 continue;
             };

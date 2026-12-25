@@ -4,7 +4,6 @@ use std::pin::Pin;
 use futures::Stream;
 use futures::StreamExt;
 use futures::channel::oneshot;
-use prost::Message;
 use tonic::Request;
 use tonic::Response;
 use tonic::Status;
@@ -13,7 +12,7 @@ use tracing::debug;
 
 use crate::protobuf as pb;
 use crate::protobuf::raft_service_server::RaftService;
-use crate::store::check_snapshot_meta;
+use crate::store::StateMachineData;
 use crate::typ::*;
 
 /// The largest encoded message, in bytes, that [`start_raft_app`] lets the Raft service decode.
@@ -139,9 +138,10 @@ impl RaftService for RaftServiceImpl {
     /// * `Ok(Response)` - Response indicating success/failure of snapshot installation
     /// * `Err(Status)` - Error status if the snapshot operation fails
     ///
-    /// A stream whose first message is not a meta, or whose meta lacks the vote, the vote's leader
-    /// ID, or a valid membership, fails with `InvalidArgument` before the service reads the data.
-    /// The decoded snapshot data must also agree with the metadata before it reaches Raft.
+    /// The header must contain the vote and its leader ID. If it has a membership position, the
+    /// position must have a log ID and a valid membership. An invalid header fails with
+    /// `InvalidArgument` before the service reads the data.
+    /// The decoded snapshot data must agree with the metadata before it reaches Raft.
     async fn snapshot(
         &self,
         request: Request<Streaming<pb::SnapshotRequest>>,
@@ -152,32 +152,11 @@ impl RaftService for RaftServiceImpl {
         // Get the first chunk which contains metadata
         let first_chunk = stream.next().await.ok_or_else(|| Status::invalid_argument("Empty snapshot stream"))??;
 
-        let vote;
-        let snapshot_meta;
-        {
-            let meta = first_chunk
-                .into_meta()
-                .ok_or_else(|| Status::invalid_argument("First snapshot chunk must be metadata"))?;
-
-            // Protobuf lets a message omit any field, but Raft needs these.
-            vote = pb::Vote::require_wire_vote(meta.vote, "snapshot meta")
-                .map_err(|e| Status::invalid_argument(e.to_string()))?;
-            debug!("Received snapshot metadata chunk: {:?}", meta);
-            let last_membership = meta
-                .last_membership
-                .ok_or_else(|| Status::invalid_argument("Missing `last_membership` in snapshot meta"))?;
-
-            snapshot_meta = SnapshotMeta {
-                last_log_id: meta.last_log_id.map(|log_id| log_id.into()),
-                last_membership: StoredMembership::new(
-                    meta.last_membership_log_id.map(|x| x.into()),
-                    Membership::try_from(last_membership).map_err(|e| {
-                        Status::invalid_argument(format!("Invalid `last_membership` in snapshot meta: {}", e))
-                    })?,
-                ),
-                last_timestamp: Default::default(),
-            };
-        }
+        let meta = first_chunk
+            .into_meta()
+            .ok_or_else(|| Status::invalid_argument("First snapshot chunk must be metadata"))?;
+        debug!("Received snapshot metadata chunk: {:?}", meta);
+        let (vote, snapshot_meta) = meta.into_parts().map_err(|e| Status::invalid_argument(e.to_string()))?;
 
         // Collect snapshot data
         let mut snapshot_data_bytes = Vec::new();
@@ -190,12 +169,8 @@ impl RaftService for RaftServiceImpl {
 
         // Reject malformed snapshot data before Raft can change its vote or membership. The
         // store also validates the data for callers that do not go through this service.
-        {
-            let state = pb::StateMachineData::decode(snapshot_data_bytes.as_slice())
-                .map_err(|e| Status::invalid_argument(format!("Invalid snapshot data: {}", e)))?;
-            check_snapshot_meta(&state, &snapshot_meta)
-                .map_err(|e| Status::invalid_argument(format!("Invalid snapshot data: {}", e)))?;
-        }
+        StateMachineData::decode_snapshot(&snapshot_data_bytes, &snapshot_meta)
+            .map_err(|e| Status::invalid_argument(format!("Invalid snapshot data: {}", e)))?;
 
         let snapshot = Snapshot {
             meta: snapshot_meta,

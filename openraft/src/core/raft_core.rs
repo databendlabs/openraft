@@ -84,8 +84,10 @@ use crate::errors::Timeout;
 use crate::errors::UncommittedLeaderLog;
 use crate::impls::ProgressResponder;
 use crate::log_id::option_raft_log_id_ext::OptionRaftLogIdExt;
+use crate::membership::RaftMembership;
 use crate::membership::RaftMembershipExt;
 use crate::metrics::HeartbeatMetrics;
+use crate::metrics::MembershipMetrics;
 use crate::metrics::MetricsRecorder;
 use crate::metrics::RaftDataMetrics;
 use crate::metrics::RaftMetrics;
@@ -453,8 +455,9 @@ where
     /// Raise the watermark from the snapshot and the last log entry before startup can stamp an
     /// entry.
     async fn observe_last_timestamp(&mut self) -> Result<(), StorageError<C>> {
-        let snapshot_timestamp = self.engine.state.snapshot_meta.last_timestamp.clone();
-        self.engine.state.observe_timestamp(&snapshot_timestamp);
+        if let Some(timestamp) = self.engine.state.snapshot_meta.last_timestamp().cloned() {
+            self.engine.state.observe_timestamp(&timestamp);
+        }
 
         let Some(last_log_id) = self.engine.state.last_log_id() else {
             return Ok(());
@@ -972,13 +975,20 @@ where
             heartbeat,
         };
 
+        let membership = MembershipMetrics {
+            last: st.membership_state.shared_effective(),
+            committed: st.membership_state.shared_committed(),
+        };
+        let (membership_config, committed_membership_config) = self.metrics.legacy_membership_configs(&membership);
+        #[allow(deprecated)]
         let server_metrics = RaftServerMetrics::<C> {
             id: self.id.clone(),
             vote,
             state: st.server_state,
             current_leader: self.current_leader(),
-            membership_config: st.membership_state.effective().clone(),
-            committed_membership_config: st.membership_state.committed().clone(),
+            membership,
+            membership_config,
+            committed_membership_config,
         };
 
         // `RaftMetrics` is the union of the two above, plus the running state and the term.
@@ -1009,6 +1019,7 @@ where
             millis_since_quorum_ack: data_metrics.millis_since_quorum_ack,
             last_quorum_acked: data_metrics.last_quorum_acked,
             last_leader_contact: data_metrics.last_leader_contact,
+            membership: server_metrics.membership.clone(),
             membership_config: server_metrics.membership_config.clone(),
             committed_membership_config: server_metrics.committed_membership_config.clone(),
             heartbeat: data_metrics.heartbeat.clone(),
@@ -1269,7 +1280,8 @@ where
     pub(crate) fn get_leader_node(&self, leader_id: Option<C::NodeId>) -> Option<C::Node> {
         let leader_id = leader_id?;
 
-        self.engine.state.membership_state.effective().get_node(&leader_id).cloned()
+        let membership = self.engine.state.membership_state.effective_membership();
+        membership.get_node(&leader_id).map(|node| node.node.clone())
     }
 
     /// Apply log entries to the state machine, from the `first`(inclusive) to `last`(inclusive).
@@ -1854,9 +1866,8 @@ where
         let id = self.id.clone();
         let tx = self.notifications.sender();
         let ttl = Duration::from_millis(self.config.election_timeout_min);
-        let membership = self.engine.state.membership_state.effective();
-        let voter_ids = membership.voter_ids();
-        let targets: Vec<_> = voter_ids.collect();
+        let membership = self.engine.state.membership_state.effective_membership();
+        let targets: Vec<_> = membership.voter_ids().collect();
 
         self.broadcast_to(targets, ttl, |target, mut client, option| {
             let req = vote_req.clone();
@@ -1941,9 +1952,8 @@ where
         self.lease_read_state_publisher.clear();
 
         let ttl = Duration::from_millis(self.config.election_timeout_min);
-        let membership = self.engine.state.membership_state.effective();
-        let voter_ids = membership.voter_ids();
-        let mut targets: BTreeSet<_> = voter_ids.collect();
+        let membership = self.engine.state.membership_state.effective_membership();
+        let mut targets: BTreeSet<_> = membership.voter_ids().collect();
         let to = req.to_node_id();
         let known_target = membership.get_node(to).is_some();
         if known_target {
@@ -2005,10 +2015,11 @@ where
             }
 
             // Safe unwrap(): target must be in membership
-            let target_node = self.engine.state.membership_state.effective().get_node(&target).unwrap().clone();
+            let membership = self.engine.state.membership_state.effective_membership();
+            let target_node = membership.get_node(&target).unwrap().node;
             let client = {
                 let mut factory = self.network_factory.lock().await;
-                factory.new_client(target.clone(), &target_node).await
+                factory.new_client(target.clone(), target_node).await
             };
 
             let fut = make_rpc(target, client, RPCOption::new(ttl));
@@ -2276,7 +2287,7 @@ where
                         to,
                         removal.display(),
                         self.engine.state.vote_ref(),
-                        self.engine.state.membership_state.effective().log_id().display(),
+                        self.engine.state.membership_state.effective_log_id().display(),
                     );
                 }
             }
@@ -2314,7 +2325,7 @@ where
                 let vote_unchanged = vote.as_ref().is_none_or(|v| st.vote_ref() == v);
                 let membership_unchanged = membership_log_id
                     .as_ref()
-                    .is_none_or(|log_id| st.membership_state.effective().log_id().as_ref() == Some(log_id));
+                    .is_none_or(|log_id| st.membership_state.effective_log_id() == Some(log_id));
 
                 if vote_unchanged && membership_unchanged {
                     self.engine.refresh_server_state();
@@ -2324,7 +2335,7 @@ where
                         vote.display(),
                         membership_log_id.display(),
                         self.engine.state.vote_ref(),
-                        self.engine.state.membership_state.effective().log_id().display(),
+                        self.engine.state.membership_state.effective_log_id().display(),
                     );
                 }
             }
@@ -2645,7 +2656,7 @@ where
                 );
 
                 let st = self.engine.state.io_state_mut();
-                if let Some(last) = &meta.last_log_id {
+                if let Some(last) = meta.last_log_id() {
                     // This node applied none of the logs that the snapshot covers past its applied
                     // ones, so the stages a later record gives them would describe other logs.
                     let applied_end = st.apply_progress.flushed().cloned().next_index();
@@ -2986,8 +2997,8 @@ where
         target: C::NodeId,
         inflight_id: InflightId,
     ) {
-        let membership = self.engine.state.membership_state.effective();
-        let receives_logs = membership.membership().receives_logs(&target);
+        let membership = self.engine.state.membership_state.effective_membership();
+        let receives_logs = membership.receives_logs(&target);
         if !receives_logs {
             return;
         }
@@ -2998,7 +3009,7 @@ where
         let (replication_task_context, cancel_tx) =
             self.new_replication_context(leader_vote, stream_id, target.clone());
 
-        let target_node = self.engine.state.membership_state.effective().get_node(&target).unwrap();
+        let target_node = membership.get_node(&target).unwrap().node;
         let snapshot_network = {
             let mut factory = self.network_factory.lock().await;
             factory.new_snapshot_client(target.clone(), target_node).await
@@ -3051,8 +3062,8 @@ where
         for prog in targets.iter() {
             let target = &prog.progress.id;
 
-            let membership = self.engine.state.membership_state.effective();
-            let receives_logs = membership.membership().receives_logs(target);
+            let membership = self.engine.state.membership_state.effective_membership();
+            let receives_logs = membership.receives_logs(target);
             if !receives_logs {
                 continue;
             }
@@ -3268,8 +3279,8 @@ where
                 self.run_save_committed_and_apply(already_applied, upto).await?
             }
             Command::Replicate { req, target } => {
-                let membership = self.engine.state.membership_state.effective();
-                let receives_logs = membership.membership().receives_logs(&target);
+                let membership = self.engine.state.membership_state.effective_membership();
+                let receives_logs = membership.receives_logs(&target);
                 if receives_logs {
                     let node = self.replications.get(&target).expect("replication to target node exists");
                     node.replicate_tx.send(Some(req)).ok();
@@ -3322,12 +3333,13 @@ mod tests {
     use super::apply_membership_to_payload;
     use crate::Membership;
     use crate::core::raft_msg::membership_payloads::MembershipPayloads;
+    use crate::engine::testing::log_id;
     use crate::entry::RaftPayload;
     use crate::errors::Timeout;
     use crate::impls::ChangeMembers;
+    use crate::storage::AtLogPosition;
     use crate::type_config::TypeConfigExt;
     use crate::type_config::alias::MembershipStateOf;
-    use crate::type_config::alias::StoredMembershipOf;
 
     #[derive(Debug, PartialEq)]
     #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
@@ -3378,11 +3390,15 @@ mod tests {
             AsyncRuntime = TokioRuntime,
     );
 
+    fn membership_state(current: Membership<u64, ()>) -> MembershipStateOf<TestConfig> {
+        let position = Some(Arc::new(AtLogPosition::new(log_id(1, 1, 1), current)));
+        MembershipStateOf::<TestConfig>::new(position.clone(), position)
+    }
+
     #[test]
     fn membership_change_replaces_payload_membership() {
         let current = Membership::new_with_defaults(vec![btreeset! {1}], []);
-        let stored = Arc::new(StoredMembershipOf::<TestConfig>::new(None, current));
-        let membership_state = MembershipStateOf::<TestConfig>::new(stored.clone(), stored);
+        let membership_state = membership_state(current);
 
         let input_membership = Membership::new_with_defaults(vec![btreeset! {9}], []);
         let payload = TestPayload {
@@ -3406,8 +3422,7 @@ mod tests {
     #[test]
     fn membership_change_from_blank_payload_creates_membership_payload() {
         let current = Membership::new_with_defaults(vec![btreeset! {1}], []);
-        let stored = Arc::new(StoredMembershipOf::<TestConfig>::new(None, current));
-        let membership_state = MembershipStateOf::<TestConfig>::new(stored.clone(), stored);
+        let membership_state = membership_state(current);
 
         let payloads = MembershipPayloads::<TestConfig>::Uniform(TestPayload::blank());
         let changes = ChangeMembers::AddNodes(btreemap! {2 => ()});
@@ -3427,8 +3442,7 @@ mod tests {
     #[test]
     fn joint_membership_selects_joint_payload() {
         let current = Membership::new_with_defaults(vec![btreeset! {1, 2, 3}], btreeset! {4, 5});
-        let stored = Arc::new(StoredMembershipOf::<TestConfig>::new(None, current));
-        let membership_state = MembershipStateOf::<TestConfig>::new(stored.clone(), stored);
+        let membership_state = membership_state(current);
 
         let (unused_tx, mut unused_rx) = TestConfig::oneshot();
         let payloads = MembershipPayloads::<TestConfig>::JointOrUniform {
@@ -3463,8 +3477,7 @@ mod tests {
     #[test]
     fn uniform_membership_selects_uniform_payload() {
         let current = Membership::new_with_defaults(vec![btreeset! {1}], []);
-        let stored = Arc::new(StoredMembershipOf::<TestConfig>::new(None, current));
-        let membership_state = MembershipStateOf::<TestConfig>::new(stored.clone(), stored);
+        let membership_state = membership_state(current);
 
         let (unused_tx, mut unused_rx) = TestConfig::oneshot();
         let payloads = MembershipPayloads::<TestConfig>::JointOrUniform {

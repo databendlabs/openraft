@@ -1,4 +1,3 @@
-use std::sync::Arc;
 use std::time::Duration;
 
 use maplit::btreeset;
@@ -15,8 +14,8 @@ use crate::engine::testing::log_id;
 use crate::raft::VoteRequest;
 use crate::raft::VoteResponse;
 use crate::raft_state::LogStateReader;
+use crate::storage::AtLogPosition;
 use crate::type_config::TypeConfigExt;
-use crate::type_config::alias::StoredMembershipOf;
 use crate::utime::Leased;
 
 fn m12() -> Membership<u64, ()> {
@@ -31,10 +30,7 @@ fn eng() -> Engine<UTConfig> {
     eng.state.log_ids = LogIdList::new(None, [log_id(0, 1, 1)]);
     eng.state.vote = Leased::new(UTConfig::<()>::now(), Duration::from_millis(0), Vote::new(0, 0));
     eng.state.server_state = ServerState::Follower;
-    eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(0, 1, 1)),
-        m12(),
-    )));
+    eng.state.membership_state.set_effective(AtLogPosition::new(log_id(0, 1, 1), m12()));
     eng
 }
 
@@ -255,10 +251,10 @@ fn test_handle_pre_vote_resp_reject_equal_vote_unchanged() -> anyhow::Result<()>
 fn test_handle_pre_vote_resp_reject_same_committed_vote_keeps_round() -> anyhow::Result<()> {
     let mut eng = eng();
     eng.state.vote = Leased::new(UTConfig::<()>::now(), Duration::ZERO, Vote::new(5, 2));
-    eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(0, 1, 1)),
+    eng.state.membership_state.set_effective(AtLogPosition::new(
+        log_id(0, 1, 1),
         Membership::new_with_defaults(vec![btreeset! {1, 2, 3}], []),
-    )));
+    ));
 
     eng.pre_elect();
     eng.output.take_commands();

@@ -23,16 +23,17 @@ use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
 use crate::metrics::RaftMetrics;
 use crate::metrics::RaftServerMetrics;
+use crate::storage::AtLogPosition;
 use crate::type_config::TypeConfigExt;
-use crate::type_config::alias::StoredMembershipOf;
+use crate::type_config::alias::AtLogPositionOf;
 
 /// Voters 2,3; node 1 is removed.
 fn m23() -> Membership<u64, ()> {
     Membership::new_with_defaults(vec![btreeset! {2,3}], [])
 }
 
-fn stored(log_index: u64, mem: Membership<u64, ()>) -> Arc<StoredMembershipOf<UTConfig>> {
-    Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(2, 1, log_index)), mem))
+fn positioned(log_index: u64, mem: Membership<u64, ()>) -> Arc<AtLogPositionOf<UTConfig, Membership<u64, ()>>> {
+    Arc::new(AtLogPosition::new(log_id(2, 1, log_index), mem))
 }
 
 /// Build server metrics of a Leader node 1, with the same effective and committed
@@ -40,8 +41,8 @@ fn stored(log_index: u64, mem: Membership<u64, ()>) -> Arc<StoredMembershipOf<UT
 fn server_metrics(mem: Membership<u64, ()>) -> RaftServerMetrics<UTConfig> {
     let mut m = RaftServerMetrics::new_initial(1);
     m.state = ServerState::Leader;
-    m.membership_config = stored(3, mem.clone());
-    m.committed_membership_config = stored(3, mem);
+    m.membership.last = Some(positioned(3, mem));
+    m.membership.committed = m.membership.last.clone();
     m
 }
 
@@ -70,7 +71,7 @@ fn test_is_removed_leader_learner_leader() {
 #[test]
 fn test_is_removed_leader_uncommitted_membership() {
     let mut m = server_metrics(m23());
-    m.committed_membership_config = stored(1, Membership::new_with_defaults(vec![btreeset! {1,2}], []));
+    m.membership.committed = Some(positioned(1, Membership::new_with_defaults(vec![btreeset! {1,2}], [])));
 
     assert!(!is_removed_leader(&m));
 }
@@ -92,7 +93,7 @@ fn test_transfer_target_not_leader() {
 #[test]
 fn test_transfer_target_greatest_matching() {
     let mut m = RaftMetrics::<UTConfig>::new_initial(1);
-    m.membership_config = stored(3, m23());
+    m.membership.last = Some(positioned(3, m23()));
     m.replication = Some(btreemap! {
         2u64 => Some(log_id(2, 1, 2)),
         3u64 => Some(log_id(2, 1, 3)),
@@ -113,8 +114,8 @@ fn test_transfer_target_greatest_matching() {
 fn leader_at(term: u64, log_index: u64, mem: Membership<u64, ()>) -> RaftServerMetrics<UTConfig> {
     let mut m = server_metrics(mem.clone());
     m.vote = Vote::new_committed(term, 1);
-    m.membership_config = stored(log_index, mem.clone());
-    m.committed_membership_config = stored(log_index, mem);
+    m.membership.last = Some(positioned(log_index, mem));
+    m.membership.committed = m.membership.last.clone();
     m
 }
 
@@ -237,7 +238,7 @@ fn test_transfer_carries_the_removal() {
         let at = |ms: u64| start + Duration::from_millis(ms);
 
         let mut metrics = RaftMetrics::new_initial(1);
-        metrics.membership_config = stored(3, m23());
+        metrics.membership.last = Some(positioned(3, m23()));
         metrics.replication = Some(btreemap! {
             2u64 => Some(log_id(2, 1, 3)),
             3u64 => None,

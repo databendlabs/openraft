@@ -13,8 +13,8 @@ use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
 use crate::proposer::SendStamp;
 use crate::replication::ReplicationSessionId;
+use crate::storage::AtLogPosition;
 use crate::type_config::TypeConfigExt;
-use crate::type_config::alias::StoredMembershipOf;
 use crate::utime::Leased;
 use crate::vote::raft_vote::RaftVoteExt;
 
@@ -40,8 +40,8 @@ fn eng() -> Engine<UTConfig> {
     eng.state.log_ids.append(log_id(1, 1, 1));
     eng.state.log_ids.append(log_id(2, 1, 3));
     eng.state.membership_state = MembershipState::new(
-        Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m01())),
-        Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(2, 1, 3)), m23())),
+        Some(Arc::new(AtLogPosition::new(log_id(1, 1, 1), m01()))),
+        Some(Arc::new(AtLogPosition::new(log_id(2, 1, 3), m23()))),
     );
     eng.testing_new_leader();
     eng.state.server_state = eng.calc_server_state();

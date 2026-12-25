@@ -11,13 +11,16 @@ use crate::errors::EmptyMembership;
 use crate::errors::InProgress;
 use crate::errors::LearnerNotFound;
 use crate::impls::ChangeMembers;
+use crate::storage::AtLogPosition;
+use crate::type_config::alias::AtLogPositionOf;
 use crate::type_config::alias::MembershipStateOf;
-use crate::type_config::alias::StoredMembershipOf;
 
-/// Create an Arc<StoredMembership>
-fn effmem(term: u64, index: u64, m: Membership<u64, ()>) -> Arc<StoredMembershipOf<UTConfig>> {
-    let lid = Some(log_id(term, 1, index));
-    Arc::new(StoredMembershipOf::<UTConfig>::new(lid, m))
+fn effmem(
+    term: u64,
+    index: u64,
+    m: Membership<u64, ()>,
+) -> Option<Arc<AtLogPositionOf<UTConfig, Membership<u64, ()>>>> {
+    Some(Arc::new(AtLogPosition::new(log_id(term, 1, index), m)))
 }
 
 fn m1() -> Membership<u64, ()> {

@@ -44,14 +44,27 @@ Commit messages start with a keyword indicating the type of change:
 - `RaftStateMachine::applied_state()` returns an [`AppliedState<C>`](crate::storage::AppliedState)
   struct. Its `last_applied` field pairs the last applied log ID with the greatest applied
   timestamp and a unit payload. Its `last_membership` field carries the membership and its own
-  log ID and timestamp. With `NoTimestamp`, use `AtLogPositionOf::<C, ()>::new(log_id, ())`
-  for the applied position and `try_into_entry(Default::default())` for the stored membership.
-  Return `AppliedState::default()` when both are absent. Stored `NoTimestamp` data is unchanged.
-- `SnapshotMeta` has a new field, `last_timestamp`, the greatest timestamp of the entries a
-  snapshot includes, and so does `openraft_legacy::network_v1::SnapshotMeta`. A struct literal of
-  either adds `last_timestamp: Default::default()`, or, in a config whose entries carry
-  timestamps, the greatest timestamp its state machine applied. With `NoTimestamp`, the serialized
-  form of both is unchanged.
+  log ID and timestamp. Store both as optional `AtLogPositionOf<C, P>` values, with `P = ()`
+  for the last log and `P = MembershipOf<C>` for membership. If a store encodes separate fields,
+  convert at that boundary: with `NoTimestamp`, use `AtLogPositionOf::<C, ()>::new(log_id, ())`
+  for the applied position and `StoredMembership::try_into_entry(Default::default())` for the
+  membership. Return `AppliedState::default()` when both are absent.
+- Replace `SnapshotMeta` struct literals with `SnapshotMeta::new(applied.last_applied,
+  applied.last_membership)` when both positions describe the captured prefix. Use `None` for
+  an absent position. Do not include a stored membership ahead of the prefix.
+  `last_log_id()` borrows the ID, `stored_membership()` returns a `StoredMembership`, and
+  `last_log()` and `last_membership()` borrow the `AtLogPosition` values if present.
+  For `openraft_legacy::network_v1::SnapshotMeta`, use `SnapshotMeta::new(meta, snapshot_id)`
+  or add both `last_timestamp` and `last_membership_timestamp` to its struct literal.
+  Its `into_meta()` returns a `Result`: like core metadata deserialization, it rejects a
+  non-default membership without a log ID.
+  With `NoTimestamp`, the serialized form of valid metadata is unchanged. The memstores,
+  examples, and benchmarks do not migrate their old snapshot payloads. The gRPC example's
+  snapshot header also changes without migration support.
+- `MembershipState` also takes the configured timestamp type. Its `committed()` and `effective()`
+  methods return optional `AtLogPosition` references. Read `payload` for the membership or use
+  `committed_log_id()` and `effective_log_id()` to borrow only the ID. Metrics still expose
+  `StoredMembership`.
 - `SnapshotMeta` and `Snapshot` take the timestamp type as a new last type parameter, which
   defaults to `NoTimestamp`: `SnapshotMeta<CLID, Mem, T>` and `Snapshot<CLID, Mem, SD, T>`. Code
   that names them without it keeps compiling for a config without timestamps. A config with

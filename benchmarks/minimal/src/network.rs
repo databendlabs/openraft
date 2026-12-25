@@ -219,7 +219,7 @@ impl Router {
         let leader = self.get_raft(current);
         let machine = leader.with_state_machine(|sm| Box::pin(async move { sm.clone() })).await?;
         let expected = machine.profile_state().await;
-        let applied = expected.last_applied_log.map(|log| log.index());
+        let applied = expected.last_applied_log_id().map(|log| log.index());
         let mut nodes = BTreeMap::new();
         for (id, raft) in rafts {
             raft.wait(Some(Duration::from_secs(10))).applied_index_at_least(applied, "profile drain").await?;
@@ -227,7 +227,7 @@ impl Router {
             let actual = machine.profile_state().await;
             anyhow::ensure!(actual.values == expected.values, "profile values differ across nodes");
             let store = self.stores.lock().unwrap().get(&id).cloned().expect("node log store");
-            nodes.insert(id, serde_json::json!({"keys":actual.values.len(),"applied":actual.last_applied_log,
+            nodes.insert(id, serde_json::json!({"keys":actual.values.len(),"applied":actual.last_applied_log_id(),
                 "duplicate_logical_ids":actual.duplicates,"dedup_evicted_ids":actual.evicted_ids,
                 "dedup_retained_ids":actual.seen.len(),"log_reads":store.profile_report(),"transaction_delay":machine.profile_report()}));
         }

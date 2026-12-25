@@ -83,7 +83,7 @@ async fn automatic_recovery_retries_single_remote_voter() -> Result<()> {
                 survivor
                     .wait(timeout())
                     .metrics(
-                        |m| m.current_term > 1 && m.membership_config.log_id().index() == Some(final_index),
+                        |m| m.current_term > 1 && m.membership.last_log_id().index() == Some(final_index),
                         "the recovered removed leader replicates final",
                     )
                     .await?;
@@ -100,7 +100,7 @@ async fn automatic_recovery_retries_single_remote_voter() -> Result<()> {
                     .wait(timeout())
                     .metrics(
                         |m| {
-                            m.committed_membership_config.log_id().index() == Some(final_index)
+                            m.membership.committed_log_id().index() == Some(final_index)
                                 && m.last_applied.index() >= Some(final_index)
                         },
                         "final membership is committed and applied",
@@ -213,14 +213,11 @@ async fn restart_in_final_window(retain: bool, pre_vote: bool) -> Result<(RaftRo
         let metrics = leader
             .wait(timeout())
             .metrics(
-                |m| m.membership_config.log_id().index() == Some(log_index),
+                |m| m.membership.last_log_id().index() == Some(log_index),
                 "final is effective before the crash",
             )
             .await?;
-        assert_eq!(
-            Some(log_index - 1),
-            metrics.committed_membership_config.log_id().index()
-        );
+        assert_eq!(Some(log_index - 1), metrics.membership.committed_log_id().index());
         assert_eq!(Some(log_index - 1), metrics.local_committed.index());
         let (mut other_store, _) = router.get_storage_handle(&1)?;
         assert_eq!(
@@ -243,8 +240,8 @@ async fn restart_in_final_window(retain: bool, pre_vote: bool) -> Result<(RaftRo
             .metrics(
                 |m| {
                     m.state == ServerState::Learner
-                        && m.membership_config.log_id().index() == Some(log_index)
-                        && m.committed_membership_config.log_id().index() == Some(log_index - 1)
+                        && m.membership.last_log_id().index() == Some(log_index)
+                        && m.membership.committed_log_id().index() == Some(log_index - 1)
                 },
                 "restart retains final without restoring leader authority",
             )

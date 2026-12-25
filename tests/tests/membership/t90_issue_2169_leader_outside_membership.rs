@@ -107,7 +107,7 @@ async fn removed_leader_accepts_writes_and_membership_changes() -> Result<()> {
         assert_eq!(Some(log_index), metrics.last_log_index);
         assert_eq!(ServerState::Leader, metrics.state);
         let expected = Membership::new_with_defaults(vec![btreeset! {1,2}], []);
-        let actual = metrics.membership_config.membership();
+        let actual = &metrics.membership.last.as_ref().unwrap().payload;
         assert_eq!(&expected, actual);
     }
 

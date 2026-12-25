@@ -146,7 +146,7 @@ async fn custom_edit_uses_current_membership_and_completes_joint_consensus() -> 
         let metrics = metrics_rx.borrow_watched().clone();
         let expected_last_log_index = Some(4);
         assert_eq!(expected_last_log_index, metrics.last_log_index);
-        let membership = metrics.membership_config.membership();
+        let membership = &metrics.membership.last.as_ref().unwrap().payload;
         assert_eq!(&target, membership);
     }
 
@@ -222,7 +222,7 @@ async fn custom_edit_uses_current_membership_and_completes_joint_consensus() -> 
             for node_id in target_nodes {
                 let raft = cluster.raft(node_id);
                 let metrics = raft.wait(timeout()).applied_index(Some(target_index), "apply the target").await?;
-                let membership = metrics.membership_config.membership();
+                let membership = &metrics.membership.last.as_ref().unwrap().payload;
                 assert_eq!(&target, membership, "node {node_id}");
             }
 

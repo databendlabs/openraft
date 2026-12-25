@@ -429,7 +429,7 @@ async fn transfer_leader_to_promoted_learner_without_promotion_log_does_not_pani
         .metrics(
             |m| {
                 m.state == ServerState::Learner
-                    && !m.membership_config.voter_ids().any(|id| id == 3)
+                    && !m.membership.last.as_ref().is_some_and(|entry| entry.payload.voter_ids().any(|id| id == 3))
                     && m.last_log_index == Some(log_index)
             },
             "node 3 starts as a caught-up learner",
@@ -446,7 +446,7 @@ async fn transfer_leader_to_promoted_learner_without_promotion_log_does_not_pani
         .wait(&0)
         .metrics(
             |m| {
-                m.membership_config.voter_ids().any(|id| id == 3)
+                m.membership.last.as_ref().is_some_and(|entry| entry.payload.voter_ids().any(|id| id == 3))
                     && m.last_applied.as_ref().map(|log_id| log_id.index()) == Some(log_index)
             },
             "leader sees node 3 as a voter",
@@ -456,7 +456,10 @@ async fn transfer_leader_to_promoted_learner_without_promotion_log_does_not_pani
     router
         .wait(&3)
         .metrics(
-            |m| !m.membership_config.voter_ids().any(|id| id == 3) && m.last_log_index < Some(log_index),
+            |m| {
+                !m.membership.last.as_ref().is_some_and(|entry| entry.payload.voter_ids().any(|id| id == 3))
+                    && m.last_log_index < Some(log_index)
+            },
             "node 3 has not received its promotion log",
         )
         .await?;

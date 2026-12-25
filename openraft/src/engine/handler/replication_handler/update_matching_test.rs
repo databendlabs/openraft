@@ -16,8 +16,8 @@ use crate::engine::testing::log_id;
 use crate::progress::Inflight;
 use crate::progress::inflight_id::InflightId;
 use crate::replication::response::ReplicationResult;
+use crate::storage::AtLogPosition;
 use crate::type_config::TypeConfigExt;
-use crate::type_config::alias::StoredMembershipOf;
 use crate::utime::Leased;
 
 fn m01() -> Membership<u64, ()> {
@@ -39,8 +39,8 @@ fn eng() -> Engine<UTConfig> {
         Vote::new_committed(2, 1),
     );
     eng.state.membership_state = MembershipState::new(
-        Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m01())),
-        Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(2, 1, 3)), m123())),
+        Some(Arc::new(AtLogPosition::new(log_id(1, 1, 1), m01()))),
+        Some(Arc::new(AtLogPosition::new(log_id(2, 1, 3), m123()))),
     );
 
     eng

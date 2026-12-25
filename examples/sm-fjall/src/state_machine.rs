@@ -21,9 +21,9 @@ use openraft::OptionalSend;
 use openraft::RaftTypeConfig;
 use openraft::alias::AtLogPositionOf;
 use openraft::alias::EntryPayloadOf;
+use openraft::alias::MembershipOf;
 use openraft::alias::SnapshotMetaOf;
 use openraft::alias::SnapshotOf;
-use openraft::alias::StoredMembershipOf;
 use openraft::storage::AppliedState;
 use openraft::storage::EntryResponder;
 use openraft::storage::RaftStateMachine;
@@ -33,14 +33,11 @@ use serde::de::DeserializeOwned;
 
 use crate::FjallSnapshotBuilder;
 
-/// Key of the last applied log id in the `sm_meta` keyspace.
+/// Key of the last applied log position in the `sm_meta` keyspace.
 const LAST_APPLIED_LOG: &str = "last_applied_log";
 
-/// Key of the last applied membership in the `sm_meta` keyspace.
+/// Key of the last applied membership position in the `sm_meta` keyspace.
 const LAST_MEMBERSHIP: &str = "last_membership";
-
-const LAST_TIMESTAMP: &str = "last_timestamp";
-const LAST_MEMBERSHIP_TIMESTAMP: &str = "last_membership_timestamp";
 
 /// Key of the current snapshot's metadata in the `sm_snapshot` keyspace.
 const SNAPSHOT_META: &str = "meta";
@@ -50,8 +47,9 @@ const SNAPSHOT_DATA: &str = "data";
 
 /// State machine backed by a fjall [`Database`] for full persistence.
 ///
-/// Application data lives in the `sm_data` keyspace, the last applied log id and membership in
+/// Application data lives in `sm_data`, the last applied log and membership positions in
 /// `sm_meta`, and the current snapshot in `sm_snapshot`. Every clone shares the same database.
+#[openraft::macros::since(version = "0.10.3", change = "persists applied positions as `AtLogPosition` values")]
 #[derive(Clone)]
 pub struct FjallStateMachine<C>
 where C: RaftTypeConfig
@@ -61,7 +59,7 @@ where C: RaftTypeConfig
     /// Application data: a key maps to its JSON-encoded [`types_kv::VersionedValue`].
     data: Keyspace,
 
-    /// The last applied log id and the last applied membership.
+    /// The last applied log and membership positions.
     meta: Keyspace,
 
     /// Metadata and data of the current snapshot.
@@ -111,25 +109,13 @@ where C: RaftTypeConfig
         bytes.map(|bytes| deserialize(&bytes)).transpose()
     }
 
-    /// Read the applied state in `view`, as the metadata of a snapshot of it.
-    pub(crate) fn read_applied<R>(&self, view: &R) -> Result<SnapshotMetaOf<C>, io::Error>
+    /// Read both applied positions from the same view.
+    pub(crate) fn read_applied<R>(&self, view: &R) -> io::Result<AppliedState<C>>
     where R: Readable {
-        let last_log_id = read(view, &self.meta, LAST_APPLIED_LOG)?;
-        let last_membership = read(view, &self.meta, LAST_MEMBERSHIP)?.unwrap_or_default();
-
-        Ok(SnapshotMetaOf::<C> {
-            last_log_id,
-            last_membership,
-            last_timestamp: self.read_timestamp(view, LAST_TIMESTAMP)?,
+        Ok(AppliedState {
+            last_applied: read(view, &self.meta, LAST_APPLIED_LOG)?,
+            last_membership: read(view, &self.meta, LAST_MEMBERSHIP)?,
         })
-    }
-
-    fn read_timestamp<R>(&self, view: &R, key: &str) -> io::Result<C::Timestamp>
-    where R: Readable {
-        if std::any::TypeId::of::<C::Timestamp>() == std::any::TypeId::of::<openraft::impls::NoTimestamp>() {
-            return Ok(Default::default());
-        }
-        Ok(read(view, &self.meta, key)?.unwrap_or_default())
     }
 
     /// Encode the application data in `view` as snapshot data.
@@ -151,7 +137,7 @@ where C: RaftTypeConfig
         let _guard = self.snapshot_lock.lock().unwrap_or_else(PoisonError::into_inner);
 
         let current = read::<SnapshotMetaOf<C>, _>(&self.db.snapshot(), &self.snapshot, SNAPSHOT_META)?;
-        if current.is_some_and(|current| current.last_log_id > meta.last_log_id) {
+        if current.is_some_and(|current| current.last_log_id() > meta.last_log_id()) {
             tracing::info!("a newer snapshot is installed, do not store the built one: {}", meta);
             return Ok(());
         }
@@ -184,19 +170,13 @@ where C: RaftTypeConfig
             batch.insert(&self.data, key.as_str(), serialize(value)?);
         }
 
-        match &meta.last_log_id {
-            Some(log_id) => batch.insert(&self.meta, LAST_APPLIED_LOG, serialize(log_id)?),
+        match meta.last_log() {
+            Some(position) => batch.insert(&self.meta, LAST_APPLIED_LOG, serialize(position)?),
             None => batch.remove(&self.meta, LAST_APPLIED_LOG),
         }
-        batch.insert(&self.meta, LAST_MEMBERSHIP, serialize(&meta.last_membership)?);
-        if std::any::TypeId::of::<C::Timestamp>() != std::any::TypeId::of::<openraft::impls::NoTimestamp>() {
-            if meta.last_log_id.is_some() && meta.last_timestamp != C::Timestamp::default() {
-                batch.insert(&self.meta, LAST_TIMESTAMP, serialize(&meta.last_timestamp)?);
-            } else {
-                batch.remove(&self.meta, LAST_TIMESTAMP);
-            }
-            // The current snapshot format does not carry a membership timestamp.
-            batch.remove(&self.meta, LAST_MEMBERSHIP_TIMESTAMP);
+        match meta.last_membership() {
+            Some(position) => batch.insert(&self.meta, LAST_MEMBERSHIP, serialize(position)?),
+            None => batch.remove(&self.meta, LAST_MEMBERSHIP),
         }
 
         batch.insert(&self.snapshot, SNAPSHOT_META, serialize(meta)?);
@@ -213,25 +193,15 @@ where C: RaftTypeConfig<D = types_kv::Request, R = types_kv::Response, Payload =
 
     type SnapshotBuilder = FjallSnapshotBuilder<C>;
 
-    async fn applied_state(&mut self) -> Result<AppliedState<C>, io::Error> {
-        let view = self.db.snapshot();
-        let meta = self.read_applied(&view)?;
-        let last_applied = meta.last_log_id.map(|log_id| AtLogPositionOf::<C, ()> {
-            log_id,
-            payload: (),
-            timestamp: meta.last_timestamp,
-        });
-        let timestamp = self.read_timestamp(&view, LAST_MEMBERSHIP_TIMESTAMP)?;
-        Ok(AppliedState {
-            last_applied,
-            last_membership: meta.last_membership.try_into_entry(timestamp)?,
-        })
+    async fn applied_state(&mut self) -> io::Result<AppliedState<C>> {
+        self.read_applied(&self.db.snapshot())
     }
 
     async fn apply<Strm>(&mut self, mut entries: Strm) -> Result<(), io::Error>
     where Strm: Stream<Item = Result<EntryResponder<C>, io::Error>> + Unpin + OptionalSend {
+        let previous = read::<AtLogPositionOf<C, ()>, _>(&self.db.snapshot(), &self.meta, LAST_APPLIED_LOG)?;
+        let mut last_timestamp = previous.map(|position| position.timestamp).unwrap_or_default();
         let mut last_applied_log = None;
-        let mut last_timestamp = self.read_timestamp(&self.db.snapshot(), LAST_TIMESTAMP)?;
         let mut last_membership = None;
 
         // Values set by the entries applied in this call. They reach the database only when the
@@ -242,7 +212,7 @@ where C: RaftTypeConfig<D = types_kv::Request, R = types_kv::Response, Payload =
         while let Some((entry, responder)) = entries.try_next().await? {
             tracing::debug!(%entry.log_id, "replicate to sm");
 
-            let log_id = entry.log_id();
+            let log_id = entry.log_id;
             let version = log_id.index();
             if last_timestamp < entry.timestamp {
                 last_timestamp = entry.timestamp.clone();
@@ -265,8 +235,11 @@ where C: RaftTypeConfig<D = types_kv::Request, R = types_kv::Response, Payload =
                     matches.then_some((key, value))
                 }
                 EntryPayload::Membership(membership) => {
-                    let membership = StoredMembershipOf::<C>::new(Some(log_id.clone()), membership);
-                    last_membership = Some((membership, entry.timestamp));
+                    last_membership = Some(AtLogPositionOf::<C, MembershipOf<C>> {
+                        log_id: log_id.clone(),
+                        payload: membership,
+                        timestamp: entry.timestamp,
+                    });
                     None
                 }
             };
@@ -287,8 +260,13 @@ where C: RaftTypeConfig<D = types_kv::Request, R = types_kv::Response, Payload =
             }
         }
 
-        let Some(last_applied_log) = last_applied_log else {
+        let Some(log_id) = last_applied_log else {
             return Ok(());
+        };
+        let last_applied = AtLogPositionOf::<C, ()> {
+            log_id,
+            payload: (),
+            timestamp: last_timestamp,
         };
 
         // Persist data and metadata in one atomic batch, and sync it before acknowledging the
@@ -297,17 +275,9 @@ where C: RaftTypeConfig<D = types_kv::Request, R = types_kv::Response, Payload =
         for (key, value) in &updates {
             batch.insert(&self.data, key.as_str(), serialize(value)?);
         }
-        batch.insert(&self.meta, LAST_APPLIED_LOG, serialize(&last_applied_log)?);
-        if last_timestamp != C::Timestamp::default() {
-            batch.insert(&self.meta, LAST_TIMESTAMP, serialize(&last_timestamp)?);
-        }
-        if let Some((membership, timestamp)) = last_membership {
-            batch.insert(&self.meta, LAST_MEMBERSHIP, serialize(&membership)?);
-            if timestamp != C::Timestamp::default() {
-                batch.insert(&self.meta, LAST_MEMBERSHIP_TIMESTAMP, serialize(&timestamp)?);
-            } else if std::any::TypeId::of::<C::Timestamp>() != std::any::TypeId::of::<openraft::impls::NoTimestamp>() {
-                batch.remove(&self.meta, LAST_MEMBERSHIP_TIMESTAMP);
-            }
+        batch.insert(&self.meta, LAST_APPLIED_LOG, serialize(&last_applied)?);
+        if let Some(position) = last_membership {
+            batch.insert(&self.meta, LAST_MEMBERSHIP, serialize(&position)?);
         }
 
         C::spawn_blocking(move || batch.commit()).await?.map_err(io::Error::other)?;

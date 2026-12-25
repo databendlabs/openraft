@@ -20,6 +20,9 @@ use crate::typ::*;
 
 #[cfg(test)]
 mod snapshot_test;
+mod state_machine_data;
+
+pub use state_machine_data::StateMachineData;
 
 pub type LogStore = log_mem::LogStore<TypeConfig>;
 
@@ -33,10 +36,14 @@ pub struct StoredSnapshot {
 
 /// Defines a state machine for the Raft cluster. This state machine represents a copy of the
 /// data for this node. Additionally, it is responsible for storing the last snapshot of the data.
+#[openraft::macros::since(
+    version = "0.10.3",
+    change = "stores Rust state and converts to protobuf only for snapshots"
+)]
 #[derive(Debug, Default)]
 pub struct StateMachineStore {
     /// The Raft state machine.
-    pub state_machine: Mutex<pb::StateMachineData>,
+    pub state_machine: Mutex<StateMachineData>,
 
     /// The last received snapshot.
     current_snapshot: StdMutex<Option<StoredSnapshot>>,
@@ -51,28 +58,12 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<StateMachineStore> {
 
     #[tracing::instrument(level = "trace", skip(self))]
     async fn build_snapshot(&mut self) -> Result<Snapshot, io::Error> {
-        let data;
-        let last_applied: Option<LogId>;
-        let last_membership;
-
-        {
-            // Serialize the data of the state machine.
-            let state_machine = self.state_machine.lock().await.clone();
-
-            last_applied = state_machine.last_applied.map(From::from);
-            let last_membership_log_id = state_machine.last_membership_log_id.map(|log_id| log_id.into());
-            let membership = Membership::try_from(state_machine.last_membership.clone().unwrap_or_default())
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            last_membership = StoredMembership::new(last_membership_log_id, membership);
-
-            data = prost::Message::encode_to_vec(&state_machine);
-        }
-
-        let meta = SnapshotMeta {
-            last_log_id: last_applied,
-            last_membership,
-            last_timestamp: Default::default(),
+        let (meta, wire) = {
+            let state = self.state_machine.lock().await;
+            let meta = SnapshotMeta::new(state.last_applied.clone(), state.last_membership.clone());
+            (meta, pb::StateMachineData::from(&*state))
         };
+        let data = prost::Message::encode_to_vec(&wire);
 
         let stored = StoredSnapshot {
             meta: meta.clone(),
@@ -89,8 +80,9 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<StateMachineStore> {
             // Another runtime worker may have installed a newer snapshot after the state machine
             // lock was released. Compare under the lock that installation takes to select its
             // snapshot, so that no installation lands between the comparison and the selection.
-            let newer_selected =
-                current_snapshot.as_ref().is_some_and(|current| current.meta.last_log_id > meta.last_log_id);
+            let newer_selected = current_snapshot
+                .as_ref()
+                .is_some_and(|current| current.meta.last_log_id().cloned() > meta.last_log_id().cloned());
 
             if newer_selected {
                 tracing::info!(
@@ -113,18 +105,9 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
 
     async fn applied_state(&mut self) -> Result<AppliedState<TypeConfig>, io::Error> {
         let sm = self.state_machine.lock().await;
-
-        let last_applied = sm.last_applied.map(|log_id| AtLogPositionOf::<TypeConfig, ()>::new(log_id.into(), ()));
-
-        let mem = StoredMembership::new(
-            sm.last_membership_log_id.map(|x| x.into()),
-            Membership::try_from(sm.last_membership.clone().unwrap_or_default())
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
-        );
-
         Ok(AppliedState {
-            last_applied,
-            last_membership: mem.try_into_entry(Default::default())?,
+            last_applied: sm.last_applied.clone(),
+            last_membership: sm.last_membership.clone(),
         })
     }
 
@@ -138,7 +121,7 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
 
             tracing::debug!("replicate to sm: {}", log_id);
 
-            sm.last_applied = Some(log_id.into());
+            sm.last_applied = Some(AtLogPositionOf::<TypeConfig, ()>::new(log_id, ()));
 
             let value = match entry.payload {
                 EntryPayload::Normal(req) => {
@@ -146,8 +129,7 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
                     Some(req.value)
                 }
                 EntryPayload::Membership(mem) => {
-                    sm.last_membership_log_id = Some(log_id.into());
-                    sm.last_membership = Some(mem.into());
+                    sm.last_membership = Some(AtLogPositionOf::<TypeConfig, _>::new(log_id, mem));
                     None
                 }
                 EntryPayload::Blank => None,
@@ -171,12 +153,8 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
 
         // Update the state machine.
         {
-            let d: pb::StateMachineData = prost::Message::decode(new_snapshot.data.as_ref())
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            check_snapshot_meta(&d, meta)?;
-
-            let mut state_machine = self.state_machine.lock().await;
-            *state_machine = d;
+            let state = StateMachineData::decode_snapshot(&new_snapshot.data, meta)?;
+            *self.state_machine.lock().await = state;
         }
 
         // Update current snapshot.
@@ -202,35 +180,4 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
     async fn get_snapshot_builder(&mut self) -> Self::SnapshotBuilder {
         self.clone()
     }
-}
-
-/// Return an `InvalidData` error unless the decoded snapshot state has a valid membership and
-/// agrees with the snapshot metadata on the applied log ID and the stored membership.
-///
-/// Both are derived from the state as `build_snapshot()` derives them. Installing a snapshot whose
-/// data and metadata disagree would make `applied_state()` and `get_current_snapshot()` describe
-/// different states.
-pub(crate) fn check_snapshot_meta(state: &pb::StateMachineData, meta: &SnapshotMeta) -> Result<(), io::Error> {
-    let last_applied: Option<LogId> = state.last_applied.map(From::from);
-    if last_applied != meta.last_log_id {
-        let message = format!(
-            "snapshot data is applied through {:?}, but its metadata states {:?}",
-            last_applied, meta.last_log_id
-        );
-        return Err(io::Error::new(io::ErrorKind::InvalidData, message));
-    }
-
-    let last_membership = StoredMembership::new(
-        state.last_membership_log_id.map(From::from),
-        Membership::try_from(state.last_membership.clone().unwrap_or_default())
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
-    );
-    if last_membership != meta.last_membership {
-        let message = format!(
-            "snapshot data stores membership {}, but its metadata states {}",
-            last_membership, meta.last_membership
-        );
-        return Err(io::Error::new(io::ErrorKind::InvalidData, message));
-    }
-    Ok(())
 }

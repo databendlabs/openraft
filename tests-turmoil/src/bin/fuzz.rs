@@ -1283,7 +1283,7 @@ fn maybe_finalize_joint(
     let Some(membership) = snapshots
         .iter()
         .find(|(id, _)| *id == leader_id)
-        .map(|(_, s)| s.raft.membership_config.membership().clone())
+        .and_then(|(_, s)| s.raft.membership.last.as_ref().map(|entry| entry.payload.clone()))
     else {
         return;
     };
@@ -1765,14 +1765,14 @@ fn dump_cluster_state(cluster_state: &Arc<Mutex<ClusterState>>) {
     println!("--- cluster state dump ---");
     for (id, s) in &snapshots {
         println!(
-            "  n{id}: state={:?} vote={} last_log={:?} applied={:?} snapshot={:?} purged={:?} membership={}",
+            "  n{id}: state={:?} vote={} last_log={:?} applied={:?} snapshot={:?} purged={:?} membership={:?}",
             s.raft.state,
             s.raft.vote,
             s.raft.last_log_index,
             s.raft.last_applied,
             s.raft.snapshot,
             s.raft.purged,
-            s.raft.membership_config.membership(),
+            s.raft.membership.last.as_ref().map(|entry| &entry.payload),
         );
     }
 }

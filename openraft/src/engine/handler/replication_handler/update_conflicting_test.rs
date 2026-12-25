@@ -21,9 +21,9 @@ use crate::raft::ConflictHint;
 use crate::replication::replicate::Replicate;
 use crate::replication::response::Progress;
 use crate::replication::response::ReplicationResult;
+use crate::storage::AtLogPosition;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::LogIdOf;
-use crate::type_config::alias::StoredMembershipOf;
 use crate::utime::Leased;
 
 fn eng() -> Engine<UTConfig> {
@@ -35,9 +35,9 @@ fn eng() -> Engine<UTConfig> {
         Vote::new_committed(2, 1),
     );
     let membership = Membership::<u64, ()>::new_with_defaults(vec![btreeset! {1, 2, 3}], []);
-    let committed = StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), membership.clone());
-    let effective = StoredMembershipOf::<UTConfig>::new(Some(log_id(2, 1, 3)), membership);
-    eng.state.membership_state = MembershipState::new(Arc::new(committed), Arc::new(effective));
+    let committed = AtLogPosition::new(log_id(1, 1, 1), membership.clone());
+    let effective = AtLogPosition::new(log_id(2, 1, 3), membership);
+    eng.state.membership_state = MembershipState::new(Some(Arc::new(committed)), Some(Arc::new(effective)));
     eng.testing_new_leader();
     eng.output.clear_commands();
     eng

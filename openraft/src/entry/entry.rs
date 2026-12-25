@@ -6,6 +6,7 @@ use crate::entry::RaftEntry;
 use crate::entry::RaftPayload;
 use crate::log_id::LogId;
 use crate::log_id::ref_log_id::RefLogId;
+use crate::storage::AtLogPosition;
 use crate::timestamp::RaftTimestamp;
 use crate::vote::RaftCommittedLeaderId;
 
@@ -27,6 +28,7 @@ use crate::vote::RaftCommittedLeaderId;
 /// format without the count, such as bincode, cannot.
 ///
 /// [`NoTimestamp`]: crate::impls::NoTimestamp
+#[since(version = "0.10.3", change = "implements `Eq` when the payload does")]
 #[since(version = "0.10.3", change = "`P` need not implement `RaftPayload`")]
 #[since(version = "0.10.3", change = "removed `AsRef<Entry>`")]
 #[since(
@@ -103,6 +105,14 @@ where
     fn eq(&self, other: &Self) -> bool {
         self.log_id == other.log_id && self.timestamp == other.timestamp && self.payload == other.payload
     }
+}
+
+impl<CLID, P, T> Eq for Entry<CLID, P, T>
+where
+    CLID: RaftCommittedLeaderId,
+    P: Eq,
+    T: RaftTimestamp,
+{
 }
 
 /// Shows the timestamp only when it is not the default, so an entry without one displays as
@@ -190,6 +200,15 @@ where
     #[since(version = "0.10.3", change = "moved from `RaftEntry`")]
     pub fn get_membership(&self) -> Option<P::Membership> {
         self.payload.get_membership()
+    }
+
+    pub(crate) fn membership_position(&self) -> Option<AtLogPosition<CLID, P::Membership, T>> {
+        let payload = self.get_membership()?;
+        Some(AtLogPosition {
+            log_id: self.log_id(),
+            payload,
+            timestamp: self.timestamp.clone(),
+        })
     }
 }
 

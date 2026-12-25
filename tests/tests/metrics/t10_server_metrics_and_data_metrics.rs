@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -143,11 +144,11 @@ async fn heartbeat_metrics() -> Result<()> {
     Ok(())
 }
 
-/// The `committed_membership_config` lags behind the effective `membership_config` until the
-/// effective one is committed; the two become equal when a membership change is completed.
+/// Both metrics channels report the last membership before it commits, then advance the
+/// committed membership to the same position.
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
-async fn committed_membership_config() -> Result<()> {
+async fn membership_positions() -> Result<()> {
     let config = Config {
         enable_heartbeat: false,
         enable_elect: false,
@@ -169,8 +170,8 @@ async fn committed_membership_config() -> Result<()> {
     );
     {
         let metrics = node.metrics().borrow_watched().clone();
-        assert_eq!(metrics.committed_membership_config, metrics.membership_config);
-        assert_eq!(&old_membership, metrics.committed_membership_config.membership());
+        assert_eq!(metrics.membership.last, metrics.membership.committed);
+        assert_eq!(old_membership, metrics.membership.committed.as_ref().unwrap().payload);
     }
 
     tracing::info!(
@@ -191,13 +192,34 @@ async fn committed_membership_config() -> Result<()> {
         let metrics = router
             .wait_with_timeout(&0, Duration::from_millis(3_000))
             .metrics(
-                |x| x.membership_config.membership() == &new_membership,
+                |m| m.membership.last.as_ref().is_some_and(|entry| entry.payload == new_membership),
                 "the effective membership config contains the new learner",
             )
             .await?;
 
-        assert_eq!(&old_membership, metrics.committed_membership_config.membership());
-        assert!(metrics.committed_membership_config.log_id() < metrics.membership_config.log_id());
+        assert_eq!(old_membership, metrics.membership.committed.as_ref().unwrap().payload);
+        assert!(metrics.membership.committed_log_id() < metrics.membership.last_log_id());
+
+        let server = node.server_metrics().borrow_watched().clone();
+        assert_eq!(metrics.membership, server.membership);
+        assert!(Arc::ptr_eq(
+            metrics.membership.last.as_ref().unwrap(),
+            server.membership.last.as_ref().unwrap()
+        ));
+
+        #[allow(deprecated)]
+        {
+            assert_eq!(&new_membership, metrics.membership_config.membership());
+            assert_eq!(&old_membership, metrics.committed_membership_config.membership());
+            assert_eq!(
+                metrics.membership.last_log_id(),
+                server.membership_config.log_id().as_ref()
+            );
+            assert_eq!(
+                metrics.membership.committed_log_id(),
+                server.committed_membership_config.log_id().as_ref()
+            );
+        }
     }
 
     tracing::info!(
@@ -211,17 +233,26 @@ async fn committed_membership_config() -> Result<()> {
         let metrics = router
             .wait_with_timeout(&0, Duration::from_millis(3_000))
             .metrics(
-                |x| x.committed_membership_config == x.membership_config,
+                |m| m.membership.committed == m.membership.last,
                 "the committed membership config catches up with the effective one",
             )
             .await?;
-        assert_eq!(&new_membership, metrics.committed_membership_config.membership());
+        assert_eq!(new_membership, metrics.membership.committed.as_ref().unwrap().payload);
+        assert_eq!(metrics.membership, node.server_metrics().borrow_watched().membership);
 
-        let server_metrics = node.server_metrics().borrow_watched().clone();
-        assert_eq!(
-            metrics.committed_membership_config,
-            server_metrics.committed_membership_config
-        );
+        tracing::info!("--- an older JSON response still decodes with its legacy fields");
+        {
+            let mut json = serde_json::to_value(&metrics)?;
+            json.as_object_mut().unwrap().remove("membership");
+            let legacy: openraft::RaftMetrics<TypeConfig> = serde_json::from_value(json)?;
+            assert!(legacy.membership.last.is_none());
+            assert!(legacy.membership.committed.is_none());
+            #[allow(deprecated)]
+            {
+                assert_eq!(metrics.membership_config, legacy.membership_config);
+                assert_eq!(metrics.committed_membership_config, legacy.committed_membership_config);
+            }
+        }
     }
 
     Ok(())

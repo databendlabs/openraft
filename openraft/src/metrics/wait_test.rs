@@ -20,12 +20,9 @@ use crate::metrics::Wait;
 use crate::metrics::WaitError;
 use crate::metrics::testing::MetaVote;
 use crate::metrics::testing::MetaVoteConfig;
+use crate::storage::AtLogPosition;
 use crate::type_config::TypeConfigExt;
-use crate::type_config::alias::NodeIdOf;
-use crate::type_config::alias::StoredMembershipOf;
-use crate::type_config::alias::VoteOf;
 use crate::type_config::alias::WatchSenderOf;
-use crate::vote::raft_vote::RaftVoteExt;
 
 /// Test wait for different state changes
 #[test]
@@ -102,20 +99,18 @@ fn test_wait() {
             let h = UTConfig::<()>::spawn(async move {
                 UTConfig::<()>::sleep(Duration::from_millis(10)).await;
                 let mut update = init.clone();
-                update.membership_config = Arc::new(StoredMembershipOf::<UTConfig>::new(
-                    None,
+                update.membership.last = Some(Arc::new(AtLogPosition::new(
+                    log_id(1, 0, 0),
                     Membership::new_with_defaults(vec![btreeset! {1,2}], [3]),
-                ));
+                )));
                 let rst = tx.send(update);
                 assert!(rst.is_ok());
             });
             let got = w.voter_ids([1, 2], "members").await?;
             h.await?;
 
-            assert_eq!(
-                btreeset![1, 2],
-                got.membership_config.membership().get_joint_config().first().unwrap().clone()
-            );
+            let membership = &got.membership.last.as_ref().unwrap().payload;
+            assert_eq!(Some(&btreeset![1, 2]), membership.get_joint_config().first());
         }
 
         tracing::info!("--- wait for snapshot, Ok");
@@ -407,34 +402,7 @@ pub(crate) type InitResult<C> = (RaftMetrics<C>, Wait<C>, WatchSenderOf<C, RaftM
 /// Returns init metrics, Wait, and the tx to send an updated metrics.
 fn init_wait_test<C>() -> InitResult<C>
 where C: RaftTypeConfig<NodeId = u64> {
-    #[allow(deprecated)]
-    let init = RaftMetrics {
-        running_state: Ok(()),
-        id: NodeIdOf::<C>::default(),
-        state: ServerState::Learner,
-        current_term: Default::default(),
-        vote: VoteOf::<C>::new_with_default_term(0),
-        last_log_index: None,
-        local_committed: None,
-        committed: None,
-        cluster_committed: None,
-        last_applied: None,
-        purged: None,
-
-        #[cfg(feature = "metrics-logids")]
-        log_id_list: Default::default(),
-
-        current_leader: None,
-        millis_since_quorum_ack: None,
-        last_quorum_acked: None,
-        last_leader_contact: None,
-        membership_config: Arc::new(StoredMembershipOf::<C>::new(None, C::Membership::default())),
-        committed_membership_config: Arc::new(StoredMembershipOf::<C>::new(None, C::Membership::default())),
-        heartbeat: None,
-
-        snapshot: None,
-        replication: None,
-    };
+    let init = RaftMetrics::new_initial(0);
     let (tx, rx) = C::watch_channel(init.clone());
     let w = Wait {
         timeout: Some(Duration::from_millis(100)),

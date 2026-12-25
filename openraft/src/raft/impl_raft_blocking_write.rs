@@ -201,13 +201,13 @@ where
     /// When this node is no longer the leader, the flattening step fails with
     /// [`ClientWriteError::ForwardToLeader`] instead.
     ///
-    /// Before retrying after any of these errors, read the current membership, such as
-    /// [`RaftMetrics::membership_config`], and derive the new edit and preconditions from it,
+    /// Before retrying after any of these errors, read `last` from [`RaftMetrics::membership`]
+    /// and derive the new edit and preconditions from it,
     /// including a [`Precondition::LastMembershipLogId`] with its log id.
     ///
     /// [`LastMembershipLogIdMismatch`]: crate::errors::PreconditionFailed::LastMembershipLogIdMismatch
     /// [`CommittedLeaderIdMismatch`]: crate::errors::PreconditionFailed::CommittedLeaderIdMismatch
-    /// [`RaftMetrics::membership_config`]: crate::metrics::RaftMetrics::membership_config
+    /// [`RaftMetrics::membership`]: crate::metrics::RaftMetrics::membership
     #[since(version = "0.10.0", change = "the second step appends the target of the edit")]
     #[since(
         version = "0.10.0",
@@ -299,14 +299,14 @@ where
     /// voter whose metadata is absent.
     ///
     /// ```ignore
-    /// let observed = raft.metrics().borrow().membership_config.clone();
+    /// let observed = raft.metrics().borrow_watched().membership.last.clone().expect("initialized cluster");
     ///
     /// let voters = BTreeSet::from([1, 2, 3, 4]);
-    /// let nodes = observed.membership().nodes().map(|(id, n)| (id.clone(), n.clone()));
+    /// let nodes = observed.payload.nodes().map(|(id, n)| (id.clone(), n.clone()));
     /// let proposed = Membership::new(vec![voters], nodes.collect::<BTreeMap<_, _>>())?;
     ///
     /// raft.append_membership(proposed, MyPayload::blank(), [Precondition::LastMembershipLogId {
-    ///     last_membership_log_id: observed.log_id().clone(),
+    ///     last_membership_log_id: Some(observed.log_id()),
     /// }])
     /// .await?;
     /// ```
@@ -315,18 +315,18 @@ where
     /// through `7` are already learners. It is accepted because `{1,2,3}` appears in both:
     ///
     /// ```ignore
-    /// let observed = raft.metrics().borrow().membership_config.clone();
+    /// let observed = raft.metrics().borrow_watched().membership.last.clone().expect("initialized cluster");
     ///
     /// let configs = vec![
     ///     BTreeSet::from([1, 2, 3]),
     ///     BTreeSet::from([3, 4, 5]),
     ///     BTreeSet::from([5, 6, 7]),
     /// ];
-    /// let nodes = observed.membership().nodes().map(|(id, n)| (id.clone(), n.clone()));
+    /// let nodes = observed.payload.nodes().map(|(id, n)| (id.clone(), n.clone()));
     /// let proposed = Membership::new(configs, nodes.collect::<BTreeMap<_, _>>())?;
     ///
     /// raft.append_membership(proposed, MyPayload::blank(), [Precondition::LastMembershipLogId {
-    ///     last_membership_log_id: observed.log_id().clone(),
+    ///     last_membership_log_id: Some(observed.log_id()),
     /// }])
     /// .await?;
     /// ```

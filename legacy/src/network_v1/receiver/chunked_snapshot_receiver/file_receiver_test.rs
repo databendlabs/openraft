@@ -24,17 +24,16 @@ use openraft::raft::SnapshotResponse;
 use openraft::raft::VoteRequest;
 use openraft::raft::VoteResponse;
 use openraft::storage::AppliedState;
+use openraft::storage::AtLogPosition;
 use openraft::storage::EntryResponder;
 use openraft::storage::IOFlushed;
 use openraft::storage::RaftLogStorage;
 use openraft::storage::RaftStateMachine;
 use openraft::type_config::TypeConfigExt;
-use openraft::type_config::alias::AtLogPositionOf;
 use openraft::type_config::alias::EntryOf;
 use openraft::type_config::alias::LogIdOf;
 use openraft::type_config::alias::SnapshotMetaOf;
 use openraft::type_config::alias::SnapshotOf;
-use openraft::type_config::alias::StoredMembershipOf;
 use openraft::type_config::alias::VoteOf;
 use tokio::fs::File;
 use tokio::io::AsyncReadExt;
@@ -69,18 +68,12 @@ impl RaftStateMachine<C> for FileStateMachine {
     type SnapshotBuilder = Self;
 
     async fn applied_state(&mut self) -> io::Result<AppliedState<C>> {
-        let meta = match &self.installed {
-            Some((meta, _)) => meta.clone(),
-            None => SnapshotMetaOf::<C>::default(),
+        let Some((meta, _)) = &self.installed else {
+            return Ok(AppliedState::default());
         };
-        let last_applied = meta.last_log_id.map(|log_id| AtLogPositionOf::<C, ()> {
-            log_id,
-            payload: (),
-            timestamp: meta.last_timestamp,
-        });
         Ok(AppliedState {
-            last_applied,
-            last_membership: meta.last_membership.try_into_entry(Default::default())?,
+            last_applied: meta.last_log().cloned(),
+            last_membership: meta.last_membership().cloned(),
         })
     }
 
@@ -241,11 +234,8 @@ fn fresh_file_receiver_installs_all_chunks_from_the_start() {
             )
             .await
             .unwrap();
-            let meta = SnapshotMetaOf::<C> {
-                last_log_id: Some(openraft::testing::log_id::<C>(1, 1, 5)),
-                last_membership: StoredMembershipOf::<C>::default(),
-                last_timestamp: Default::default(),
-            };
+            let last_log = AtLogPosition::new(openraft::testing::log_id::<C>(1, 1, 5), ());
+            let meta = SnapshotMetaOf::<C>::new(Some(last_log), None);
             let transfer_meta = SnapshotMeta::new(meta.clone(), "../opaque-peer-id".to_string());
             let chunks = [b"first chunk\0".as_slice(), b"middle chunk\n", b"final chunk"];
             let mut offset = 0;
@@ -313,11 +303,8 @@ fn final_chunk_ending_before_the_received_bytes_restarts_the_transfer() {
             )
             .await
             .unwrap();
-            let meta = SnapshotMetaOf::<C> {
-                last_log_id: Some(openraft::testing::log_id::<C>(1, 1, 5)),
-                last_membership: StoredMembershipOf::<C>::default(),
-                last_timestamp: Default::default(),
-            };
+            let last_log = AtLogPosition::new(openraft::testing::log_id::<C>(1, 1, 5), ());
+            let meta = SnapshotMetaOf::<C>::new(Some(last_log), None);
             let request = |offset: u64, data: &[u8], done: bool| InstallSnapshotRequest::<C> {
                 vote: VoteOf::<C>::new_committed(1, 1),
                 meta: SnapshotMeta::new(meta.clone(), "snapshot-1".to_string()),
@@ -382,10 +369,9 @@ fn changed_metadata_cannot_continue_a_transfer() {
             )
             .await
             .unwrap();
-            let meta_at = |index| SnapshotMetaOf::<C> {
-                last_log_id: Some(openraft::testing::log_id::<C>(1, 1, index)),
-                last_membership: StoredMembershipOf::<C>::default(),
-                last_timestamp: Default::default(),
+            let meta_at = |index| {
+                let last_log = AtLogPosition::new(openraft::testing::log_id::<C>(1, 1, index), ());
+                SnapshotMetaOf::<C>::new(Some(last_log), None)
             };
             let old_meta = meta_at(5);
             let new_meta = meta_at(7);
@@ -460,11 +446,7 @@ fn final_chunk_replies_with_the_installation_vote_while_metrics_lag() {
             let raft = Raft::new(2, Arc::new(config), UnusedNetwork, log_store.clone(), state_machine).await.unwrap();
 
             let last_log_id = openraft::testing::log_id::<C>(1, 1, 5);
-            let meta = SnapshotMetaOf::<C> {
-                last_log_id: Some(last_log_id),
-                last_membership: StoredMembershipOf::<C>::default(),
-                last_timestamp: Default::default(),
-            };
+            let meta = SnapshotMetaOf::<C>::new(Some(AtLogPosition::new(last_log_id, ())), None);
             let final_chunk = |vote: VoteOf<C>| InstallSnapshotRequest::<C> {
                 vote,
                 meta: SnapshotMeta::new(meta.clone(), "snapshot-1".to_string()),

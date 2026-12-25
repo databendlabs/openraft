@@ -119,7 +119,11 @@ impl Cluster {
         let leader = &self.nodes[&1].0;
         if leader.is_initialized().await? {
             // Check first: under a membership without voter 1, the election would only time out.
-            let membership = leader.with_raft_state(|st| st.membership_state.effective().membership().clone()).await?;
+            let membership = leader
+                .with_raft_state(|st| {
+                    st.membership_state.effective().map(|entry| entry.payload.clone()).unwrap_or_default()
+                })
+                .await?;
             ensure_bootstrap_stage(&membership)?;
             leader.trigger().elect(false).await?;
             // A reopened node starts as a follower, so Leader state proves it won this election.
@@ -135,7 +139,11 @@ impl Cluster {
 
         // Committing the leader's blank entry also commits the membership entry before it, the
         // last stage that the bootstrap reached.
-        let membership = leader.with_raft_state(|st| st.membership_state.committed().membership().clone()).await?;
+        let membership = leader
+            .with_raft_state(|st| {
+                st.membership_state.committed().map(|entry| entry.payload.clone()).unwrap_or_default()
+            })
+            .await?;
         let voters = BTreeSet::from([1, 2, 3]);
         if *membership.get_joint_config() == [voters.clone()] {
             return Ok(());
@@ -278,10 +286,10 @@ mod tests {
                 let response = cluster.nodes[&1].0.client_write(ArchiveBuffer::new("key", "resumed")?).await?;
                 cluster.wait_applied(response.log_id.index()).await?;
                 for (id, (raft, state, _)) in &cluster.nodes {
-                    let membership = raft.metrics().borrow_watched().membership_config.clone();
+                    let membership = raft.metrics().borrow_watched().membership.last.clone().unwrap();
                     assert_eq!(
                         vec![BTreeSet::from([1, 2, 3])],
-                        *membership.membership().get_joint_config(),
+                        *membership.payload.get_joint_config(),
                         "voters of node {id}"
                     );
                     assert_eq!("resumed", state.get("key").await.unwrap().archived().value.as_str());
@@ -299,7 +307,7 @@ mod tests {
         tracing::info!("bootstrap voters 1, 2 and 3, and record the membership entry");
         let membership = {
             let cluster = Cluster::persistent(directory.path()).await?;
-            let membership = cluster.nodes[&1].0.metrics().borrow_watched().membership_config.clone();
+            let membership = cluster.nodes[&1].0.metrics().borrow_watched().membership.last.clone().unwrap();
             cluster.shutdown().await?;
             membership
         };
@@ -307,8 +315,8 @@ mod tests {
         tracing::info!(log_id = ?membership.log_id(), "reopen and check that no membership entry is added");
         {
             let cluster = Cluster::persistent(directory.path()).await?;
-            let reopened = cluster.nodes[&1].0.metrics().borrow_watched().membership_config.clone();
-            assert_eq!(membership, reopened);
+            let reopened = cluster.nodes[&1].0.metrics().borrow_watched().membership.last.clone();
+            assert_eq!(Some(membership), reopened);
             cluster.shutdown().await?;
         }
         Ok(())

@@ -15,8 +15,8 @@ use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
 use crate::raft::VoteRequest;
 use crate::raft::VoteResponse;
+use crate::storage::AtLogPosition;
 use crate::type_config::TypeConfigExt;
-use crate::type_config::alias::StoredMembershipOf;
 use crate::utime::Leased;
 
 fn m_empty() -> Membership<u64, ()> {
@@ -49,10 +49,7 @@ fn eng() -> Engine<UTConfig> {
 fn test_startup_as_leader_without_logs() -> anyhow::Result<()> {
     let mut eng = eng();
     // self.id==2 is a voter:
-    eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(1, 1, 3)),
-        m23(),
-    )));
+    eng.state.membership_state.set_effective(AtLogPosition::new(log_id(1, 1, 3), m23()));
     eng.state.log_ids = LogIdList::new(None, [log_id(1, 1, 3)]);
     // The persisted vote identifies node 2 as the former leader.
     eng.state.vote = Leased::new(
@@ -84,10 +81,7 @@ fn test_startup_as_leader_with_proposed_logs() -> anyhow::Result<()> {
     tracing::info!("--- a leader proposed logs and restarted, campaign in a new term");
     let mut eng = eng();
     // self.id==2 is a voter:
-    eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(2, 1, 3)),
-        m23(),
-    )));
+    eng.state.membership_state.set_effective(AtLogPosition::new(log_id(2, 1, 3), m23()));
     // Last-per-leader format: leader (1,1) last at index 3, leader (1,2) last at index 6
     eng.state.log_ids = LogIdList::new(None, [log_id(1, 1, 3), log_id(1, 2, 6)]);
     // The persisted vote identifies node 2 as the former leader.
@@ -120,10 +114,7 @@ fn test_startup_as_leader_with_proposed_logs() -> anyhow::Result<()> {
 fn test_startup_as_leader_not_voter_issue_920() -> anyhow::Result<()> {
     let mut eng = eng();
     // self.id==2 is a voter:
-    eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(2, 1, 3)),
-        m_empty(),
-    )));
+    eng.state.membership_state.set_effective(AtLogPosition::new(log_id(2, 1, 3), m_empty()));
     // Committed vote makes it a leader at startup.
     eng.state.vote = Leased::new(
         UTConfig::<()>::now(),
@@ -143,10 +134,7 @@ fn test_startup_as_leader_not_voter_issue_920() -> anyhow::Result<()> {
 fn test_startup_candidate_becomes_follower() -> anyhow::Result<()> {
     let mut eng = eng();
     // self.id==2 is a voter:
-    eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(2, 1, 3)),
-        m23(),
-    )));
+    eng.state.membership_state.set_effective(AtLogPosition::new(log_id(2, 1, 3), m23()));
     // Non-committed vote makes it a candidate at startup.
     eng.state.vote = Leased::new(UTConfig::<()>::now(), Duration::from_millis(500), Vote::new(1, 2));
 
@@ -161,10 +149,7 @@ fn test_startup_candidate_becomes_follower() -> anyhow::Result<()> {
 fn test_startup_as_follower() -> anyhow::Result<()> {
     let mut eng = eng();
     // self.id==2 is a voter:
-    eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(2, 1, 3)),
-        m23(),
-    )));
+    eng.state.membership_state.set_effective(AtLogPosition::new(log_id(2, 1, 3), m23()));
 
     eng.startup();
 
@@ -189,10 +174,7 @@ fn test_startup_as_follower_renews_leader_lease() -> anyhow::Result<()> {
 
     let mut eng = eng();
     // self.id==2 is a voter:
-    eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(1, 1, 3)),
-        m234(),
-    )));
+    eng.state.membership_state.set_effective(AtLogPosition::new(log_id(1, 1, 3), m234()));
     eng.state.log_ids = LogIdList::new(None, [log_id(1, 1, 3)]);
     // Storage restored the vote for leader 3 a while ago, without a lease.
     let restored_at = UTConfig::<()>::now() - Duration::from_millis(100);
@@ -246,10 +228,7 @@ fn test_startup_as_follower_renews_leader_lease() -> anyhow::Result<()> {
 fn test_startup_as_learner() -> anyhow::Result<()> {
     let mut eng = eng();
     // self.id==2 is not a voter:
-    eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(2, 1, 3)),
-        m34(),
-    )));
+    eng.state.membership_state.set_effective(AtLogPosition::new(log_id(2, 1, 3), m34()));
 
     eng.startup();
 
@@ -265,10 +244,7 @@ fn test_startup_as_leader_leader_restore_disabled() -> anyhow::Result<()> {
     eng.config.enable_leader_restore = false;
 
     // self.id==2 is a voter:
-    eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(1, 1, 3)),
-        m23(),
-    )));
+    eng.state.membership_state.set_effective(AtLogPosition::new(log_id(1, 1, 3), m23()));
     eng.state.log_ids = LogIdList::new(None, [log_id(1, 1, 3)]);
     // Committed vote would normally make it a leader at startup.
     eng.state.vote = Leased::new(
@@ -311,14 +287,14 @@ fn test_startup_leader_removed_from_effective_membership() {
             eng.state.log_ids = LogIdList::new(None, [log_id(1, 3, 5)]);
             eng.state.vote = Leased::new(UTConfig::<()>::now(), Duration::ZERO, Vote::new_committed(2, 2));
             eng.state.membership_state = MembershipState::new(
-                Arc::new(StoredMembershipOf::<UTConfig>::new(
-                    Some(log_id(1, 3, 3)),
+                Some(Arc::new(AtLogPosition::new(
+                    log_id(1, 3, 3),
                     Membership::new_with_defaults(vec![btreeset! {2,3}, btreeset! {3}], []),
-                )),
-                Arc::new(StoredMembershipOf::<UTConfig>::new(
-                    Some(log_id(1, 3, 5)),
+                ))),
+                Some(Arc::new(AtLogPosition::new(
+                    log_id(1, 3, 5),
                     Membership::new_with_defaults(vec![btreeset! {3}], retain_as_learner.then_some(2)),
-                )),
+                ))),
             );
             eng.state.update_local_committed(&Some(log_id(1, 3, committed_index)));
 

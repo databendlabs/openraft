@@ -170,8 +170,8 @@ async fn check_and_maintain(raft: &Raft<TypeConfig, MyStateMachine>) -> Result<(
             raft.add_learner(new_node.id, new_node.addr, true).await?;
 
             // 2. Build new membership without failed node, including replacement
-            let mut new_voters = metrics.membership_config
-                .voter_ids()
+            let mut new_voters = metrics.membership.last.iter()
+                .flat_map(|entry| entry.payload.voter_ids())
                 .filter(|id| id != node_id)
                 .collect::<BTreeSet<_>>();
             new_voters.insert(new_node.id);

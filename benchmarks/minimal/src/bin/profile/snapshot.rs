@@ -160,7 +160,7 @@ fn verify_setup(
 ) -> anyhow::Result<()> {
     let boundary = acknowledged.last().copied();
     ensure!(
-        state.last_applied_log == boundary,
+        state.last_applied_log_id() == boundary,
         "setup applied boundary differs from its acknowledgement"
     );
     ensure!(
@@ -221,11 +221,11 @@ fn verify_snapshot(snapshot: &SnapshotOf<TypeConfig, SnapshotData>, expected: &S
     let bytes = snapshot.snapshot.get_ref();
     let actual: StateMachine = serde_json::from_slice(bytes)?;
     ensure!(
-        snapshot.meta.last_log_id == expected.last_applied_log,
+        snapshot.meta.last_log() == expected.last_applied_log.as_ref(),
         "snapshot metadata applied boundary changed"
     );
     ensure!(
-        snapshot.meta.last_membership == expected.last_membership,
+        snapshot.meta.last_membership() == expected.last_membership.as_ref(),
         "snapshot metadata membership changed"
     );
     ensure!(
@@ -258,7 +258,7 @@ fn state_report(state: &StateMachine) -> serde_json::Value {
     let lengths = state.values.values().map(|value| value.request.value.len());
     let logical_value_bytes: usize = lengths.sum();
     serde_json::json!({
-        "applied": state.last_applied_log,
+        "applied": state.last_applied_log_id(),
         "applied_writes": state.applied_writes,
         "unique_acknowledged_ids": state.applied_writes,
         "keys": state.values.len(),
@@ -336,8 +336,8 @@ mod tests {
             let snapshot = machine.get_current_snapshot().await?.context("snapshot is absent")?;
             let decoded: serde_json::Value = serde_json::from_slice(snapshot.snapshot.get_ref())?;
             assert_eq!(expected_json, decoded);
-            assert_eq!(expected.last_applied_log, snapshot.meta.last_log_id);
-            assert_eq!(expected.last_membership, snapshot.meta.last_membership);
+            assert_eq!(expected.last_applied_log.as_ref(), snapshot.meta.last_log());
+            assert_eq!(expected.last_membership.as_ref(), snapshot.meta.last_membership());
         }
         Ok(())
     }

@@ -23,8 +23,8 @@ use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
 use crate::raft::VoteRequest;
 use crate::raft::VoteResponse;
+use crate::storage::AtLogPosition;
 use crate::type_config::TypeConfigExt;
-use crate::type_config::alias::StoredMembershipOf;
 use crate::utime::Leased;
 
 const LEASE: Duration = Duration::from_millis(500);
@@ -36,10 +36,10 @@ const ONE_NS: Duration = Duration::from_nanos(1);
 fn eng() -> Engine<UTConfig> {
     let mut eng = Engine::testing_default(1);
     eng.state.log_ids = LogIdList::new(None, [log_id(1, 1, 1)]);
-    eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(1, 1, 1)),
+    eng.state.membership_state.set_effective(AtLogPosition::new(
+        log_id(1, 1, 1),
         Membership::new_with_defaults(vec![btreeset! {1,2}], []),
-    )));
+    ));
     eng.state.enable_validation(false); // Disable validation for incomplete state
     eng
 }
@@ -176,10 +176,10 @@ fn test_stale_deadline_after_a_membership_change_is_rejected() {
 
     tracing::info!("--- node 1 is a learner in both the committed and the effective membership");
     {
-        let membership = Arc::new(StoredMembershipOf::<UTConfig>::new(
-            Some(log_id(1, 1, 1)),
+        let membership = Some(Arc::new(AtLogPosition::new(
+            log_id(1, 1, 1),
             Membership::new_with_defaults(vec![btreeset! {2,3}], [1]),
-        ));
+        )));
         eng.state.membership_state = MembershipState::new(membership.clone(), membership);
 
         eng.elect_if_due(UTConfig::<()>::now(), true, false);
@@ -293,10 +293,10 @@ fn test_duplicate_deadline_after_a_pre_vote_is_rejected() {
 #[test]
 fn test_duplicate_deadline_of_a_single_campaigner_is_rejected() {
     let mut eng = eng();
-    eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(1, 1, 1)),
+    eng.state.membership_state.set_effective(AtLogPosition::new(
+        log_id(1, 1, 1),
         Membership::new_with_defaults(vec![btreeset! {1}], []),
-    )));
+    ));
     let now = UTConfig::<()>::now();
     eng.state.vote = Leased::new(now, LEASE, Vote::new(1, 1));
 

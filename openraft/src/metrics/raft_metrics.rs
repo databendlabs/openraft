@@ -10,6 +10,7 @@ use crate::core::ServerState;
 use crate::display_ext::DisplayBTreeMapOptValue;
 use crate::errors::Fatal;
 use crate::metrics::HeartbeatMetrics;
+use crate::metrics::MembershipMetrics;
 use crate::metrics::ReplicationMetrics;
 use crate::metrics::SerdeInstant;
 use crate::type_config::alias::InstantOf;
@@ -35,7 +36,7 @@ use crate::vote::raft_vote::RaftVoteExt;
 /// - **Voting State**: `current_term`, `vote`
 /// - **Leader Metrics** (only when leader): `heartbeat`, `replication`, `last_quorum_acked`
 /// - **Follower Metrics**: `last_leader_contact`
-/// - **Cluster Config**: `membership_config`
+/// - **Cluster Config**: `membership`
 ///
 /// # Usage
 ///
@@ -90,10 +91,15 @@ use crate::vote::raft_vote::RaftVoteExt;
 /// - [`RaftServerMetrics`] for server operational metrics
 ///
 /// [`Raft::metrics`]: crate::Raft::metrics
-#[since]
+#[since(
+    version = "0.10.3",
+    change = "added `membership` and deprecated `membership_config` and `committed_membership_config`"
+)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
-pub struct RaftMetrics<C: RaftTypeConfig> {
+pub struct RaftMetrics<C>
+where C: RaftTypeConfig
+{
     /// The running state of the Raft node, or a fatal error if the node has stopped.
     pub running_state: Result<(), Fatal<C>>,
 
@@ -231,28 +237,13 @@ pub struct RaftMetrics<C: RaftTypeConfig> {
     #[since(version = "0.10.1")]
     pub last_leader_contact: Option<SerdeInstantOf<C>>,
 
-    /// The current membership config of the cluster.
+    /// The effective membership, without its entry timestamp.
+    #[deprecated(since = "0.10.3", note = "use `membership.last` instead")]
     pub membership_config: Arc<StoredMembershipOf<C>>,
 
-    /// The last membership config that this node knows to be committed.
-    ///
-    /// It lags behind [`membership_config`](Self::membership_config) until the log entry holding
-    /// that config is committed. When the two are equal, that entry is committed, or this node
-    /// knows no membership entry yet and both are the default, with no log ID.
-    ///
-    /// Equality does not mean that a membership change has finished, because the committed entry
-    /// can hold an intermediate joint config. When [`Raft::change_membership()`] needs a joint
-    /// config, it first commits an entry holding the joint config, and the two fields are equal
-    /// until this node appends the entry holding the target config. If the change fails between
-    /// these steps, the cluster can stay in the joint config.
-    ///
-    /// `change_membership()` returns `Ok` only after the entry holding the target config is
-    /// committed and applied, so a successful response shows that the change has finished. To
-    /// observe this in a node's metrics, wait until the log ID of this field reaches the `log_id`
-    /// of that response, which identifies the target entry.
-    ///
-    /// [`Raft::change_membership()`]: crate::Raft::change_membership
+    /// The last committed membership, without its entry timestamp.
     #[since(version = "0.10.0")]
+    #[deprecated(since = "0.10.3", note = "use `membership.committed` instead")]
     pub committed_membership_config: Arc<StoredMembershipOf<C>>,
 
     /// Heartbeat metrics. It is Some() only when this node is leader.
@@ -271,6 +262,14 @@ pub struct RaftMetrics<C: RaftTypeConfig> {
     // ---
     /// The replication states. It is Some() only when this node is leader.
     pub replication: Option<ReplicationMetrics<C>>,
+
+    /// The last and committed memberships, with their log positions.
+    ///
+    /// When reading metrics from an older JSON producer, both positions are absent if it did
+    /// not send this field. The deprecated fields still hold the configurations it sent.
+    #[since(version = "0.10.3")]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub membership: MembershipMetrics<C>,
 }
 
 impl<C> fmt::Display for RaftMetrics<C>
@@ -308,8 +307,8 @@ where C: RaftTypeConfig
         write!(
             f,
             "membership:{}, committed_membership:{}, snapshot:{}, purged:{}, replication:{{{}}}, heartbeat:{{{}}}",
-            self.membership_config,
-            self.committed_membership_config,
+            self.membership.last.display(),
+            self.membership.committed.display(),
             self.snapshot.display(),
             self.purged.display(),
             self.replication.as_ref().map(DisplayBTreeMapOptValue).display(),
@@ -350,6 +349,7 @@ where C: RaftTypeConfig
             millis_since_quorum_ack: None,
             last_quorum_acked: None,
             last_leader_contact: None,
+            membership: MembershipMetrics::default(),
             membership_config: Arc::new(StoredMembershipOf::<C>::default()),
             committed_membership_config: Arc::new(StoredMembershipOf::<C>::default()),
             replication: None,
@@ -519,11 +519,17 @@ where C: RaftTypeConfig
 /// append belongs to [`RaftDataMetrics`].
 #[since(
     version = "0.10.3",
+    change = "added `membership` and deprecated `membership_config` and `committed_membership_config`"
+)]
+#[since(
+    version = "0.10.3",
     change = "removed `last_leader_contact`, moved to `RaftDataMetrics`"
 )]
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
-pub struct RaftServerMetrics<C: RaftTypeConfig> {
+pub struct RaftServerMetrics<C>
+where C: RaftTypeConfig
+{
     /// The ID of this Raft node.
     pub id: C::NodeId,
 
@@ -547,17 +553,19 @@ pub struct RaftServerMetrics<C: RaftTypeConfig> {
     /// The ID of the current leader, if known.
     pub current_leader: Option<C::NodeId>,
 
-    /// The current membership configuration.
+    /// The effective membership, without its entry timestamp.
+    #[deprecated(since = "0.10.3", note = "use `membership.last` instead")]
     pub membership_config: Arc<StoredMembershipOf<C>>,
 
-    /// The last membership config that this node knows to be committed.
-    ///
-    /// It lags behind [`membership_config`](Self::membership_config) until the log entry holding
-    /// that config is committed. When the two are equal, that entry is committed, or this node
-    /// knows no membership entry yet. Equality does not mean that a membership change has
-    /// finished: see [`RaftMetrics::committed_membership_config`].
+    /// The last committed membership, without its entry timestamp.
     #[since(version = "0.10.0")]
+    #[deprecated(since = "0.10.3", note = "use `membership.committed` instead")]
     pub committed_membership_config: Arc<StoredMembershipOf<C>>,
+
+    /// The last and committed memberships. See [`RaftMetrics::membership`].
+    #[since(version = "0.10.3")]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub membership: MembershipMetrics<C>,
 }
 
 impl<C> fmt::Display for RaftServerMetrics<C>
@@ -573,8 +581,8 @@ where C: RaftTypeConfig
             self.state,
             self.vote,
             self.current_leader.display(),
-            self.membership_config,
-            self.committed_membership_config,
+            self.membership.last.display(),
+            self.membership.committed.display(),
         )?;
 
         write!(f, "}}")?;
@@ -591,11 +599,13 @@ where C: RaftTypeConfig
     /// representing the initial state before any leader election has occurred.
     pub(crate) fn new_initial(id: C::NodeId) -> Self {
         let vote = VoteOf::<C>::new_with_default_term(id.clone());
+        #[allow(deprecated)]
         Self {
             id,
             vote,
             state: Default::default(),
             current_leader: None,
+            membership: MembershipMetrics::default(),
             membership_config: Arc::new(Default::default()),
             committed_membership_config: Arc::new(Default::default()),
         }

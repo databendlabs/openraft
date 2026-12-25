@@ -86,6 +86,8 @@ where C: RaftTypeConfig
     ///   not continue the bytes received so far: a new transfer, or a chunk that changes the
     ///   snapshot metadata of its transfer, that does not start at offset 0, a chunk that starts
     ///   past the received bytes, or a final chunk that ends before them
+    /// - `Err(RaftError::APIError(InstallSnapshotError::InvalidSnapshotMeta(...)))` if the
+    ///   completed transfer has a non-default membership without a log ID
     /// - `Err(RaftError::Fatal(...))` on fatal errors
     fn install_snapshot(
         &self,
