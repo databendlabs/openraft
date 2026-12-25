@@ -207,7 +207,7 @@ adds the log-store durability described above, but not disk-backed archive mappi
 persistent applied state/snapshots, or a production storage implementation.
 
 The example pins rkyv 0.8.18 with little-endian, 32-bit relative pointers. The
-application-owned envelope has version 1 and an 8 MiB body limit. This is a
+application-owned envelope has version 2 and an 8 MiB body limit. This is a
 single-schema demonstration: reject incompatible versions, and design explicit
 schema migration/version negotiation before supporting rolling upgrades or
 reopening archives after schema changes. Bincode metadata also needs a versioned

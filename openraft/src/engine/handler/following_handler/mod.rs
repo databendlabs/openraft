@@ -22,6 +22,7 @@ use crate::raft_state::IOId;
 use crate::raft_state::LogStateReader;
 use crate::raft_state::io_state::log_io_id::LogIOId;
 use crate::storage::RaftStateMachine;
+use crate::type_config::alias::AtLogPositionOf;
 use crate::type_config::alias::CommittedVoteOf;
 use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::LogIdOf;
@@ -263,14 +264,21 @@ where
         self.server_state_handler().update_server_state_if_changed();
     }
 
-    /// Install into the membership state the membership config carried by a snapshot.
+    /// Install the snapshot's last membership, using the default membership if absent.
     #[tracing::instrument(level = "debug", skip_all)]
-    fn membership_install_snapshot(&mut self, membership: StoredMembershipOf<C>, snapshot_last_log_index: u64) {
+    fn membership_install_snapshot(
+        &mut self,
+        membership: Option<&AtLogPositionOf<C, C::Membership>>,
+        snapshot_last_log_index: u64,
+    ) {
+        let membership = membership
+            .map(|position| StoredMembershipOf::<C>::new(Some(position.log_id()), position.payload.clone()))
+            .unwrap_or_default();
         tracing::debug!("install membership from snapshot: {}", membership);
 
-        let m = Arc::new(membership);
-
-        self.state.membership_state.install_membership_snapshot(m, snapshot_last_log_index);
+        self.state
+            .membership_state
+            .install_membership_snapshot(Arc::new(membership), snapshot_last_log_index);
 
         self.server_state_handler().update_server_state_if_changed();
     }
@@ -300,7 +308,7 @@ where
         let meta = &snapshot.meta;
         tracing::info!("install full snapshot, meta: {:?}", meta);
 
-        let snap_last_log_id = meta.last_log_id.clone();
+        let snap_last_log_id = meta.last_log_id().cloned();
 
         if snap_last_log_id.as_ref() <= self.state.local_committed() {
             tracing::info!(
@@ -393,7 +401,7 @@ where
         self.state.apply_progress_mut().accept(snap_last_log_id.clone());
         self.state.snapshot_progress_mut().accept(snap_last_log_id.clone());
 
-        self.membership_install_snapshot(meta.last_membership.clone(), snap_last_log_id.index());
+        self.membership_install_snapshot(meta.last_membership(), snap_last_log_id.index());
 
         self.output.push_command(Command::from(sm::Command::install_full_snapshot(snapshot, log_io_id)));
 

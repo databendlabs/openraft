@@ -158,15 +158,9 @@ impl NetworkConnection {
         let mut client = self.make_client().await?;
 
         // 1. Meta chunk
-        let meta = &snapshot.meta;
-
+        let meta = pb::SnapshotRequestMeta::new(vote, &snapshot.meta);
         let meta_request = pb::SnapshotRequest {
-            payload: Some(pb::snapshot_request::Payload::Meta(pb::SnapshotRequestMeta {
-                vote: Some(vote),
-                last_log_id: meta.last_log_id.map(|log_id| log_id.into()),
-                last_membership_log_id: meta.last_membership.log_id().map(|log_id| log_id.into()),
-                last_membership: Some(meta.last_membership.membership().clone().into()),
-            })),
+            payload: Some(pb::snapshot_request::Payload::Meta(meta)),
         };
 
         // 2. Data chunks

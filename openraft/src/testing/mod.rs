@@ -176,6 +176,9 @@
 
 pub mod common;
 pub mod log;
+#[cfg(feature = "serde")]
+#[openraft_macros::since(version = "0.10.3")]
+pub mod unstamped_snapshot_fields;
 
 pub use common::*;
 

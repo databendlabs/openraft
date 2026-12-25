@@ -2,6 +2,8 @@ use crate::LogId;
 use crate::engine::Engine;
 use crate::engine::LogIdList;
 use crate::engine::testing::UTConfig;
+use crate::storage::AtLogPosition;
+use crate::storage::SnapshotMeta;
 use crate::type_config::alias::LeaderIdOf;
 use crate::type_config::alias::LogIdOf;
 use crate::vote::RaftLeaderIdExt;
@@ -27,7 +29,7 @@ fn eng() -> Engine<UTConfig> {
 }
 
 #[test]
-fn test_calc_purge_upto() -> anyhow::Result<()> {
+fn test_calc_purge_upto() {
     // last_purged_log_id, last_snapshot_log_id, max_keep, want
     // last_applied should not affect the purge
     let cases = vec![
@@ -66,7 +68,8 @@ fn test_calc_purge_upto() -> anyhow::Result<()> {
         if let Some(last_purged) = last_purged {
             eng.state.log_ids.purge(&last_purged);
         }
-        eng.state.snapshot_meta.last_log_id = snapshot_last_log_id;
+        let last_log = snapshot_last_log_id.map(|log_id| AtLogPosition::new(log_id, ()));
+        eng.state.snapshot_meta = SnapshotMeta::new(last_log, None);
         let got = eng.log_handler().calc_purge_upto();
 
         assert_eq!(
@@ -75,14 +78,12 @@ fn test_calc_purge_upto() -> anyhow::Result<()> {
             last_purged, snapshot_last_log_id, max_keep
         );
     }
-
-    Ok(())
 }
 
 /// A purge needs at least one eligible log and a full batch, also with a batch size of 0 or one too
 /// large to add to an index.
 #[test]
-fn test_calc_purge_upto_batch_size() -> anyhow::Result<()> {
+fn test_calc_purge_upto_batch_size() {
     // last_purged_log_id, last_snapshot_log_id, max_keep, batch_size, want
     let cases = vec![
         // No snapshot.
@@ -114,7 +115,8 @@ fn test_calc_purge_upto_batch_size() -> anyhow::Result<()> {
         if let Some(last_purged) = last_purged {
             eng.state.log_ids.purge(&last_purged);
         }
-        eng.state.snapshot_meta.last_log_id = snapshot_last_log_id;
+        let last_log = snapshot_last_log_id.map(|log_id| AtLogPosition::new(log_id, ()));
+        eng.state.snapshot_meta = SnapshotMeta::new(last_log, None);
         let got = eng.log_handler().calc_purge_upto();
 
         assert_eq!(
@@ -123,6 +125,4 @@ fn test_calc_purge_upto_batch_size() -> anyhow::Result<()> {
             last_purged, snapshot_last_log_id, max_keep, batch_size
         );
     }
-
-    Ok(())
 }

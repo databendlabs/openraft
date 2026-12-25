@@ -16,10 +16,10 @@ use crate::engine::testing::log_id;
 use crate::raft::SnapshotResponse;
 use crate::raft_state::IOId;
 use crate::raft_state::io_state::log_io_id::LogIOId;
+use crate::storage::AtLogPosition;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::SnapshotMetaOf;
 use crate::type_config::alias::SnapshotOf;
-use crate::type_config::alias::StoredMembershipOf;
 use crate::vote::raft_vote::RaftVoteExt;
 
 fn m12() -> Membership<u64, ()> {
@@ -49,19 +49,19 @@ fn eng() -> Engine<UTConfig> {
     ]);
     let local = eng.state.log_ids.get(committed.index());
     assert_eq!(Some(committed), local, "the committed entry is in the local log");
-    eng.state.snapshot_meta = SnapshotMetaOf::<UTConfig> {
-        last_log_id: Some(log_id(2, 1, 2)),
-        last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m12()),
-        last_timestamp: Default::default(),
-    };
+    eng.state.snapshot_meta = SnapshotMetaOf::<UTConfig>::new(
+        Some(AtLogPosition::new(log_id(2, 1, 2), ())),
+        Some(AtLogPosition::new(log_id(1, 1, 1), m12())),
+    );
     eng.state.server_state = eng.calc_server_state();
 
     eng
 }
 
 #[test]
-fn test_skipped_snapshot_advances_log_io_after_leader_change() -> anyhow::Result<()> {
+fn test_skipped_snapshot_advances_log_io_after_leader_change() {
     let mut eng = eng();
+    let initial = eng.state.snapshot_meta.clone();
     let leader_vote = Vote::new_committed(5, 2);
     let snapshot_log_id = log_id(2, 1, 2);
     let (tx, _rx) = UTConfig::<()>::oneshot();
@@ -69,24 +69,16 @@ fn test_skipped_snapshot_advances_log_io_after_leader_change() -> anyhow::Result
     eng.handle_install_full_snapshot(
         leader_vote,
         SnapshotOf::<UTConfig, ()> {
-            meta: SnapshotMetaOf::<UTConfig> {
-                last_log_id: Some(snapshot_log_id),
-                last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
-                last_timestamp: Default::default(),
-            },
+            meta: SnapshotMetaOf::<UTConfig>::new(
+                Some(AtLogPosition::new(snapshot_log_id, ())),
+                Some(AtLogPosition::new(log_id(1, 1, 1), m1234())),
+            ),
             snapshot: (),
         },
         tx,
     );
 
-    assert_eq!(
-        SnapshotMetaOf::<UTConfig> {
-            last_log_id: Some(log_id(2, 1, 2)),
-            last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m12()),
-            last_timestamp: Default::default(),
-        },
-        eng.state.snapshot_meta
-    );
+    assert_eq!(initial, eng.state.snapshot_meta);
 
     let vote_io = IOId::new(&leader_vote);
     let io_id = IOId::new_log_io(leader_vote.to_committed(), Some(snapshot_log_id));
@@ -109,8 +101,6 @@ fn test_skipped_snapshot_advances_log_io_after_leader_change() -> anyhow::Result
         ],
         commands
     );
-
-    Ok(())
 }
 
 #[test]
@@ -124,11 +114,10 @@ fn test_install_snapshot_waits_for_installing_vote_to_flush() {
     eng.handle_install_full_snapshot(
         leader_vote,
         SnapshotOf::<UTConfig, ()> {
-            meta: SnapshotMetaOf::<UTConfig> {
-                last_log_id: Some(snapshot_log_id),
-                last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
-                last_timestamp: Default::default(),
-            },
+            meta: SnapshotMetaOf::<UTConfig>::new(
+                Some(AtLogPosition::new(snapshot_log_id, ())),
+                Some(AtLogPosition::new(log_id(1, 1, 1), m1234())),
+            ),
             snapshot: (),
         },
         tx,
@@ -163,7 +152,7 @@ fn test_install_snapshot_waits_for_installing_vote_to_flush() {
 }
 
 #[test]
-fn test_handle_install_full_snapshot_no_conflict() -> anyhow::Result<()> {
+fn test_handle_install_full_snapshot_no_conflict() {
     // Snapshot will be installed and there are no conflicting logs.
     // The response should be sent after the snapshot is installed.
 
@@ -177,41 +166,23 @@ fn test_handle_install_full_snapshot_no_conflict() -> anyhow::Result<()> {
 
     let (tx, _rx) = UTConfig::<()>::oneshot();
 
-    eng.handle_install_full_snapshot(
-        curr_vote,
-        SnapshotOf::<UTConfig, ()> {
-            meta: SnapshotMetaOf::<UTConfig> {
-                last_log_id: Some(log_id(4, 1, 6)),
-                last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
-                last_timestamp: Default::default(),
-            },
-            snapshot: (),
-        },
-        tx,
-    );
+    let snapshot = SnapshotOf::<UTConfig, ()> {
+        meta: SnapshotMetaOf::<UTConfig>::new(
+            Some(AtLogPosition::new(log_id(4, 1, 6), ())),
+            Some(AtLogPosition::new(log_id(1, 1, 1), m1234())),
+        ),
+        snapshot: (),
+    };
+    eng.handle_install_full_snapshot(curr_vote, snapshot.clone(), tx);
 
-    assert_eq!(
-        SnapshotMetaOf::<UTConfig> {
-            last_log_id: Some(log_id(4, 1, 6)),
-            last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
-            last_timestamp: Default::default(),
-        },
-        eng.state.snapshot_meta
-    );
+    assert_eq!(snapshot.meta, eng.state.snapshot_meta);
 
     let (dummy_tx, _rx) = UTConfig::<()>::oneshot();
     assert_eq!(
         vec![
             Command::FailPendingReads,
             Command::from(sm::Command::install_full_snapshot(
-                SnapshotOf::<UTConfig, ()> {
-                    meta: SnapshotMetaOf::<UTConfig> {
-                        last_log_id: Some(log_id(4, 1, 6)),
-                        last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
-                        last_timestamp: Default::default(),
-                    },
-                    snapshot: (),
-                },
+                snapshot,
                 LogIOId::new(Vote::new(4, 1).to_committed(), Some(log_id(4, 1, 6)))
             )),
             Command::PurgeLog {
@@ -251,8 +222,6 @@ fn test_handle_install_full_snapshot_no_conflict() -> anyhow::Result<()> {
         let flushed = eng.state.io_state().snapshot.flushed();
         assert_eq!(None, flushed);
     }
-
-    Ok(())
 }
 
 #[test]
@@ -268,7 +237,7 @@ fn test_apply_waits_for_snapshot_without_purge() {
     tracing::info!("Wait for snapshot 6 to be submitted even though no purge is accepted");
     {
         eng.state.snapshot_progress_mut().accept(log_id(4, 1, 6));
-        eng.state.snapshot_meta.last_log_id = Some(log_id(4, 1, 6));
+        eng.state.snapshot_meta = SnapshotMetaOf::<UTConfig>::new(Some(AtLogPosition::new(log_id(4, 1, 6), ())), None);
         let purged = eng.state.purge_progress().accepted();
         assert_eq!(None, purged);
         let command = eng.next_progress_driven_command();

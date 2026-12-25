@@ -10,6 +10,7 @@ use openraft::alias::SnapshotMetaOf;
 use openraft::alias::SnapshotOf;
 use openraft::raft::AppendEntriesRequest;
 use openraft::raft::SnapshotResponse;
+use openraft::storage::AtLogPosition;
 use openraft::testing::blank_ent;
 use openraft::type_config::TypeConfigExt;
 use openraft_memstore::TypeConfig;
@@ -65,11 +66,7 @@ async fn skipped_snapshot_waits_for_flush() -> Result<()> {
     tracing::info!("--- a snapshot up to log 1 is not installed, and its answer waits for the flush");
     let mut answer = {
         let snapshot = SnapshotOf::<TypeConfig, Cursor<Vec<u8>>> {
-            meta: SnapshotMetaOf::<TypeConfig> {
-                last_log_id: Some(log_id(1, 0, 1)),
-                last_membership: Default::default(),
-                last_timestamp: Default::default(),
-            },
+            meta: SnapshotMetaOf::<TypeConfig>::new(Some(AtLogPosition::new(log_id(1, 0, 1), ())), None),
             snapshot: Cursor::new(vec![]),
         };
         let r = raft.clone();
@@ -153,11 +150,7 @@ async fn skipped_snapshot_responds_after_leader_change_or_restart() -> Result<()
 
         {
             let snapshot = SnapshotOf::<TypeConfig, Cursor<Vec<u8>>> {
-                meta: SnapshotMetaOf::<TypeConfig> {
-                    last_log_id: Some(log_id(1, 0, 1)),
-                    last_membership: Default::default(),
-                    last_timestamp: Default::default(),
-                },
+                meta: SnapshotMetaOf::<TypeConfig>::new(Some(AtLogPosition::new(log_id(1, 0, 1), ())), None),
                 snapshot: Cursor::new(vec![]),
             };
             let response = TypeConfig::timeout(WAIT_TIMEOUT, raft.install_full_snapshot(vote, snapshot)).await;

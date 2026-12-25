@@ -30,7 +30,6 @@ use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::SnapshotMetaOf;
 use crate::type_config::alias::SnapshotOf;
-use crate::type_config::alias::StoredMembershipOf;
 use crate::type_config::alias::VoteOf;
 
 type C = UTConfig;
@@ -119,11 +118,7 @@ impl RaftLogStorage<C> for MemLog {
 }
 
 /// What the state machine stores, which is also its snapshot data.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct SmData {
-    pub(crate) last_applied: Option<LogIdOf<C>>,
-    pub(crate) last_membership: StoredMembershipOf<C>,
-}
+pub(crate) type SmData = AppliedState<C>;
 
 #[derive(Default)]
 pub(crate) struct SmState {
@@ -142,11 +137,7 @@ impl RaftSnapshotBuilder<C> for MemStateMachine {
 
     async fn build_snapshot(&mut self) -> Result<SnapshotOf<C, SmData>, io::Error> {
         let mut sm = self.0.lock().unwrap();
-        let meta = SnapshotMetaOf::<C> {
-            last_log_id: sm.data.last_applied,
-            last_membership: sm.data.last_membership.clone(),
-            last_timestamp: Default::default(),
-        };
+        let meta = SnapshotMetaOf::<C>::new(sm.data.last_applied.clone(), sm.data.last_membership.clone());
         let data = sm.data.clone();
         sm.snapshot = Some((meta.clone(), data.clone()));
         Ok(SnapshotOf::<C, SmData> { meta, snapshot: data })
@@ -158,12 +149,7 @@ impl RaftStateMachine<C> for MemStateMachine {
     type SnapshotBuilder = Self;
 
     async fn applied_state(&mut self) -> Result<AppliedState<C>, io::Error> {
-        let sm = self.0.lock().unwrap();
-        let last_applied = sm.data.last_applied.map(|log_id| AtLogPositionOf::<C, ()>::new(log_id, ()));
-        Ok(AppliedState {
-            last_applied,
-            last_membership: sm.data.last_membership.clone().try_into_entry(Default::default())?,
-        })
+        Ok(self.0.lock().unwrap().data.clone())
     }
 
     async fn apply<S>(&mut self, mut entries: S) -> Result<(), io::Error>
@@ -171,9 +157,9 @@ impl RaftStateMachine<C> for MemStateMachine {
         while let Some((entry, responder)) = entries.try_next().await? {
             {
                 let mut sm = self.0.lock().unwrap();
-                sm.data.last_applied = Some(entry.log_id());
+                sm.data.last_applied = Some(AtLogPositionOf::<C, ()>::new(entry.log_id(), ()));
                 if let Some(membership) = entry.get_membership() {
-                    sm.data.last_membership = StoredMembershipOf::<C>::new(Some(entry.log_id()), membership);
+                    sm.data.last_membership = Some(AtLogPositionOf::<C, _>::new(entry.log_id(), membership));
                 }
             }
             if let Some(responder) = responder {

@@ -33,11 +33,13 @@ writes of both.
 **Storage structure**: three keyspaces of one fjall database.
 
 - `sm_data`: every application key, mapped to its JSON-encoded `VersionedValue`
-- `sm_meta`: the last applied log id and the last applied membership
+- `sm_meta`: the last applied log and membership as JSON-encoded `AtLogPosition` values
 - `sm_snapshot`: the metadata and the data of the current snapshot
 
-**Applying entries**: `apply()` writes the values it sets and the last applied log id in one
-atomic batch, and syncs the batch before sending responses. `applied_state()` therefore never
+The example does not migrate databases written with the old split metadata fields.
+
+**Applying entries**: `apply()` writes application values and applied positions in one atomic
+batch, and syncs the batch before sending responses. `applied_state()` therefore never
 reports an entry whose effect a crash could lose, and Openraft re-applies only the entries after
 it.
 

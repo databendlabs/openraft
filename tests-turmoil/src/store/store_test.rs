@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use openraft::EntryPayload;
+use openraft::alias::AtLogPositionOf;
 use openraft::storage::IOFlushed;
 use openraft::storage::RaftLogReader;
 use openraft::storage::RaftLogStorage;
@@ -199,14 +200,17 @@ async fn install_snapshot_checks_metadata_before_replacing_state() {
 
     tracing::info!(meta = ?incoming.meta, "Reject each metadata mismatch without replacing the selected state");
     {
-        let wrong_log_id = SnapshotMeta {
-            last_log_id: Some(log_id(3)),
-            ..incoming.meta.clone()
-        };
-        let wrong_membership = SnapshotMeta {
-            last_membership: StoredMembership::new(Some(log_id(1)), majority_membership(vec![[2].into()], vec![])),
-            ..incoming.meta.clone()
-        };
+        let wrong_log_id = SnapshotMeta::new(
+            Some(AtLogPositionOf::<TypeConfig, ()>::new(log_id(3), ())),
+            incoming.meta.last_membership().cloned(),
+        );
+        let wrong_membership = SnapshotMeta::new(
+            incoming.meta.last_log().cloned(),
+            Some(AtLogPositionOf::<TypeConfig, _>::new(
+                log_id(1),
+                majority_membership(vec![[2].into()], vec![]),
+            )),
+        );
         for meta in [wrong_log_id, wrong_membership] {
             let err = target.install_snapshot(&meta, incoming.snapshot.clone()).await.unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidData, "metadata: {meta:?}");
