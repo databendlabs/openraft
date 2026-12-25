@@ -4,14 +4,16 @@ use openraft_macros::since;
 
 /// The default [`RaftTypeConfig::Timestamp`], for a config whose entries carry no timestamp.
 ///
-/// It holds no time, takes no space, and displays as `-`. The [`SnapshotMeta`] of such a config
-/// writes no `last_timestamp`, so its serialized form stays as it was before 0.10.3.
+/// It holds no time, takes no space, and displays as `-`. An [`Entry`] and the [`SnapshotMeta`] of
+/// such a config write no timestamp, so their serialized forms stay as they were before 0.10.3.
 ///
 /// With the `serde` feature, it is written as a unit. A human-readable format, such as JSON or
-/// RON, reads any value as `NoTimestamp`, so a node without timestamps reads the `SnapshotMeta`
-/// of a node with them, as 0.10.2 did by ignoring `last_timestamp`. A binary format reads a unit.
+/// RON, reads any value as `NoTimestamp`, so a node without timestamps reads the entries and the
+/// `SnapshotMeta` of a node with them, as 0.10.2 did by ignoring `last_timestamp`. A binary format
+/// reads a unit.
 ///
 /// [`RaftTypeConfig::Timestamp`]: crate::RaftTypeConfig::Timestamp
+/// [`Entry`]: crate::impls::Entry
 /// [`SnapshotMeta`]: crate::storage::SnapshotMeta
 #[since(version = "0.10.3")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -56,6 +58,17 @@ impl fmt::Display for NoTimestamp {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "-")
     }
+}
+
+/// Returns whether `T` is [`NoTimestamp`], for `skip_serializing_if`.
+///
+/// It checks the type, not the value: a record of a config with timestamps holds the timestamp
+/// field even when it is the default, as a positional format without field counts, such as
+/// bincode, requires.
+#[cfg(feature = "serde")]
+pub(crate) fn is_no_timestamp<T>(_: &T) -> bool
+where T: 'static {
+    std::any::TypeId::of::<T>() == std::any::TypeId::of::<NoTimestamp>()
 }
 
 #[cfg(test)]

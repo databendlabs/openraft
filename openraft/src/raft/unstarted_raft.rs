@@ -10,7 +10,6 @@ use crate::engine::EntryStamper;
 use crate::engine::Stamper;
 use crate::storage::RaftStateMachine;
 use crate::timestamp::TimestampSource;
-use crate::timestamp::Timestamped;
 use crate::type_config::alias::TimestampOf;
 
 /// Holds the stamper that [`UnstartedRaft::with_timestamp_source()`] creates, until the start
@@ -86,10 +85,10 @@ where
     ///
     /// The leader calls [`TimestampSource::now()`] for the first entry of each batch it appends,
     /// and [`TimestampSource::next()`] of the previous timestamp for each later entry: client
-    /// writes, membership changes and the blank entry of a new leader. It stores each result with
-    /// [`Timestamped::set_timestamp()`]. `now()` receives the greatest timestamp this node knows of
-    /// in its log and must not return less, so a new leader whose clock is behind continues from
-    /// the time of the previous leader.
+    /// writes, membership changes and the blank entry of a new leader. It stores each result in
+    /// [`Entry::timestamp`](crate::impls::Entry::timestamp). `now()` receives the greatest timestamp
+    /// this node knows of in its log and must not return less, so a new leader whose clock is
+    /// behind continues from the time of the previous leader.
     ///
     /// A second call replaces the source. A node that [`Raft::new()`] starts has no source, and
     /// its entries carry no timestamp. To start stamping on a running cluster, whose log store,
@@ -104,9 +103,9 @@ where
     ///     .run();
     /// ```
     ///
-    /// The payload of the config must store a timestamp of the config's
-    /// [`Timestamp`](RaftTypeConfig::Timestamp) type. With the default
-    /// [`EntryPayload`](crate::impls::EntryPayload), which stores none, the call does not compile:
+    /// The source returns timestamps of the config's [`Timestamp`](RaftTypeConfig::Timestamp) type.
+    /// With the default [`NoTimestamp`](crate::impls::NoTimestamp), a source of `u64` timestamps does
+    /// not compile; declare `Timestamp = u64`:
     ///
     /// ```compile_fail,E0277
     /// use openraft::UnstartedRaft;
@@ -132,34 +131,9 @@ where
     ///     unstarted.with_timestamp_source(Clock)
     /// }
     /// ```
-    ///
-    /// Nor does it compile when the payload stores `u64` timestamps but the config keeps the
-    /// default [`NoTimestamp`](crate::impls::NoTimestamp); declare `Timestamp = u64` as well:
-    ///
-    /// ```compile_fail,E0271
-    /// use openraft::RaftTypeConfig;
-    /// use openraft::UnstartedRaft;
-    /// use openraft::impls::NoTimestamp;
-    /// use openraft::storage::RaftStateMachine;
-    /// use openraft::timestamp::TimestampSource;
-    /// use openraft::timestamp::Timestamped;
-    ///
-    /// fn install<C, SM, S>(unstarted: UnstartedRaft<C, SM>, source: S) -> UnstartedRaft<C, SM>
-    /// where
-    ///     C: RaftTypeConfig<Timestamp = NoTimestamp>,
-    ///     C::Payload: Timestamped<Timestamp = u64>,
-    ///     SM: RaftStateMachine<C>,
-    ///     S: TimestampSource<NoTimestamp>,
-    /// {
-    ///     unstarted.with_timestamp_source(source)
-    /// }
-    /// ```
     #[since(version = "0.10.3")]
     pub fn with_timestamp_source<S>(self, source: S) -> Self
-    where
-        C::Payload: Timestamped<Timestamp = TimestampOf<C>>,
-        S: TimestampSource<TimestampOf<C>>,
-    {
+    where S: TimestampSource<TimestampOf<C>> {
         let stamper: Box<dyn EntryStamper<C>> = Box::new(Stamper::<C, S>::new(source));
         *self.stamper_slot.lock().unwrap() = Some(stamper);
         self

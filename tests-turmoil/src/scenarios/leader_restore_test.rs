@@ -136,6 +136,7 @@ fn leader_restart_preserves_entry_identity(restore: bool) {
             let expected = Entry {
                 log_id,
                 payload: EntryPayload::Normal(request),
+                timestamp: Default::default(),
             };
             assert_eq!(entries, vec![expected.clone()]);
             expected

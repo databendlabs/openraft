@@ -25,7 +25,6 @@ use openraft::raft::VoteResponse;
 use openraft::storage::RaftLogStorageExt;
 use openraft::testing::log_id;
 use openraft::timestamp::TimestampSource;
-use openraft::timestamp::Timestamped;
 
 use crate::fixtures::custom_membership::log_store::LogStore;
 use crate::fixtures::custom_membership::network::ClientRecord;
@@ -101,7 +100,6 @@ where
     where
         StorageError<C>: Send + Sync,
         Fatal<C>: Send + Sync,
-        C::Payload: Timestamped<Timestamp = TimestampOf<C>>,
         S: TimestampSource<TimestampOf<C>>,
     {
         let node_ids = sources.keys().copied().collect::<Vec<_>>();
@@ -188,7 +186,6 @@ where
     where
         StorageError<C>: Send + Sync,
         Fatal<C>: Send + Sync,
-        C::Payload: Timestamped<Timestamp = TimestampOf<C>>,
         S: TimestampSource<TimestampOf<C>>,
     {
         let raft = self.raft(node_id);

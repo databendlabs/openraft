@@ -22,6 +22,7 @@ fn entry() -> Entry {
             key: "key".to_string(),
             value: "before".to_string(),
         }),
+        timestamp: Default::default(),
     }
 }
 
@@ -138,6 +139,7 @@ fn every_request_field_is_part_of_identity() {
         let second = Entry {
             log_id: first.log_id,
             payload: EntryPayload::Normal(request),
+            timestamp: Default::default(),
         };
         history.record(2, &second);
         let expected = format!(

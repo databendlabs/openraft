@@ -65,6 +65,7 @@ impl TryFrom<pb::Entry> for Entry {
         Ok(Entry {
             log_id: LogId::new(entry.term, entry.index),
             payload,
+            timestamp: Default::default(),
         })
     }
 }

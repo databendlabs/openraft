@@ -77,6 +77,7 @@ async fn issue_2167_leader_restore_reuses_log_id() -> anyhow::Result<()> {
                 serial: 0,
                 status: "lost".to_string(),
             }),
+            timestamp: Default::default(),
         }])
         .await?;
     }

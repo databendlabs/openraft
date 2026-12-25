@@ -4,25 +4,23 @@
 //! [`NoTimestamp`], and [`SnapshotMeta`] records the greatest timestamp of the entries a snapshot
 //! includes.
 //!
-//! A payload type that implements [`Timestamped`] stores a timestamp of a type that implements
-//! [`RaftTimestamp`], such as `u64` milliseconds. The trait is optional: the default
-//! [`EntryPayload`] stores no timestamp. An [`Entry`] stores its timestamp in its payload.
+//! Each [`Entry`] holds a timestamp of that type, which implements [`RaftTimestamp`], such as
+//! `u64` milliseconds, in its `timestamp` field. With `NoTimestamp`, the field holds nothing.
 //!
 //! A node stamps the entries it appends as leader once a [`TimestampSource`] is installed with
 //! [`UnstartedRaft::with_timestamp_source()`].
 //!
 //! [`RaftTypeConfig::Timestamp`]: crate::RaftTypeConfig::Timestamp
 //! [`SnapshotMeta`]: crate::storage::SnapshotMeta
-//! [`EntryPayload`]: crate::impls::EntryPayload
 //! [`Entry`]: crate::impls::Entry
 //! [`UnstartedRaft::with_timestamp_source()`]: crate::UnstartedRaft::with_timestamp_source
 
 mod no_timestamp;
 mod raft_timestamp;
 mod timestamp_source;
-mod timestamped;
 
 pub use no_timestamp::NoTimestamp;
+#[cfg(feature = "serde")]
+pub(crate) use no_timestamp::is_no_timestamp;
 pub use raft_timestamp::RaftTimestamp;
 pub use timestamp_source::TimestampSource;
-pub use timestamped::Timestamped;

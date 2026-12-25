@@ -4,16 +4,13 @@ use std::marker::PhantomData;
 use crate::RaftTypeConfig;
 use crate::engine::EntryStamper;
 use crate::timestamp::TimestampSource;
-use crate::timestamp::Timestamped;
 use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::SnapshotMetaOf;
 use crate::type_config::alias::TimestampOf;
 
 /// Stamps entries with the timestamps of a [`TimestampSource`].
 pub(crate) struct Stamper<C, S>
-where
-    C: RaftTypeConfig,
-    C::Payload: Timestamped<Timestamp = TimestampOf<C>>,
+where C: RaftTypeConfig
 {
     source: S,
 
@@ -25,9 +22,7 @@ where
 }
 
 impl<C, S> Stamper<C, S>
-where
-    C: RaftTypeConfig,
-    C::Payload: Timestamped<Timestamp = TimestampOf<C>>,
+where C: RaftTypeConfig
 {
     pub(crate) fn new(source: S) -> Self {
         Self {
@@ -39,16 +34,14 @@ where
 
     /// Store `timestamp` in `entry`, and set `last` to it.
     fn store(&mut self, entry: &mut EntryOf<C>, timestamp: TimestampOf<C>) {
-        entry.payload.set_timestamp(timestamp.clone());
+        entry.timestamp = timestamp.clone();
         self.last = timestamp;
     }
 }
 
 /// Written by hand, because `S` need not implement `Debug`.
 impl<C, S> fmt::Debug for Stamper<C, S>
-where
-    C: RaftTypeConfig,
-    C::Payload: Timestamped<Timestamp = TimestampOf<C>>,
+where C: RaftTypeConfig
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Stamper").field("last", &self.last).finish_non_exhaustive()
@@ -58,7 +51,6 @@ where
 impl<C, S> EntryStamper<C> for Stamper<C, S>
 where
     C: RaftTypeConfig,
-    C::Payload: Timestamped<Timestamp = TimestampOf<C>>,
     S: TimestampSource<TimestampOf<C>>,
 {
     fn stamp_first(&mut self, entry: &mut EntryOf<C>) {
@@ -87,7 +79,7 @@ where
     }
 
     fn observe(&mut self, entry: &EntryOf<C>) {
-        raise(&mut self.last, entry.payload.get_timestamp());
+        raise(&mut self.last, entry.timestamp.clone());
     }
 
     fn observe_snapshot(&mut self, meta: &SnapshotMetaOf<C>) {
@@ -95,16 +87,16 @@ where
     }
 
     fn assert_ascending(&self, entries: &[EntryOf<C>]) {
-        // Reading a timestamp clones it, so release builds skip the loop.
+        // Release builds check nothing.
         if !cfg!(debug_assertions) {
             return;
         }
 
         let unset = TimestampOf::<C>::default();
         for pair in entries.windows(2) {
-            let prev = pair[0].payload.get_timestamp();
-            let timestamp = pair[1].payload.get_timestamp();
-            if prev == unset || timestamp == unset {
+            let prev = &pair[0].timestamp;
+            let timestamp = &pair[1].timestamp;
+            if *prev == unset || *timestamp == unset {
                 continue;
             }
             assert!(

@@ -70,6 +70,7 @@ async fn conflict_with_empty_entries() -> Result<()> {
                     serial: 1,
                     status: "bar".to_string(),
                 }),
+                timestamp: Default::default(),
             },
         ],
         leader_commit: Some(log_id(1, 0, 5)),

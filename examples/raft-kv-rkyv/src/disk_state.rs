@@ -109,6 +109,7 @@ mod tests {
             state.entries.insert(index, Entry {
                 log_id: id(index),
                 payload: Payload::Blank,
+                timestamp: Default::default(),
             });
         }
         state.encode()

@@ -41,6 +41,7 @@ async fn restart_with_joint_membership() -> Result<()> {
             .blocking_append([Entry {
                 log_id: joint_id,
                 payload: EntryPayload::Membership(joint.clone()),
+                timestamp: Default::default(),
             }])
             .await?;
 

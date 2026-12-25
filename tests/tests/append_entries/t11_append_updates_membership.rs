@@ -48,11 +48,13 @@ async fn append_updates_membership() -> Result<()> {
                 Entry {
                     log_id: log_id(1, 0, 2),
                     payload: EntryPayload::Membership(Membership::new_with_defaults(vec![btreeset! {1,2}], [])),
+                    timestamp: Default::default(),
                 },
                 blank_ent::<openraft_memstore::TypeConfig>(1, 0, 3),
                 Entry {
                     log_id: log_id(1, 0, 4),
                     payload: EntryPayload::Membership(Membership::new_with_defaults(vec![btreeset! {1,2,3,4}], [])),
+                    timestamp: Default::default(),
                 },
                 blank_ent::<openraft_memstore::TypeConfig>(1, 0, 5),
             ],

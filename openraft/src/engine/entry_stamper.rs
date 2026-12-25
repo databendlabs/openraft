@@ -7,9 +7,8 @@ use crate::type_config::alias::SnapshotMetaOf;
 
 /// Stamps the entries that the Engine appends, and tracks the greatest timestamp in the log.
 ///
-/// The Engine holds it as `Box<dyn EntryStamper<C>>`. No method needs
-/// `C::Payload: Timestamped`, so the Engine calls it without that bound: [`Stamper`], which
-/// implements it, is created where the bound holds.
+/// The Engine holds it as `Box<dyn EntryStamper<C>>`, so that it does not depend on the type of
+/// the timestamp source of [`Stamper`], which implements it.
 ///
 /// [`Stamper`]: crate::engine::Stamper
 pub(crate) trait EntryStamper<C>
@@ -36,7 +35,7 @@ where
     /// In debug builds, panic if an entry of `entries`, a batch that this node received, has a
     /// timestamp less than that of the entry before it, when neither is the default.
     ///
-    /// An entry without a timestamp, which returns the default, ends the comparison: a leader
+    /// An entry without a timestamp, which holds the default, ends the comparison: a leader
     /// without a source wrote it, and a node that restarts on a log ending in such an entry no
     /// longer knows `last`. Release builds check nothing.
     fn assert_ascending(&self, entries: &[EntryOf<C>]);

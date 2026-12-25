@@ -36,6 +36,7 @@ fn blank(index: u64) -> Entry {
     Entry {
         log_id: log_id(index),
         payload: EntryPayload::Blank,
+        timestamp: Default::default(),
     }
 }
 
@@ -179,6 +180,7 @@ async fn install_snapshot_checks_metadata_before_replacing_state() {
             Entry {
                 log_id: log_id(1),
                 payload: EntryPayload::Membership(majority_membership(vec![[1].into()], vec![])),
+                timestamp: Default::default(),
             },
             Entry {
                 log_id: log_id(2),
@@ -188,6 +190,7 @@ async fn install_snapshot_checks_metadata_before_replacing_state() {
                     key: "key".into(),
                     value: "value".into(),
                 }),
+                timestamp: Default::default(),
             },
         ];
         source.apply(futures::stream::iter(entries.map(|entry| Ok((entry, None))))).await.unwrap();

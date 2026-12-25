@@ -790,6 +790,7 @@ async fn committed_on_quorum_excludes_unflushed_entries() {
         let entry = Entry {
             log_id,
             payload: EntryPayload::Blank,
+            timestamp: Default::default(),
         };
         let (tx, rx) = TypeConfig::oneshot();
         let callback = IOFlushed::signal(tx);
@@ -1031,6 +1032,7 @@ async fn commit_index_can_recover_from_its_durable_prefix() {
             .map(|index| Entry {
                 log_id: log_id(1, 1, index),
                 payload: EntryPayload::Blank,
+                timestamp: Default::default(),
             })
             .collect();
         let (tx, rx) = TypeConfig::oneshot();
@@ -1052,6 +1054,7 @@ async fn commit_index_can_recover_from_its_durable_prefix() {
             .map(|index| Entry {
                 log_id: log_id(1, 1, index),
                 payload: EntryPayload::Blank,
+                timestamp: Default::default(),
             })
             .collect();
         let appended = store.append(entries, IOFlushed::noop()).await;
