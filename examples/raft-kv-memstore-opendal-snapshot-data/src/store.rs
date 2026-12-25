@@ -10,9 +10,11 @@ use opendal::Operator;
 use openraft::OptionalSend;
 use openraft::RaftSnapshotBuilder;
 use openraft::alias::AtLogPositionOf;
+use openraft::alias::MembershipOf;
 use openraft::storage::AppliedState;
 use openraft::storage::EntryResponder;
 use openraft::storage::RaftStateMachine;
+use openraft::testing::unstamped_snapshot_fields;
 use serde::Deserialize;
 use serde::Serialize;
 
@@ -35,11 +37,17 @@ pub struct StoredSnapshot {
 /// Note that we are using `serde` to serialize the
 /// `data`, which has a implementation to be serialized. Note that for this test we set both the key
 /// and value as String, but you could set any type of value that has the serialization impl.
+#[openraft::macros::since(
+    version = "0.10.3",
+    change = "stores the applied log and membership as `AtLogPosition` values"
+)]
 #[derive(Serialize, Deserialize, Debug, Default, Clone)]
 pub struct StateMachineData {
-    pub last_applied: Option<LogId>,
+    #[serde(default, with = "unstamped_snapshot_fields::log_id")]
+    pub last_applied: Option<AtLogPositionOf<TypeConfig, ()>>,
 
-    pub last_membership: StoredMembership,
+    #[serde(with = "unstamped_snapshot_fields::membership")]
+    pub last_membership: Option<AtLogPositionOf<TypeConfig, MembershipOf<TypeConfig>>>,
 
     /// Application data.
     pub data: BTreeMap<String, types_kv::VersionedValue>,
@@ -73,23 +81,13 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<StateMachineStore> {
 
     #[tracing::instrument(level = "trace", skip(self))]
     async fn build_snapshot(&mut self) -> Result<Snapshot, io::Error> {
-        let data;
-        let last_applied_log;
-        let last_membership;
-
-        {
-            // Serialize the data of the state machine.
-            let state_machine = self.state_machine.lock().await.clone();
-
-            last_applied_log = state_machine.last_applied;
-            last_membership = state_machine.last_membership.clone();
-            data = state_machine;
-        }
+        let data = self.state_machine.lock().await.clone();
+        let meta = SnapshotMeta::new(data.last_applied.clone(), data.last_membership.clone());
 
         // Generate a unique path to store the snapshot at.
         // Users can design their own logic for this like using uuid.
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let snapshot_filename = if let Some(last) = last_applied_log {
+        let snapshot_filename = if let Some(last) = meta.last_log_id() {
             format!("{}-{}-{}", last.committed_leader_id(), last.index(), nanos)
         } else {
             format!("--{}", nanos)
@@ -101,12 +99,6 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<StateMachineStore> {
             .await
             .map_err(|e| storage_error("write", &snapshot_filename, e))?;
 
-        let meta = SnapshotMeta {
-            last_log_id: last_applied_log,
-            last_membership,
-            last_timestamp: Default::default(),
-        };
-
         let snapshot = StoredSnapshot {
             meta: meta.clone(),
             data: snapshot_filename.clone(),
@@ -115,7 +107,10 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<StateMachineStore> {
         {
             let mut current_snapshot = self.current_snapshot.lock().unwrap();
             // A newer snapshot may have been installed while this upload was in flight.
-            if current_snapshot.as_ref().is_none_or(|current| current.meta.last_log_id < meta.last_log_id) {
+            if current_snapshot
+                .as_ref()
+                .is_none_or(|current| current.meta.last_log_id().cloned() < meta.last_log_id().cloned())
+            {
                 *current_snapshot = Some(snapshot);
             }
         }
@@ -134,11 +129,9 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
 
     async fn applied_state(&mut self) -> Result<AppliedState<TypeConfig>, io::Error> {
         let state_machine = self.state_machine.lock().await;
-        let last_applied = state_machine.last_applied.map(|log_id| AtLogPositionOf::<TypeConfig, ()>::new(log_id, ()));
-        let last_membership = state_machine.last_membership.clone().try_into_entry(Default::default())?;
         Ok(AppliedState {
-            last_applied,
-            last_membership,
+            last_applied: state_machine.last_applied.clone(),
+            last_membership: state_machine.last_membership.clone(),
         })
     }
 
@@ -151,7 +144,7 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
             tracing::debug!(%entry.log_id, "replicate to sm");
 
             let version = entry.log_id.index();
-            sm.last_applied = Some(entry.log_id);
+            sm.last_applied = Some(AtLogPositionOf::<TypeConfig, ()>::new(entry.log_id, ()));
 
             let response = match entry.payload {
                 EntryPayload::Blank => types_kv::Response::none(),
@@ -181,8 +174,8 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
                         }
                     }
                 },
-                EntryPayload::Membership(ref mem) => {
-                    sm.last_membership = StoredMembership::new(Some(entry.log_id), mem.clone());
+                EntryPayload::Membership(mem) => {
+                    sm.last_membership = Some(AtLogPositionOf::<TypeConfig, _>::new(entry.log_id, mem));
                     types_kv::Response::none()
                 }
             };
@@ -260,18 +253,22 @@ fn storage_error(operation: &str, path: &str, err: opendal::Error) -> io::Error 
 /// metadata disagree would make `applied_state()` and `get_current_snapshot()` describe different
 /// states.
 fn check_snapshot_meta(path: &str, state: &StateMachineData, meta: &SnapshotMeta) -> Result<(), io::Error> {
-    if state.last_applied != meta.last_log_id {
+    if state.last_applied.as_ref() != meta.last_log() {
         let message = format!(
             "snapshot object {} is applied through {:?}, but its metadata states {:?}",
-            path, state.last_applied, meta.last_log_id
+            path,
+            state.last_applied.as_ref().map(|position| &position.log_id),
+            meta.last_log_id()
         );
         return Err(io::Error::new(io::ErrorKind::InvalidData, message));
     }
 
-    if state.last_membership != meta.last_membership {
+    if state.last_membership.as_ref() != meta.last_membership() {
         let message = format!(
-            "snapshot object {} stores membership {}, but its metadata states {}",
-            path, state.last_membership, meta.last_membership
+            "snapshot object {} stores membership {:?}, but its metadata states {:?}",
+            path,
+            state.last_membership,
+            meta.last_membership()
         );
         return Err(io::Error::new(io::ErrorKind::InvalidData, message));
     }
@@ -286,6 +283,7 @@ mod tests {
 
     use maplit::btreeset;
     use opendal::Operator;
+    use openraft::alias::AtLogPositionOf;
     use openraft::storage::RaftStateMachine;
     use openraft::testing::log_id;
     use openraft::type_config::TypeConfigExt;
@@ -296,15 +294,14 @@ mod tests {
     use crate::encode;
     use crate::typ::Membership;
     use crate::typ::SnapshotMeta;
-    use crate::typ::StoredMembership;
 
     /// Upload to `path` the JSON image of a state that has applied the logs through `index`, and
     /// return the snapshot metadata that describes it.
     async fn upload_image(op: &Operator, path: &str, index: u64, value: &str) -> SnapshotMeta {
         let last_log_id = log_id::<TypeConfig>(1, 1, index);
         let state = StateMachineData {
-            last_applied: Some(last_log_id),
-            last_membership: StoredMembership::default(),
+            last_applied: Some(AtLogPositionOf::<TypeConfig, ()>::new(last_log_id, ())),
+            last_membership: None,
             data: [("key".to_string(), types_kv::VersionedValue {
                 value: value.to_string(),
                 version: index,
@@ -313,11 +310,7 @@ mod tests {
         };
         op.write(path, encode(&state)).await.unwrap();
 
-        SnapshotMeta {
-            last_log_id: Some(last_log_id),
-            last_membership: StoredMembership::default(),
-            last_timestamp: Default::default(),
-        }
+        SnapshotMeta::new(state.last_applied, state.last_membership)
     }
 
     /// An installation whose object is missing, is not a state image, or disagrees with the
@@ -349,22 +342,25 @@ mod tests {
                 (
                     "an image applied through 20 with metadata applied through 21",
                     "at-20",
-                    SnapshotMeta {
-                        last_log_id: Some(log_id::<TypeConfig>(1, 1, 21)),
-                        ..meta_20.clone()
-                    },
+                    SnapshotMeta::new(
+                        Some(AtLogPositionOf::<TypeConfig, ()>::new(
+                            log_id::<TypeConfig>(1, 1, 21),
+                            (),
+                        )),
+                        meta_20.last_membership().cloned(),
+                    ),
                     io::ErrorKind::InvalidData,
                 ),
                 (
                     "an image with metadata of another membership config",
                     "at-20",
-                    SnapshotMeta {
-                        last_membership: StoredMembership::new(
-                            None,
+                    SnapshotMeta::new(
+                        meta_20.last_log().cloned(),
+                        Some(AtLogPositionOf::<TypeConfig, _>::new(
+                            log_id::<TypeConfig>(1, 1, 1),
                             Membership::new_with_defaults(vec![btreeset! {1, 2, 3}], []),
-                        ),
-                        ..meta_20.clone()
-                    },
+                        )),
+                    ),
                     io::ErrorKind::InvalidData,
                 ),
             ];
@@ -377,11 +373,8 @@ mod tests {
                     assert!(err.to_string().contains(path), "{desc}: {err}");
 
                     let applied = sm.applied_state().await.unwrap();
-                    assert_eq!(meta_10.last_log_id, applied.last_applied.map(|entry| entry.log_id));
-                    assert_eq!(
-                        meta_10.last_membership.clone().try_into_entry(Default::default()).unwrap(),
-                        applied.last_membership
-                    );
+                    assert_eq!(meta_10.last_log(), applied.last_applied.as_ref());
+                    assert_eq!(meta_10.last_membership(), applied.last_membership.as_ref());
                     assert_eq!(installed_10, sm.state_machine.lock().await.data);
 
                     let current = sm.get_current_snapshot().await.unwrap().unwrap();
@@ -395,11 +388,8 @@ mod tests {
                 sm.install_snapshot(&meta_20, "at-20".to_string()).await.unwrap();
 
                 let applied = sm.applied_state().await.unwrap();
-                assert_eq!(meta_20.last_log_id, applied.last_applied.map(|entry| entry.log_id));
-                assert_eq!(
-                    meta_20.last_membership.clone().try_into_entry(Default::default()).unwrap(),
-                    applied.last_membership
-                );
+                assert_eq!(meta_20.last_log(), applied.last_applied.as_ref());
+                assert_eq!(meta_20.last_membership(), applied.last_membership.as_ref());
 
                 let current = sm.get_current_snapshot().await.unwrap().unwrap();
                 assert_eq!(meta_20, current.meta);

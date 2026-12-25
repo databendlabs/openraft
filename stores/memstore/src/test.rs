@@ -4,6 +4,7 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use openraft::StorageError;
+use openraft::alias::AtLogPositionOf;
 use openraft::alias::SnapshotMetaOf;
 use openraft::alias::StoredMembershipOf;
 use openraft::impls::Membership;
@@ -39,19 +40,20 @@ pub fn test_mem_store() {
 
 /// Build the metadata and data of a snapshot whose state has applied the logs through `index`.
 fn snapshot_at(index: u64, status: &str) -> (SnapshotMetaOf<TypeConfig>, Vec<u8>) {
-    let last_log_id = Some(log_id::<TypeConfig>(1, 0, index));
-
     let mut state = MemStoreStateMachine {
-        last_applied_log: last_log_id,
+        last_applied_log: Some(AtLogPositionOf::<TypeConfig, ()>::new(
+            log_id::<TypeConfig>(1, 0, index),
+            (),
+        )),
+        last_membership: Some(AtLogPositionOf::<TypeConfig, _>::new(
+            log_id::<TypeConfig>(1, 0, 1),
+            Membership::new_with_defaults(vec![BTreeSet::from([0])], []),
+        )),
         ..Default::default()
     };
     state.client_status.insert("client".to_string(), status.to_string());
 
-    let meta = SnapshotMetaOf::<TypeConfig> {
-        last_log_id,
-        last_membership: state.last_membership.clone(),
-        last_timestamp: Default::default(),
-    };
+    let meta = SnapshotMetaOf::<TypeConfig>::new(state.last_applied_log.clone(), state.last_membership.clone());
     (meta, serde_json::to_vec(&state).unwrap())
 }
 
@@ -127,7 +129,7 @@ fn test_build_snapshot_before_install() {
         {
             let mut builder = sm.try_create_snapshot_builder(true).await.unwrap();
             let built = builder.build_snapshot().await.unwrap();
-            assert_eq!(Some(log_id::<TypeConfig>(1, 0, 15)), built.meta.last_log_id);
+            assert_eq!(Some(log_id::<TypeConfig>(1, 0, 15)), built.meta.last_log_id().cloned());
 
             let current = sm.get_current_snapshot().await.unwrap().unwrap();
             assert_eq!(built.meta, current.meta);
@@ -163,17 +165,19 @@ fn test_install_snapshot_rejects_invalid_data_and_mismatched_meta() {
             sm.install_snapshot(&meta_10, Cursor::new(data_10.clone())).await.unwrap();
         }
 
-        let other_leader = SnapshotMetaOf::<TypeConfig> {
-            last_log_id: Some(log_id::<TypeConfig>(2, 0, 20)),
-            ..meta_20.clone()
-        };
-        let other_voters = SnapshotMetaOf::<TypeConfig> {
-            last_membership: StoredMembershipOf::<TypeConfig>::new(
-                *meta_20.last_membership.log_id(),
+        let other_leader = SnapshotMetaOf::<TypeConfig>::from_applied_state(
+            Some(log_id::<TypeConfig>(2, 0, 20)),
+            meta_20.stored_membership(),
+        )
+        .unwrap();
+        let other_voters = SnapshotMetaOf::<TypeConfig>::from_applied_state(
+            meta_20.last_log_id().cloned(),
+            StoredMembershipOf::<TypeConfig>::new(
+                *meta_20.stored_membership().log_id(),
                 Membership::new_with_defaults(vec![BTreeSet::from([1])], []),
             ),
-            ..meta_20.clone()
-        };
+        )
+        .unwrap();
         let rejected = [
             ("bytes that are not UTF-8", meta_20.clone(), vec![0xff, 0xfe, 0xfd]),
             ("the last log ID of another leader", other_leader, data_20.clone()),

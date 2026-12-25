@@ -35,6 +35,7 @@ use openraft::storage::RaftLogReader;
 use openraft::storage::RaftLogStorage;
 use openraft::storage::RaftSnapshotBuilder;
 use openraft::storage::RaftStateMachine;
+use openraft::testing::unstamped_snapshot_fields;
 use rand::RngExt;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -63,12 +64,24 @@ pub struct ValueMeta {
 ///
 /// `data` is a `BTreeMap` (not `HashMap`) so snapshot bytes serialize in a
 /// deterministic order.
+#[openraft::macros::since(
+    version = "0.10.3",
+    change = "stores the applied log and membership as `AtLogPosition` values"
+)]
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StateMachineData {
-    pub last_applied: Option<LogId>,
-    pub last_membership: StoredMembership,
+    #[serde(default, with = "unstamped_snapshot_fields::log_id")]
+    pub last_applied: Option<AtLogPositionOf<TypeConfig, ()>>,
+    #[serde(with = "unstamped_snapshot_fields::membership")]
+    pub last_membership: Option<AtLogPositionOf<TypeConfig, Membership>>,
     /// Key-value store.
     pub data: BTreeMap<String, ValueMeta>,
+}
+
+impl StateMachineData {
+    pub(crate) fn last_applied_log_id(&self) -> Option<LogId> {
+        self.last_applied.as_ref().map(|position| position.log_id)
+    }
 }
 
 /// Everything a log store holds, as one copy: what a reader sees, or what is
@@ -531,11 +544,7 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<StateMachine> {
         let data = self.data.lock().unwrap();
         let snapshot_data = serde_json::to_vec(&*data).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
-        let meta = SnapshotMeta {
-            last_log_id: data.last_applied,
-            last_membership: data.last_membership.clone(),
-            last_timestamp: Default::default(),
-        };
+        let meta = SnapshotMeta::new(data.last_applied.clone(), data.last_membership.clone());
 
         *self.snapshot.lock().unwrap() = Some((meta.clone(), snapshot_data.clone()));
 
@@ -553,10 +562,9 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachine> {
 
     async fn applied_state(&mut self) -> Result<AppliedState<TypeConfig>, io::Error> {
         let data = self.data.lock().unwrap();
-        let last_applied = data.last_applied.map(|log_id| AtLogPositionOf::<TypeConfig, ()>::new(log_id, ()));
         Ok(AppliedState {
-            last_applied,
-            last_membership: data.last_membership.clone().try_into_entry(Default::default())?,
+            last_applied: data.last_applied.clone(),
+            last_membership: data.last_membership.clone(),
         })
     }
 
@@ -581,7 +589,7 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachine> {
         let mut data = self.data.lock().unwrap();
 
         for (entry, responder) in collected {
-            data.last_applied = Some(entry.log_id);
+            data.last_applied = Some(AtLogPositionOf::<TypeConfig, ()>::new(entry.log_id, ()));
 
             let response = match entry.payload {
                 EntryPayload::Blank => Response { prev: None },
@@ -593,8 +601,8 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachine> {
                     });
                     Response { prev }
                 }
-                EntryPayload::Membership(ref mem) => {
-                    data.last_membership = StoredMembership::new(Some(entry.log_id), mem.clone());
+                EntryPayload::Membership(mem) => {
+                    data.last_membership = Some(AtLogPositionOf::<TypeConfig, _>::new(entry.log_id, mem));
                     Response { prev: None }
                 }
             };
@@ -614,17 +622,19 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachine> {
     async fn install_snapshot(&mut self, meta: &SnapshotMeta, snapshot: SnapshotData) -> Result<(), io::Error> {
         let new_data: StateMachineData =
             serde_json::from_slice(snapshot.get_ref()).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        if new_data.last_applied != meta.last_log_id {
+        if new_data.last_applied.as_ref() != meta.last_log() {
             let message = format!(
                 "snapshot data is applied through {:?}, but its metadata states {:?}",
-                new_data.last_applied, meta.last_log_id
+                new_data.last_applied_log_id(),
+                meta.last_log_id()
             );
             return Err(io::Error::new(io::ErrorKind::InvalidData, message));
         }
-        if new_data.last_membership != meta.last_membership {
+        if new_data.last_membership.as_ref() != meta.last_membership() {
             let message = format!(
-                "snapshot data stores membership {}, but its metadata states {}",
-                new_data.last_membership, meta.last_membership
+                "snapshot data stores membership {:?}, but its metadata states {:?}",
+                new_data.last_membership,
+                meta.last_membership()
             );
             return Err(io::Error::new(io::ErrorKind::InvalidData, message));
         }

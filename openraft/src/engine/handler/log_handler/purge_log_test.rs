@@ -237,7 +237,8 @@ fn test_schedule_policy_based_purge_nothing_eligible() -> anyhow::Result<()> {
     let mut eng = eng();
     eng.config.purge_batch_size = 0;
     eng.config.max_in_snapshot_log_to_keep = 2;
-    eng.state.snapshot_meta.last_log_id = Some(log_id(2, 1, 4));
+    eng.state.snapshot_meta =
+        crate::storage::SnapshotMeta::from_applied_state(Some(log_id(2, 1, 4)), Default::default()).unwrap();
     let before = (*eng.state).clone();
 
     let mut lh = eng.log_handler();
@@ -256,7 +257,8 @@ fn test_schedule_policy_based_purge_keeps_a_higher_boundary() -> anyhow::Result<
     let mut eng = eng();
     eng.config.purge_batch_size = 0;
     eng.config.max_in_snapshot_log_to_keep = 0;
-    eng.state.snapshot_meta.last_log_id = Some(log_id(4, 1, 5));
+    eng.state.snapshot_meta =
+        crate::storage::SnapshotMeta::from_applied_state(Some(log_id(4, 1, 5)), Default::default()).unwrap();
     eng.state.purge_upto = Some(log_id(4, 1, 6));
     let before = (*eng.state).clone();
 
@@ -277,7 +279,8 @@ fn test_schedule_policy_based_purge() -> anyhow::Result<()> {
     let mut eng = eng();
     eng.config.purge_batch_size = 2;
     eng.config.max_in_snapshot_log_to_keep = 1;
-    eng.state.snapshot_meta.last_log_id = Some(log_id(4, 1, 5));
+    eng.state.snapshot_meta =
+        crate::storage::SnapshotMeta::from_applied_state(Some(log_id(4, 1, 5)), Default::default()).unwrap();
 
     let mut lh = eng.log_handler();
     lh.schedule_policy_based_purge();

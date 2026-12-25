@@ -21,7 +21,6 @@ use raft_kv_rocksdb::StateMachineStore;
 use raft_kv_rocksdb::TypeConfig;
 use raft_kv_rocksdb::example_config;
 use raft_kv_rocksdb::typ::ClientWriteResponse;
-use raft_kv_rocksdb::typ::LogId;
 use raft_kv_rocksdb::typ::Snapshot;
 use tokio::sync::oneshot;
 
@@ -126,7 +125,7 @@ impl Node {
 
     /// Purge the logs covered by a checkpoint before exercising snapshot replication.
     pub async fn purge(&self, snapshot: &Snapshot) -> anyhow::Result<()> {
-        let log_id = snapshot.meta.last_log_id.context("snapshot has a log id")?;
+        let log_id = snapshot.meta.last_log_id().cloned().context("snapshot has a log id")?;
         let index = log_id.index();
         let trigger = self.raft().trigger();
         trigger.purge_log(index).await?;

@@ -74,7 +74,7 @@ async fn stale_vote_with_newer_commit_does_not_apply_overwritten_entry() -> Resu
             .applied_index_at_least(Some(stale_log_id.index), "stale entry must stay unapplied")
             .await;
         let state = sm.get_state_machine().await;
-        assert_eq!(Some(prefix_end), state.last_applied_log);
+        assert_eq!(Some(prefix_end), state.last_applied_log_id());
         let expected_clients = HashMap::new();
         assert_eq!(expected_clients, state.client_status);
         expect_timeout(applied)?;
@@ -102,7 +102,7 @@ async fn stale_vote_with_newer_commit_does_not_apply_overwritten_entry() -> Resu
         assert_eq!(Ok(Some(later_commit)), response);
         router.wait(&FOLLOWER).applied_index(Some(later_commit.index), "canonical log applied").await?;
         let state = sm.get_state_machine().await;
-        assert_eq!(Some(later_commit), state.last_applied_log);
+        assert_eq!(Some(later_commit), state.last_applied_log_id());
         let expected_clients = HashMap::from([("y".to_string(), "request-1".to_string())]);
         assert_eq!(expected_clients, state.client_status);
     }

@@ -9,8 +9,8 @@ use openraft_macros::since;
 ///
 /// With the `serde` feature, it is written as a unit. A human-readable format, such as JSON or
 /// RON, reads any value as `NoTimestamp`, so a node without timestamps reads the entries and the
-/// `SnapshotMeta` of a node with them, as 0.10.2 did by ignoring `last_timestamp`. A binary format
-/// reads a unit.
+/// `SnapshotMeta` of a node with them, as 0.10.2 did by ignoring the timestamp fields. A binary
+/// format reads a unit.
 ///
 /// [`RaftTypeConfig::Timestamp`]: crate::RaftTypeConfig::Timestamp
 /// [`Entry`]: crate::impls::Entry

@@ -105,6 +105,7 @@ where C: RaftTypeConfig
         Ok(result)
     }
 
+    #[cfg(test)]
     fn get_meta(&self) -> io::Result<SnapshotMetaOf<C>> {
         self.check_not_fenced()?;
         read_meta::<C>(self.active.db())
@@ -136,18 +137,9 @@ where C: RaftTypeConfig<D = types_kv::Request, R = types_kv::Response, Payload =
 
     type SnapshotBuilder = RocksSnapshotBuilder<C>;
 
-    async fn applied_state(&mut self) -> Result<AppliedState<C>, io::Error> {
-        let meta = self.get_meta()?;
-        let last_applied = meta.last_log_id.map(|log_id| AtLogPositionOf::<C, ()> {
-            log_id,
-            payload: (),
-            timestamp: meta.last_timestamp,
-        });
-        let timestamp = read_timestamp::<C>(self.active.db(), "last_membership_timestamp")?;
-        Ok(AppliedState {
-            last_applied,
-            last_membership: meta.last_membership.try_into_entry(timestamp)?,
-        })
+    async fn applied_state(&mut self) -> io::Result<AppliedState<C>> {
+        self.check_not_fenced()?;
+        read_applied::<C>(self.active.db())
     }
 
     async fn apply<Strm>(&mut self, mut entries: Strm) -> Result<(), io::Error>
@@ -354,22 +346,34 @@ fn read_value(db: &DB, key: &str) -> io::Result<Option<types_kv::VersionedValue>
 
 fn read_meta<C>(db: &DB) -> io::Result<SnapshotMetaOf<C>>
 where C: RaftTypeConfig {
+    let applied = read_applied::<C>(db)?;
+    Ok(SnapshotMetaOf::<C>::new(applied.last_applied, applied.last_membership))
+}
+
+fn read_applied<C>(db: &DB) -> io::Result<AppliedState<C>>
+where C: RaftTypeConfig {
     let cf = column_family(db, "sm_meta")?;
     let last_log_id = db
         .get_cf(cf, "last_applied_log")
         .map_err(io::Error::other)?
         .map(|bytes| deserialize(&bytes))
         .transpose()?;
-    let last_membership = db
+    let last_membership: StoredMembershipOf<C> = db
         .get_cf(cf, "last_membership")
         .map_err(io::Error::other)?
         .map(|bytes| deserialize(&bytes))
         .transpose()?
         .unwrap_or_default();
-    Ok(SnapshotMetaOf::<C> {
-        last_log_id,
-        last_membership,
-        last_timestamp: read_timestamp::<C>(db, "last_timestamp")?,
+    let timestamp = read_timestamp::<C>(db, "last_timestamp")?;
+    let last_applied = last_log_id.map(|log_id| AtLogPositionOf::<C, ()> {
+        log_id,
+        payload: (),
+        timestamp,
+    });
+    let timestamp = read_timestamp::<C>(db, "last_membership_timestamp")?;
+    Ok(AppliedState {
+        last_applied,
+        last_membership: last_membership.try_into_entry(timestamp)?,
     })
 }
 

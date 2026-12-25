@@ -16,6 +16,7 @@ use maplit::btreeset;
 use openraft::BasicNode;
 use openraft::RaftNetworkFactory;
 use openraft::RaftSnapshotBuilder;
+use openraft::alias::AtLogPositionOf;
 use openraft::error::Infallible;
 use openraft::errors::RemoteError;
 use openraft::errors::ReplicationClosed;
@@ -49,7 +50,6 @@ use raft_kv_memstore_single_threaded::typ::RaftMetrics;
 use raft_kv_memstore_single_threaded::typ::Snapshot;
 use raft_kv_memstore_single_threaded::typ::SnapshotMeta;
 use raft_kv_memstore_single_threaded::typ::SnapshotResponse;
-use raft_kv_memstore_single_threaded::typ::StoredMembership;
 use raft_kv_memstore_single_threaded::typ::StreamingError;
 use raft_kv_memstore_single_threaded::typ::Vote;
 use tracing_subscriber::EnvFilter;
@@ -298,8 +298,8 @@ fn test_install_snapshot_metadata() {
             let log_id = LogId::new(leader_id, index);
             let membership = Membership::new_with_defaults(vec![btreeset![NodeId::new(voter)]], []);
             StateMachineData {
-                last_applied: Some(log_id),
-                last_membership: StoredMembership::new(Some(log_id), membership),
+                last_applied: Some(AtLogPositionOf::<TypeConfig, ()>::new(log_id, ())),
+                last_membership: Some(AtLogPositionOf::<TypeConfig, _>::new(log_id, membership)),
                 data: btreemap! {"key".to_string() => value.to_string()},
             }
         };
@@ -310,14 +310,8 @@ fn test_install_snapshot_metadata() {
             let snapshot = source.build_snapshot().await.unwrap();
             target.install_snapshot(&snapshot.meta, snapshot.snapshot.clone()).await.unwrap();
             let applied = target.applied_state().await.unwrap();
-            assert_eq!(
-                snapshot.meta.last_log_id,
-                applied.last_applied.map(|entry| entry.log_id)
-            );
-            assert_eq!(
-                snapshot.meta.last_membership.clone().try_into_entry(Default::default()).unwrap(),
-                applied.last_membership
-            );
+            assert_eq!(snapshot.meta.last_log(), applied.last_applied.as_ref());
+            assert_eq!(snapshot.meta.last_membership(), applied.last_membership.as_ref());
             assert_eq!("old", target.state_machine.borrow().data["key"]);
             snapshot
         };
@@ -327,17 +321,13 @@ fn test_install_snapshot_metadata() {
             *source.state_machine.borrow_mut() = state_at(2, 2, "new");
             source.build_snapshot().await.unwrap()
         };
-        let wrong_log_id = SnapshotMeta {
-            last_log_id: previous.meta.last_log_id,
-            ..incoming.meta.clone()
-        };
-        let wrong_membership = SnapshotMeta {
-            last_membership: StoredMembership::new(
-                incoming.meta.last_log_id,
-                previous.meta.last_membership.membership().clone(),
-            ),
-            ..incoming.meta.clone()
-        };
+        let wrong_log_id = SnapshotMeta::new(
+            previous.meta.last_log().cloned(),
+            incoming.meta.last_membership().cloned(),
+        );
+        let mut membership = incoming.meta.last_membership().unwrap().clone();
+        membership.payload = previous.meta.last_membership().unwrap().payload.clone();
+        let wrong_membership = SnapshotMeta::new(incoming.meta.last_log().cloned(), Some(membership));
 
         for (field, meta) in [("last_log_id", wrong_log_id), ("last_membership", wrong_membership)] {
             tracing::info!(field, "--- reject the mismatch without changing state or snapshot");
@@ -349,14 +339,8 @@ fn test_install_snapshot_metadata() {
                     "mismatched {field}"
                 );
                 let applied = target.applied_state().await.unwrap();
-                assert_eq!(
-                    previous.meta.last_log_id,
-                    applied.last_applied.map(|entry| entry.log_id)
-                );
-                assert_eq!(
-                    previous.meta.last_membership.clone().try_into_entry(Default::default()).unwrap(),
-                    applied.last_membership
-                );
+                assert_eq!(previous.meta.last_log(), applied.last_applied.as_ref());
+                assert_eq!(previous.meta.last_membership(), applied.last_membership.as_ref());
                 assert_eq!("old", target.state_machine.borrow().data["key"]);
                 let current = target.get_current_snapshot().await.unwrap().unwrap();
                 assert_eq!(previous.meta, current.meta);

@@ -4,7 +4,6 @@ use std::pin::Pin;
 use futures::Stream;
 use futures::StreamExt;
 use futures::channel::oneshot;
-use prost::Message;
 use tonic::Request;
 use tonic::Response;
 use tonic::Status;
@@ -13,7 +12,7 @@ use tracing::debug;
 
 use crate::protobuf as pb;
 use crate::protobuf::raft_service_server::RaftService;
-use crate::store::check_snapshot_meta;
+use crate::store::StateMachineData;
 use crate::typ::*;
 
 /// The largest encoded message, in bytes, that [`start_raft_app`] lets the Raft service decode.
@@ -167,16 +166,16 @@ impl RaftService for RaftServiceImpl {
                 .last_membership
                 .ok_or_else(|| Status::invalid_argument("Missing `last_membership` in snapshot meta"))?;
 
-            snapshot_meta = SnapshotMeta {
-                last_log_id: meta.last_log_id.map(|log_id| log_id.into()),
-                last_membership: StoredMembership::new(
+            snapshot_meta = SnapshotMeta::from_applied_state(
+                meta.last_log_id.map(|log_id| log_id.into()),
+                StoredMembership::new(
                     meta.last_membership_log_id.map(|x| x.into()),
                     Membership::try_from(last_membership).map_err(|e| {
                         Status::invalid_argument(format!("Invalid `last_membership` in snapshot meta: {}", e))
                     })?,
                 ),
-                last_timestamp: Default::default(),
-            };
+            )
+            .map_err(|e| Status::invalid_argument(e.to_string()))?;
         }
 
         // Collect snapshot data
@@ -190,12 +189,8 @@ impl RaftService for RaftServiceImpl {
 
         // Reject malformed snapshot data before Raft can change its vote or membership. The
         // store also validates the data for callers that do not go through this service.
-        {
-            let state = pb::StateMachineData::decode(snapshot_data_bytes.as_slice())
-                .map_err(|e| Status::invalid_argument(format!("Invalid snapshot data: {}", e)))?;
-            check_snapshot_meta(&state, &snapshot_meta)
-                .map_err(|e| Status::invalid_argument(format!("Invalid snapshot data: {}", e)))?;
-        }
+        StateMachineData::decode_snapshot(&snapshot_data_bytes, &snapshot_meta)
+            .map_err(|e| Status::invalid_argument(format!("Invalid snapshot data: {}", e)))?;
 
         let snapshot = Snapshot {
             meta: snapshot_meta,

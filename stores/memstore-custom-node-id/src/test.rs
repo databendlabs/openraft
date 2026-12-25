@@ -7,6 +7,7 @@ use std::sync::Arc;
 use futures::join;
 use futures::poll;
 use openraft::StorageError;
+use openraft::alias::AtLogPositionOf;
 use openraft::alias::SnapshotMetaOf;
 use openraft::alias::StoredMembershipOf;
 use openraft::impls::Membership;
@@ -51,17 +52,16 @@ fn install_snapshot_rejects_metadata_that_disagrees_with_the_data() {
         let snapshot_through = |index: u64| {
             let membership = Membership::new_with_defaults(vec![BTreeSet::from([NodeId(1), NodeId(2)])], []);
             let state = StateMachine {
-                last_applied_log: Some(log_id::<TypeConfig>(1, NodeId(1), index)),
-                last_membership: StoredMembershipOf::<TypeConfig>::new(
-                    Some(log_id::<TypeConfig>(1, NodeId(1), index - 1)),
+                last_applied_log: Some(AtLogPositionOf::<TypeConfig, ()>::new(
+                    log_id::<TypeConfig>(1, NodeId(1), index),
+                    (),
+                )),
+                last_membership: Some(AtLogPositionOf::<TypeConfig, _>::new(
+                    log_id::<TypeConfig>(1, NodeId(1), index - 1),
                     membership,
-                ),
+                )),
             };
-            let meta = SnapshotMetaOf::<TypeConfig> {
-                last_log_id: state.last_applied_log,
-                last_membership: state.last_membership.clone(),
-                last_timestamp: Default::default(),
-            };
+            let meta = SnapshotMetaOf::<TypeConfig>::new(state.last_applied_log.clone(), state.last_membership.clone());
             (meta, serde_json::to_vec(&state).unwrap())
         };
         let (meta_10, data_10) = snapshot_through(10);
@@ -72,17 +72,19 @@ fn install_snapshot_rejects_metadata_that_disagrees_with_the_data() {
             sm.install_snapshot(&meta_10, Cursor::new(data_10.clone())).await.unwrap();
         }
 
-        let other_leader = SnapshotMetaOf::<TypeConfig> {
-            last_log_id: Some(log_id::<TypeConfig>(2, NodeId(1), 20)),
-            ..meta_20.clone()
-        };
-        let other_voters = SnapshotMetaOf::<TypeConfig> {
-            last_membership: StoredMembershipOf::<TypeConfig>::new(
-                *meta_20.last_membership.log_id(),
+        let other_leader = SnapshotMetaOf::<TypeConfig>::from_applied_state(
+            Some(log_id::<TypeConfig>(2, NodeId(1), 20)),
+            meta_20.stored_membership(),
+        )
+        .unwrap();
+        let other_voters = SnapshotMetaOf::<TypeConfig>::from_applied_state(
+            meta_20.last_log_id().cloned(),
+            StoredMembershipOf::<TypeConfig>::new(
+                *meta_20.stored_membership().log_id(),
                 Membership::new_with_defaults(vec![BTreeSet::from([NodeId(1), NodeId(3)])], []),
             ),
-            ..meta_20.clone()
-        };
+        )
+        .unwrap();
         let mismatches = [
             ("a last log ID of another leader at index 20", other_leader),
             ("a membership of other voters stored at the same log ID", other_voters),
@@ -94,11 +96,8 @@ fn install_snapshot_rejects_metadata_that_disagrees_with_the_data() {
                 assert_eq!(io::ErrorKind::InvalidData, err.kind(), "{err}");
 
                 let applied = sm.applied_state().await.unwrap();
-                assert_eq!(meta_10.last_log_id, applied.last_applied.map(|entry| entry.log_id));
-                assert_eq!(
-                    meta_10.last_membership.clone().try_into_entry(Default::default()).unwrap(),
-                    applied.last_membership
-                );
+                assert_eq!(meta_10.last_log(), applied.last_applied.as_ref());
+                assert_eq!(meta_10.last_membership(), applied.last_membership.as_ref());
                 let current = sm.get_current_snapshot().await.unwrap().unwrap();
                 assert_eq!(meta_10, current.meta);
                 assert_eq!(&data_10, current.snapshot.get_ref());
@@ -110,11 +109,8 @@ fn install_snapshot_rejects_metadata_that_disagrees_with_the_data() {
             sm.install_snapshot(&meta_20, Cursor::new(data_20.clone())).await.unwrap();
 
             let applied = sm.applied_state().await.unwrap();
-            assert_eq!(meta_20.last_log_id, applied.last_applied.map(|entry| entry.log_id));
-            assert_eq!(
-                meta_20.last_membership.clone().try_into_entry(Default::default()).unwrap(),
-                applied.last_membership
-            );
+            assert_eq!(meta_20.last_log(), applied.last_applied.as_ref());
+            assert_eq!(meta_20.last_membership(), applied.last_membership.as_ref());
             let current = sm.get_current_snapshot().await.unwrap().unwrap();
             assert_eq!(meta_20, current.meta);
             assert_eq!(&data_20, current.snapshot.get_ref());

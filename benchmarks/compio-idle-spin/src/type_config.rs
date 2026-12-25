@@ -7,7 +7,6 @@ use openraft::alias::EntryPayloadOf;
 use openraft::alias::LogIdOf;
 use openraft::alias::SnapshotMetaOf;
 use openraft::alias::SnapshotOf;
-use openraft::alias::StoredMembershipOf;
 use openraft::alias::VoteOf;
 use openraft_rt_compio::CompioRuntime;
 
@@ -24,7 +23,6 @@ pub type LogId = LogIdOf<TypeConfig>;
 pub type Vote = VoteOf<TypeConfig>;
 pub type Entry = EntryOf<TypeConfig>;
 pub type EntryPayload = EntryPayloadOf<TypeConfig>;
-pub type StoredMembership = StoredMembershipOf<TypeConfig>;
 pub type SnapshotMeta = SnapshotMetaOf<TypeConfig>;
 pub type Snapshot = SnapshotOf<TypeConfig, SnapshotData>;
 pub type Raft = openraft::Raft<TypeConfig, std::rc::Rc<crate::state_machine::StateMachine>>;

@@ -21,7 +21,6 @@ use openraft::alias::EntryPayloadOf;
 use openraft::alias::MembershipOf;
 use openraft::alias::SnapshotMetaOf;
 use openraft::alias::SnapshotOf;
-use openraft::alias::StoredMembershipOf;
 use openraft::macros::since;
 use openraft::storage::AppliedState;
 use openraft::storage::EntryResponder;
@@ -217,15 +216,7 @@ where
         let data =
             serde_json::to_vec(&inner.state_machine).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
-        let meta = SnapshotMetaOf::<C> {
-            last_log_id: inner.last_applied_log.as_ref().map(|entry| entry.log_id.clone()),
-            last_membership: inner
-                .last_membership
-                .as_ref()
-                .map(|entry| StoredMembershipOf::<C>::new(Some(entry.log_id.clone()), entry.payload.clone()))
-                .unwrap_or_default(),
-            last_timestamp: inner.last_applied_log.as_ref().map(|entry| entry.timestamp.clone()).unwrap_or_default(),
-        };
+        let meta = SnapshotMetaOf::<C>::new(inner.last_applied_log.clone(), inner.last_membership.clone());
 
         let snapshot = StoredSnapshot {
             meta: meta.clone(),
@@ -315,16 +306,10 @@ where
         };
 
         let state_machine = StateMachineData::decode_snapshot(&new_snapshot.data)?;
-        let last_applied = meta.last_log_id.clone().map(|log_id| AtLogPositionOf::<C, ()> {
-            log_id,
-            payload: (),
-            timestamp: meta.last_timestamp.clone(),
-        });
-        let membership = meta.last_membership.clone().try_into_entry(Default::default())?;
 
         let mut inner = self.0.lock().await;
-        inner.last_applied_log = last_applied;
-        inner.last_membership = membership;
+        inner.last_applied_log = meta.last_log().cloned();
+        inner.last_membership = meta.last_membership().cloned();
         inner.state_machine = state_machine;
         inner.current_snapshot = Some(new_snapshot);
 
@@ -446,6 +431,47 @@ mod tests {
                 response: Response::new("a", 5),
             };
             assert_eq!(Some(&session), inner.state_machine.sessions.get(&7));
+        });
+    }
+
+    #[test]
+    fn snapshot_rebuild_preserves_log_time_and_membership_timestamp() {
+        openraft::declare_raft_types!(TsConfig: D = DedupRequest, R = Response, Timestamp = u64);
+
+        block_on(async {
+            let mut source = StateMachineStore::<TsConfig>::default();
+            let membership_id = log_id::<TsConfig>(1, 1, 1);
+            let last_id = log_id::<TsConfig>(1, 1, 3);
+
+            tracing::info!(%last_id, %membership_id, "Snapshot a membership and a later unstamped entry");
+            let snapshot = {
+                let mut membership = EntryOf::<TsConfig>::new_membership(membership_id, Default::default());
+                membership.timestamp = 750;
+                let mut write = EntryOf::<TsConfig>::new_normal(log_id::<TsConfig>(1, 1, 2), write(7, 1, "a"));
+                write.timestamp = 1_000;
+                let blank = EntryOf::<TsConfig>::new_blank(last_id);
+                source
+                    .apply(futures::stream::iter(
+                        [membership, write, blank].map(|entry| Ok((entry, None))),
+                    ))
+                    .await
+                    .unwrap();
+                let snapshot = source.build_snapshot().await.unwrap();
+                assert_eq!(Some(&last_id), snapshot.meta.last_log_id());
+                assert_eq!(1_000, snapshot.meta.last_log().unwrap().timestamp);
+                let membership = snapshot.meta.last_membership().unwrap();
+                assert_eq!(membership_id, membership.log_id);
+                assert_eq!(750, membership.timestamp);
+                snapshot
+            };
+
+            tracing::info!(%last_id, "Install and rebuild without replaying any covered log");
+            {
+                let mut target = StateMachineStore::<TsConfig>::default();
+                target.install_snapshot(&snapshot.meta, snapshot.snapshot).await.unwrap();
+                let rebuilt = target.build_snapshot().await.unwrap();
+                assert_eq!(snapshot.meta, rebuilt.meta);
+            }
         });
     }
 

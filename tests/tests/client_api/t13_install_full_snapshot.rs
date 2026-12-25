@@ -60,7 +60,8 @@ async fn install_full_snapshot() -> anyhow::Result<()> {
         );
         n1.with_raft_state(|state| {
             assert_eq!(
-                None, state.snapshot_meta.last_log_id,
+                None,
+                state.snapshot_meta.last_log_id().cloned(),
                 "node-1 snapshot is not installed"
             );
         })
@@ -78,7 +79,8 @@ async fn install_full_snapshot() -> anyhow::Result<()> {
         assert_eq!(Vote::new_committed(1, 0), resp.vote,);
         n1.with_raft_state(move |state| {
             assert_eq!(
-                None, state.snapshot_meta.last_log_id,
+                None,
+                state.snapshot_meta.last_log_id().cloned(),
                 "node-1 snapshot is not installed"
             );
         })
@@ -104,7 +106,7 @@ async fn install_full_snapshot() -> anyhow::Result<()> {
         n2.with_raft_state(move |state| {
             assert_eq!(
                 Some(log_id(1, 0, log_index)),
-                state.snapshot_meta.last_log_id,
+                state.snapshot_meta.last_log_id().cloned(),
                 "node-1 snapshot is installed"
             );
         })
