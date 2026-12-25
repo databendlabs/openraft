@@ -51,10 +51,10 @@ pub fn check(
         let has_entry = |v: &NodeId| -> bool {
             match durable_logs.get(v).and_then(|logs| logs.get(idx)) {
                 Some(lid) => lid.committed_leader_id() == expected,
-                None => by_id.get(v).and_then(|vs| vs.sm.last_applied.as_ref()).is_some_and(|lid| {
+                None => by_id.get(v).and_then(|vs| vs.sm.last_applied_log_id()).is_some_and(|lid| {
                     // Later application witnesses the prefix even after compaction.
                     // At the exact index, require the full applied ID to match.
-                    lid.index() > idx || lid == committed
+                    lid.index() > idx || lid == *committed
                 }),
             }
         };

@@ -372,6 +372,7 @@ mod tests {
             last_membership: StoredMembership::default(),
             snapshot_id: "snap".to_string(),
             last_timestamp: Default::default(),
+            last_membership_timestamp: Default::default(),
         };
 
         for (i, data) in snapshot.chunks(chunk_size).enumerate() {

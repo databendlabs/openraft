@@ -24,10 +24,10 @@ use crate::raft_state::IOId;
 use crate::raft_state::io_state::log_io_id::LogIOId;
 use crate::replication::ReplicationSessionId;
 use crate::replication::replicate::Replicate;
+use crate::storage::AtLogPosition;
 use crate::storage::Snapshot;
 use crate::storage::SnapshotMeta;
 use crate::type_config::TypeConfigExt;
-use crate::type_config::alias::StoredMembershipOf;
 use crate::vote::committed::CommittedVote;
 use crate::vote::raft_vote::RaftVoteExt;
 
@@ -40,14 +40,11 @@ fn committed_vote(term: u64, node_id: u64) -> CommittedVote<UTLeaderId> {
 /// One command of each worker variant, with the name it must report.
 fn sm_commands() -> Vec<(sm::Command<C>, SMCommandName)> {
     let (snapshot_tx, _snapshot_rx) = C::oneshot();
-    let meta = SnapshotMeta {
-        last_log_id: Some(log_id(1, 0, 3)),
-        last_membership: StoredMembershipOf::<C>::new(
-            Some(log_id(1, 0, 1)),
-            Membership::new_with_defaults(vec![btreeset! {0}], []),
-        ),
-        last_timestamp: Default::default(),
-    };
+    let membership = Membership::new_with_defaults(vec![btreeset! {0}], []);
+    let meta = SnapshotMeta::new(
+        Some(AtLogPosition::new(log_id(1, 0, 3), ())),
+        Some(AtLogPosition::new(log_id(1, 0, 1), membership)),
+    );
     let snapshot = Snapshot::new(meta, ());
     let log_io_id = LogIOId::new(committed_vote(1, 0), Some(log_id(1, 0, 3)));
     let func: BoxAsyncOnceMut<'static, ()> = Box::new(|_sm: &mut ()| Box::pin(async {}));

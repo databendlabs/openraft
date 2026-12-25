@@ -17,6 +17,7 @@ use crate::engine::testing::log_id;
 use crate::raft_state::IOId;
 use crate::raft_state::LogStateReader;
 use crate::raft_state::io_state::log_io_id::LogIOId;
+use crate::storage::AtLogPosition;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::SnapshotMetaOf;
@@ -31,6 +32,14 @@ fn m12() -> Membership<u64, ()> {
 
 fn m1234() -> Membership<u64, ()> {
     Membership::<u64, ()>::new_with_defaults(vec![btreeset! {1,2,3,4}], [])
+}
+
+/// Metadata for a snapshot whose membership comes from log (1,1,1).
+fn snapshot_meta(last_log_id: LogIdOf<UTConfig>, membership: Membership<u64, ()>) -> SnapshotMetaOf<UTConfig> {
+    SnapshotMetaOf::<UTConfig>::new(
+        Some(AtLogPosition::new(last_log_id, ())),
+        Some(AtLogPosition::new(log_id(1, 1, 1), membership)),
+    )
 }
 
 fn eng() -> Engine<UTConfig> {
@@ -49,18 +58,14 @@ fn eng() -> Engine<UTConfig> {
         log_id(3, 1, 5),
         log_id(4, 1, 8),
     ]);
-    eng.state.snapshot_meta = SnapshotMetaOf::<UTConfig> {
-        last_log_id: Some(log_id(2, 1, 2)),
-        last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m12()),
-        last_timestamp: Default::default(),
-    };
+    eng.state.snapshot_meta = snapshot_meta(log_id(2, 1, 2), m12());
     eng.state.server_state = eng.calc_server_state();
 
     eng
 }
 
 #[test]
-fn test_install_snapshot_eq_last_snapshot_covered_by_committed() -> anyhow::Result<()> {
+fn test_install_snapshot_eq_last_snapshot_covered_by_committed() {
     // The incoming snapshot ends at the last log ID of the recorded snapshot, (2,1,2), which also
     // lies in the committed prefix ending at (3,1,5). The snapshot is not installed because
     // `install_full_snapshot()` returns at its committed check, before `update_snapshot()`
@@ -74,25 +79,13 @@ fn test_install_snapshot_eq_last_snapshot_covered_by_committed() -> anyhow::Resu
     eng.state.log_progress_mut().try_update_all(vote_io.clone());
 
     let cond = eng.following_handler().install_full_snapshot(SnapshotOf::<UTConfig, ()> {
-        meta: SnapshotMetaOf::<UTConfig> {
-            last_log_id: Some(log_id(2, 1, 2)),
-            last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
-            last_timestamp: Default::default(),
-        },
+        meta: snapshot_meta(log_id(2, 1, 2), m1234()),
         snapshot: (),
     });
 
     let io_id = IOId::new_log_io(vote.to_committed(), Some(log_id(2, 1, 2)));
     assert_eq!(Some(Condition::IOFlushed { io_id: io_id.clone() }), cond);
-
-    assert_eq!(
-        SnapshotMetaOf::<UTConfig> {
-            last_log_id: Some(log_id(2, 1, 2)),
-            last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m12()),
-            last_timestamp: Default::default(),
-        },
-        eng.state.snapshot_meta
-    );
+    assert_eq!(snapshot_meta(log_id(2, 1, 2), m12()), eng.state.snapshot_meta);
     let accepted = eng.state.accepted_log_io();
     assert_eq!(Some(&io_id), accepted);
     let commands = eng.output.take_commands();
@@ -103,12 +96,10 @@ fn test_install_snapshot_eq_last_snapshot_covered_by_committed() -> anyhow::Resu
         }],
         commands
     );
-
-    Ok(())
 }
 
 #[test]
-fn test_install_snapshot_lt_committed() -> anyhow::Result<()> {
+fn test_install_snapshot_lt_committed() {
     // Snapshot will not be installed because new `last_log_id` is less or equal current
     // `committed`. TODO: The snapshot should be able to be updated if
     // `new_snapshot.last_log_id > engine.snapshot_meta.last_log_id`.
@@ -120,25 +111,13 @@ fn test_install_snapshot_lt_committed() -> anyhow::Result<()> {
     eng.state.log_progress_mut().try_update_all(heartbeat_io.clone());
 
     let cond = eng.following_handler().install_full_snapshot(SnapshotOf::<UTConfig, ()> {
-        meta: SnapshotMetaOf::<UTConfig> {
-            last_log_id: Some(log_id(2, 1, 4)),
-            last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
-            last_timestamp: Default::default(),
-        },
+        meta: snapshot_meta(log_id(2, 1, 4), m1234()),
         snapshot: (),
     });
 
     let io_id = IOId::new_log_io(leader, Some(log_id(2, 1, 4)));
     assert_eq!(Some(Condition::IOFlushed { io_id: io_id.clone() }), cond);
-
-    assert_eq!(
-        SnapshotMetaOf::<UTConfig> {
-            last_log_id: Some(log_id(2, 1, 2)),
-            last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m12()),
-            last_timestamp: Default::default(),
-        },
-        eng.state.snapshot_meta
-    );
+    assert_eq!(snapshot_meta(log_id(2, 1, 2), m12()), eng.state.snapshot_meta);
     let accepted = eng.state.accepted_log_io();
     assert_eq!(Some(&io_id), accepted);
     let commands = eng.output.take_commands();
@@ -149,23 +128,17 @@ fn test_install_snapshot_lt_committed() -> anyhow::Result<()> {
         }],
         commands
     );
-
-    Ok(())
 }
 
 /// A snapshot whose logs this node has committed is not installed, and the reply waits until
 /// they are flushed: `local_committed` follows the accepted log IO. The flush of the leader's IO
 /// up to the snapshot meets the condition, and so does the flush of any later IO, such as a vote.
 #[test]
-fn test_install_committed_snapshot_waits_for_flush() -> anyhow::Result<()> {
+fn test_install_committed_snapshot_waits_for_flush() {
     let leader = Vote::new(4, 1).to_committed();
     let io = |last: LogIdOf<UTConfig>| IOId::new_log_io(leader.clone(), Some(last));
     let snapshot = SnapshotOf::<UTConfig, ()> {
-        meta: SnapshotMetaOf::<UTConfig> {
-            last_log_id: Some(log_id(3, 1, 5)),
-            last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
-            last_timestamp: Default::default(),
-        },
+        meta: snapshot_meta(log_id(3, 1, 5), m1234()),
         snapshot: (),
     };
     let eng_with_flushed = |flushed: IOId<UTConfig>| {
@@ -184,8 +157,8 @@ fn test_install_committed_snapshot_waits_for_flush() -> anyhow::Result<()> {
     tracing::info!("--- the snapshot ends at the local entry at 5, which is committed");
     {
         let eng = eng();
-        assert_eq!(snapshot.meta.last_log_id, eng.state.get_log_id(5));
-        assert_eq!(snapshot.meta.last_log_id.as_ref(), eng.state.local_committed());
+        assert_eq!(snapshot.meta.last_log_id().cloned(), eng.state.get_log_id(5));
+        assert_eq!(snapshot.meta.last_log_id(), eng.state.local_committed());
     }
 
     tracing::info!("--- logs accepted up to 8 and flushed up to 3: the reply waits for the flush up to 5");
@@ -224,14 +197,12 @@ fn test_install_committed_snapshot_waits_for_flush() -> anyhow::Result<()> {
         eng.state.log_progress_mut().flush(later_vote);
         assert!(cond.is_met(eng.state.io_state()));
     }
-
-    Ok(())
 }
 
 /// A duplicate of a snapshot whose install is in flight is not installed again, and its reply
 /// waits until the install completes: until then, no log IO covers the snapshot.
 #[test]
-fn test_duplicate_snapshot_waits_for_the_install_in_flight() -> anyhow::Result<()> {
+fn test_duplicate_snapshot_waits_for_the_install_in_flight() {
     let mut eng = eng();
     eng.state.vote.update(
         UTConfig::<()>::now(),
@@ -239,11 +210,7 @@ fn test_duplicate_snapshot_waits_for_the_install_in_flight() -> anyhow::Result<(
         Vote::new_committed(4, 1),
     );
     let snapshot = SnapshotOf::<UTConfig, ()> {
-        meta: SnapshotMetaOf::<UTConfig> {
-            last_log_id: Some(log_id(4, 1, 6)),
-            last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
-            last_timestamp: Default::default(),
-        },
+        meta: snapshot_meta(log_id(4, 1, 6), m1234()),
         snapshot: (),
     };
     let install_io = LogIOId::new(Vote::new(4, 1).to_committed(), Some(log_id(4, 1, 6)));
@@ -280,12 +247,10 @@ fn test_duplicate_snapshot_waits_for_the_install_in_flight() -> anyhow::Result<(
         eng.state.log_progress_mut().try_flush(install_io.to_io_id());
         assert!(cond.is_met(eng.state.io_state()));
     }
-
-    Ok(())
 }
 
 #[test]
-fn test_install_snapshot_not_conflict() -> anyhow::Result<()> {
+fn test_install_snapshot_not_conflict() {
     // Snapshot will be installed and there are no conflicting logs.
     let mut eng = eng();
 
@@ -298,11 +263,7 @@ fn test_install_snapshot_not_conflict() -> anyhow::Result<()> {
     );
 
     let cond = eng.following_handler().install_full_snapshot(SnapshotOf::<UTConfig, ()> {
-        meta: SnapshotMetaOf::<UTConfig> {
-            last_log_id: Some(log_id(4, 1, 6)),
-            last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
-            last_timestamp: Default::default(),
-        },
+        meta: snapshot_meta(log_id(4, 1, 6), m1234()),
         snapshot: (),
     });
 
@@ -313,14 +274,7 @@ fn test_install_snapshot_not_conflict() -> anyhow::Result<()> {
         cond
     );
 
-    assert_eq!(
-        SnapshotMetaOf::<UTConfig> {
-            last_log_id: Some(log_id(4, 1, 6)),
-            last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
-            last_timestamp: Default::default(),
-        },
-        eng.state.snapshot_meta
-    );
+    assert_eq!(snapshot_meta(log_id(4, 1, 6), m1234()), eng.state.snapshot_meta);
     assert_eq!(Some(&log_id(4, 1, 6)), eng.state.log_ids.purged());
     assert_eq!(&[log_id(4, 1, 8)], eng.state.log_ids.key_log_ids());
     assert_eq!(Some(&log_id(4, 1, 6)), eng.state.local_committed());
@@ -333,11 +287,7 @@ fn test_install_snapshot_not_conflict() -> anyhow::Result<()> {
             //
             Command::from(sm::Command::install_full_snapshot(
                 SnapshotOf::<UTConfig, ()> {
-                    meta: SnapshotMetaOf::<UTConfig> {
-                        last_log_id: Some(log_id(4, 1, 6)),
-                        last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
-                        last_timestamp: Default::default(),
-                    },
+                    meta: snapshot_meta(log_id(4, 1, 6), m1234()),
                     snapshot: (),
                 },
                 LogIOId::new(Vote::new(4, 1).to_committed(), Some(log_id(4, 1, 6))),
@@ -349,16 +299,14 @@ fn test_install_snapshot_not_conflict() -> anyhow::Result<()> {
         ],
         eng.output.take_commands()
     );
-
-    Ok(())
 }
 
 #[test]
-fn test_install_snapshot_resets_purged_effective_membership() -> anyhow::Result<()> {
+fn test_install_snapshot_resets_purged_effective_membership() {
     // Snapshot last_membership has a lower index than the stale effective membership, but the
     // snapshot covers and purges the stale effective membership log.
     let mut eng = eng();
-    let snapshot_membership = StoredMembershipOf::<UTConfig>::new(Some(log_id(5, 1, 4)), m12());
+    let membership_log_id = log_id(5, 1, 4);
 
     eng.state.vote.update(
         UTConfig::<()>::now(),
@@ -372,11 +320,10 @@ fn test_install_snapshot_resets_purged_effective_membership() -> anyhow::Result<
     eng.state.server_state = eng.calc_server_state();
 
     let cond = eng.following_handler().install_full_snapshot(SnapshotOf::<UTConfig, ()> {
-        meta: SnapshotMetaOf::<UTConfig> {
-            last_log_id: Some(log_id(5, 1, 9)),
-            last_membership: snapshot_membership.clone(),
-            last_timestamp: Default::default(),
-        },
+        meta: SnapshotMetaOf::<UTConfig>::new(
+            Some(AtLogPosition::new(log_id(5, 1, 9), ())),
+            Some(AtLogPosition::new(membership_log_id, m12())),
+        ),
         snapshot: (),
     });
 
@@ -387,19 +334,17 @@ fn test_install_snapshot_resets_purged_effective_membership() -> anyhow::Result<
         cond
     );
 
-    let expected_membership = Arc::new(snapshot_membership);
+    let expected_membership = StoredMembershipOf::<UTConfig>::new_arc(Some(membership_log_id), m12());
     assert_eq!(
         MembershipState::new(expected_membership.clone(), expected_membership),
         eng.state.membership_state
     );
-
-    Ok(())
 }
 
 #[test]
-fn test_install_snapshot_resets_purged_effective_without_truncating() -> anyhow::Result<()> {
+fn test_install_snapshot_resets_purged_effective_without_truncating() {
     let mut eng = eng();
-    let snapshot_membership = StoredMembershipOf::<UTConfig>::new(Some(log_id(5, 1, 4)), m12());
+    let membership_log_id = log_id(5, 1, 4);
 
     eng.state.vote.update(
         UTConfig::<()>::now(),
@@ -419,14 +364,14 @@ fn test_install_snapshot_resets_purged_effective_without_truncating() -> anyhow:
     );
     eng.state.server_state = eng.calc_server_state();
 
-    let cond = eng.following_handler().install_full_snapshot(SnapshotOf::<UTConfig, ()> {
-        meta: SnapshotMetaOf::<UTConfig> {
-            last_log_id: Some(log_id(5, 1, 9)),
-            last_membership: snapshot_membership.clone(),
-            last_timestamp: Default::default(),
-        },
+    let snapshot = SnapshotOf::<UTConfig, ()> {
+        meta: SnapshotMetaOf::<UTConfig>::new(
+            Some(AtLogPosition::new(log_id(5, 1, 9), ())),
+            Some(AtLogPosition::new(membership_log_id, m12())),
+        ),
         snapshot: (),
-    });
+    };
+    let cond = eng.following_handler().install_full_snapshot(snapshot.clone());
 
     assert_eq!(
         Some(Condition::Snapshot::<UTConfig> {
@@ -435,7 +380,7 @@ fn test_install_snapshot_resets_purged_effective_without_truncating() -> anyhow:
         cond
     );
 
-    let expected_membership = Arc::new(snapshot_membership);
+    let expected_membership = StoredMembershipOf::<UTConfig>::new_arc(Some(membership_log_id), m12());
     assert_eq!(
         MembershipState::new(expected_membership.clone(), expected_membership),
         eng.state.membership_state
@@ -443,14 +388,7 @@ fn test_install_snapshot_resets_purged_effective_without_truncating() -> anyhow:
     assert_eq!(
         vec![
             Command::from(sm::Command::install_full_snapshot(
-                SnapshotOf::<UTConfig, ()> {
-                    meta: SnapshotMetaOf::<UTConfig> {
-                        last_log_id: Some(log_id(5, 1, 9)),
-                        last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(5, 1, 4)), m12()),
-                        last_timestamp: Default::default(),
-                    },
-                    snapshot: (),
-                },
+                snapshot,
                 LogIOId::new(Vote::new(5, 1).to_committed(), Some(log_id(5, 1, 9)))
             )),
             Command::PurgeLog {
@@ -460,12 +398,10 @@ fn test_install_snapshot_resets_purged_effective_without_truncating() -> anyhow:
         ],
         eng.output.take_commands()
     );
-
-    Ok(())
 }
 
 #[test]
-fn test_install_snapshot_conflict() -> anyhow::Result<()> {
+fn test_install_snapshot_conflict() {
     // Snapshot will be installed, all non-committed log will be deleted.
     // And there should be no conflicting logs left.
     let mut eng = {
@@ -485,11 +421,7 @@ fn test_install_snapshot_conflict() -> anyhow::Result<()> {
             log_id(4, 1, 8),
         ]);
 
-        eng.state.snapshot_meta = SnapshotMetaOf::<UTConfig> {
-            last_log_id: Some(log_id(2, 1, 2)),
-            last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m12()),
-            last_timestamp: Default::default(),
-        };
+        eng.state.snapshot_meta = snapshot_meta(log_id(2, 1, 2), m12());
 
         eng.state.server_state = eng.calc_server_state();
 
@@ -497,11 +429,7 @@ fn test_install_snapshot_conflict() -> anyhow::Result<()> {
     };
 
     let cond = eng.following_handler().install_full_snapshot(SnapshotOf::<UTConfig, ()> {
-        meta: SnapshotMetaOf::<UTConfig> {
-            last_log_id: Some(log_id(5, 1, 6)),
-            last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
-            last_timestamp: Default::default(),
-        },
+        meta: snapshot_meta(log_id(5, 1, 6), m1234()),
         snapshot: (),
     });
 
@@ -512,14 +440,7 @@ fn test_install_snapshot_conflict() -> anyhow::Result<()> {
         cond
     );
 
-    assert_eq!(
-        SnapshotMetaOf::<UTConfig> {
-            last_log_id: Some(log_id(5, 1, 6)),
-            last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
-            last_timestamp: Default::default(),
-        },
-        eng.state.snapshot_meta
-    );
+    assert_eq!(snapshot_meta(log_id(5, 1, 6), m1234()), eng.state.snapshot_meta);
     // All logs purged by snapshot, only purged field contains the snapshot's last_log_id
     assert!(eng.state.log_ids.key_log_ids().is_empty());
     assert_eq!(Some(&log_id(5, 1, 6)), eng.state.log_ids.purged());
@@ -536,11 +457,7 @@ fn test_install_snapshot_conflict() -> anyhow::Result<()> {
             },
             Command::from(sm::Command::install_full_snapshot(
                 SnapshotOf::<UTConfig, ()> {
-                    meta: SnapshotMetaOf::<UTConfig> {
-                        last_log_id: Some(log_id(5, 1, 6)),
-                        last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
-                        last_timestamp: Default::default(),
-                    },
+                    meta: snapshot_meta(log_id(5, 1, 6), m1234()),
                     snapshot: (),
                 },
                 LogIOId::new(Vote::new(5, 1).to_committed(), Some(log_id(5, 1, 6)))
@@ -552,16 +469,15 @@ fn test_install_snapshot_conflict() -> anyhow::Result<()> {
         ],
         eng.output.take_commands()
     );
-
-    Ok(())
 }
 
 #[test]
-fn test_install_snapshot_conflict_after_committed_membership() -> anyhow::Result<()> {
+fn test_install_snapshot_conflict_after_committed_membership() {
     // A later membership entry at 7 proves the membership entry at 5 committed, while the
     // local committed log ID is only 3, as after a restart. The snapshot conflicts at 6, so only
     // the logs after the committed membership are truncated.
-    let committed_membership = StoredMembershipOf::<UTConfig>::new(Some(log_id(3, 1, 5)), m12());
+    let membership_log_id = log_id(3, 1, 5);
+    let committed_membership = StoredMembershipOf::<UTConfig>::new_arc(Some(membership_log_id), m12());
     let mut eng = {
         let mut eng = Engine::<UTConfig>::testing_default(0);
         eng.state.enable_validation(false); // Disable validation for incomplete state
@@ -578,13 +494,9 @@ fn test_install_snapshot_conflict_after_committed_membership() -> anyhow::Result
             log_id(3, 1, 5),
             log_id(4, 1, 8),
         ]);
-        eng.state.snapshot_meta = SnapshotMetaOf::<UTConfig> {
-            last_log_id: Some(log_id(2, 1, 2)),
-            last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m12()),
-            last_timestamp: Default::default(),
-        };
+        eng.state.snapshot_meta = snapshot_meta(log_id(2, 1, 2), m12());
         eng.state.membership_state = MembershipState::new(
-            Arc::new(committed_membership.clone()),
+            committed_membership.clone(),
             Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(4, 1, 7)), m1234())),
         );
         eng.state.server_state = eng.calc_server_state();
@@ -593,11 +505,10 @@ fn test_install_snapshot_conflict_after_committed_membership() -> anyhow::Result
     };
 
     let snapshot = SnapshotOf::<UTConfig, ()> {
-        meta: SnapshotMetaOf::<UTConfig> {
-            last_log_id: Some(log_id(5, 1, 6)),
-            last_membership: committed_membership.clone(),
-            last_timestamp: Default::default(),
-        },
+        meta: SnapshotMetaOf::<UTConfig>::new(
+            Some(AtLogPosition::new(log_id(5, 1, 6), ())),
+            Some(AtLogPosition::new(membership_log_id, m12())),
+        ),
         snapshot: (),
     };
     let cond = eng.following_handler().install_full_snapshot(snapshot.clone());
@@ -613,9 +524,8 @@ fn test_install_snapshot_conflict_after_committed_membership() -> anyhow::Result
     assert!(eng.state.log_ids.key_log_ids().is_empty());
     assert_eq!(Some(&log_id(5, 1, 6)), eng.state.log_ids.purged());
     assert_eq!(Some(&log_id(5, 1, 6)), eng.state.local_committed());
-    let expected_membership = Arc::new(committed_membership);
     assert_eq!(
-        MembershipState::new(expected_membership.clone(), expected_membership),
+        MembershipState::new(committed_membership.clone(), committed_membership),
         eng.state.membership_state
     );
     assert_eq!(
@@ -635,12 +545,10 @@ fn test_install_snapshot_conflict_after_committed_membership() -> anyhow::Result
         ],
         eng.output.take_commands()
     );
-
-    Ok(())
 }
 
 #[test]
-fn test_install_snapshot_advance_last_log_id() -> anyhow::Result<()> {
+fn test_install_snapshot_advance_last_log_id() {
     // Snapshot will be installed and there are no conflicting logs.
     let mut eng = eng();
 
@@ -651,11 +559,7 @@ fn test_install_snapshot_advance_last_log_id() -> anyhow::Result<()> {
     );
 
     let cond = eng.following_handler().install_full_snapshot(SnapshotOf::<UTConfig, ()> {
-        meta: SnapshotMetaOf::<UTConfig> {
-            last_log_id: Some(log_id(100, 1, 100)),
-            last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
-            last_timestamp: Default::default(),
-        },
+        meta: snapshot_meta(log_id(100, 1, 100), m1234()),
         snapshot: (),
     });
 
@@ -665,15 +569,7 @@ fn test_install_snapshot_advance_last_log_id() -> anyhow::Result<()> {
         }),
         cond
     );
-
-    assert_eq!(
-        SnapshotMetaOf::<UTConfig> {
-            last_log_id: Some(log_id(100, 1, 100)),
-            last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
-            last_timestamp: Default::default(),
-        },
-        eng.state.snapshot_meta
-    );
+    assert_eq!(snapshot_meta(log_id(100, 1, 100), m1234()), eng.state.snapshot_meta);
     // All logs purged by snapshot, only purged field contains the snapshot's last_log_id
     assert!(eng.state.log_ids.key_log_ids().is_empty());
     assert_eq!(Some(&log_id(100, 1, 100)), eng.state.log_ids.purged());
@@ -690,11 +586,7 @@ fn test_install_snapshot_advance_last_log_id() -> anyhow::Result<()> {
         vec![
             Command::from(sm::Command::install_full_snapshot(
                 SnapshotOf::<UTConfig, ()> {
-                    meta: SnapshotMetaOf::<UTConfig> {
-                        last_log_id: Some(log_id(100, 1, 100)),
-                        last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
-                        last_timestamp: Default::default(),
-                    },
+                    meta: snapshot_meta(log_id(100, 1, 100), m1234()),
                     snapshot: (),
                 },
                 LogIOId::new(Vote::new(100, 1).to_committed(), Some(log_id(100, 1, 100)))
@@ -706,12 +598,10 @@ fn test_install_snapshot_advance_last_log_id() -> anyhow::Result<()> {
         ],
         eng.output.take_commands()
     );
-
-    Ok(())
 }
 
 #[test]
-fn test_install_snapshot_update_accepted() -> anyhow::Result<()> {
+fn test_install_snapshot_update_accepted() {
     // Snapshot will be installed and `accepted` should be updated.
     let mut eng = eng();
 
@@ -722,11 +612,7 @@ fn test_install_snapshot_update_accepted() -> anyhow::Result<()> {
     );
 
     let cond = eng.following_handler().install_full_snapshot(SnapshotOf::<UTConfig, ()> {
-        meta: SnapshotMetaOf::<UTConfig> {
-            last_log_id: Some(log_id(100, 1, 100)),
-            last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
-            last_timestamp: Default::default(),
-        },
+        meta: snapshot_meta(log_id(100, 1, 100), m1234()),
         snapshot: (),
     });
 
@@ -744,8 +630,6 @@ fn test_install_snapshot_update_accepted() -> anyhow::Result<()> {
         )),
         eng.state.accepted_log_io()
     );
-
-    Ok(())
 }
 
 #[test]
@@ -755,11 +639,7 @@ fn test_install_snapshot_beyond_leader_vote() {
     let mut eng = eng();
 
     let _ = eng.following_handler().install_full_snapshot(SnapshotOf::<UTConfig, ()> {
-        meta: SnapshotMetaOf::<UTConfig> {
-            last_log_id: Some(log_id(4, 1, 6)),
-            last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
-            last_timestamp: Default::default(),
-        },
+        meta: snapshot_meta(log_id(4, 1, 6), m1234()),
         snapshot: (),
     });
 }
@@ -778,11 +658,7 @@ fn test_install_snapshot_conflict_with_committed() {
     );
 
     let _ = eng.following_handler().install_full_snapshot(SnapshotOf::<UTConfig, ()> {
-        meta: SnapshotMetaOf::<UTConfig> {
-            last_log_id: Some(log_id(5, 1, 3)),
-            last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
-            last_timestamp: Default::default(),
-        },
+        meta: snapshot_meta(log_id(5, 1, 3), m1234()),
         snapshot: (),
     });
 }
@@ -798,12 +674,8 @@ fn test_install_snapshot_conflict_at_committed_index() {
     );
 
     let _ = eng.following_handler().install_full_snapshot(SnapshotOf::<UTConfig, ()> {
-        meta: SnapshotMetaOf::<UTConfig> {
-            // A greater log id at the committed index identifies a different committed entry.
-            last_log_id: Some(log_id(5, 1, 5)),
-            last_membership: StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m1234()),
-            last_timestamp: Default::default(),
-        },
+        // A greater log id at the committed index identifies a different committed entry.
+        meta: snapshot_meta(log_id(5, 1, 5), m1234()),
         snapshot: (),
     });
 }

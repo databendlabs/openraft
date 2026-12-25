@@ -16,9 +16,9 @@ use openraft::Vote;
 use openraft::alias::AtLogPositionOf;
 use openraft::alias::EntryOf;
 use openraft::alias::LogIdOf;
+use openraft::alias::MembershipOf;
 use openraft::alias::SnapshotMetaOf;
 use openraft::alias::SnapshotOf;
-use openraft::alias::StoredMembershipOf;
 use openraft::storage::AppliedState;
 use openraft::storage::EntryResponder;
 use openraft::storage::IOFlushed;
@@ -27,6 +27,7 @@ use openraft::storage::RaftLogReader;
 use openraft::storage::RaftLogStorage;
 use openraft::storage::RaftSnapshotBuilder;
 use openraft::storage::RaftStateMachine;
+use openraft::testing::unstamped_snapshot_fields;
 use serde::Deserialize;
 use serde::Serialize;
 use tokio::sync::RwLock;
@@ -88,8 +89,10 @@ type MemLeaderId = openraft::impls::leader_id_adv::LeaderId<u64, NodeId>;
 
 #[derive(Serialize, Deserialize, Debug, Default, Clone)]
 struct StateMachine {
-    last_applied_log: Option<LogIdOf<TypeConfig>>,
-    last_membership: StoredMembershipOf<TypeConfig>,
+    #[serde(default, with = "unstamped_snapshot_fields::log_id")]
+    last_applied_log: Option<AtLogPositionOf<TypeConfig, ()>>,
+    #[serde(with = "unstamped_snapshot_fields::membership")]
+    last_membership: Option<AtLogPositionOf<TypeConfig, MembershipOf<TypeConfig>>>,
 }
 
 impl StateMachine {
@@ -99,17 +102,19 @@ impl StateMachine {
     /// Installing a snapshot whose data and metadata disagree would make `applied_state()` and
     /// `get_current_snapshot()` describe different states.
     fn check_snapshot_meta(&self, meta: &SnapshotMetaOf<TypeConfig>) -> Result<(), io::Error> {
-        if self.last_applied_log != meta.last_log_id {
+        if self.last_applied_log.as_ref() != meta.last_log() {
             let message = format!(
                 "snapshot data is applied through {:?}, but its metadata states {:?}",
-                self.last_applied_log, meta.last_log_id
+                self.last_applied_log.as_ref().map(|position| &position.log_id),
+                meta.last_log_id()
             );
             return Err(io::Error::new(io::ErrorKind::InvalidData, message));
         }
-        if self.last_membership != meta.last_membership {
+        if self.last_membership.as_ref() != meta.last_membership() {
             let message = format!(
-                "snapshot data stores membership {}, but its metadata states {}",
-                self.last_membership, meta.last_membership
+                "snapshot data stores membership {:?}, but its metadata states {:?}",
+                self.last_membership,
+                meta.last_membership()
             );
             return Err(io::Error::new(io::ErrorKind::InvalidData, message));
         }
@@ -259,11 +264,7 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<MemStateMachine> {
         let sm = self.sm.read().await;
         let data = serde_json::to_vec(&*sm).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
-        let meta = SnapshotMetaOf::<TypeConfig> {
-            last_log_id: sm.last_applied_log,
-            last_membership: sm.last_membership.clone(),
-            last_timestamp: Default::default(),
-        };
+        let meta = SnapshotMetaOf::<TypeConfig>::new(sm.last_applied_log.clone(), sm.last_membership.clone());
 
         *self.current_snapshot.write().await = Some((meta.clone(), data.clone()));
 
@@ -283,10 +284,9 @@ impl RaftStateMachine<TypeConfig> for Arc<MemStateMachine> {
 
     async fn applied_state(&mut self) -> Result<AppliedState<TypeConfig>, io::Error> {
         let sm = self.sm.read().await;
-        let last_applied = sm.last_applied_log.map(|log_id| AtLogPositionOf::<TypeConfig, ()>::new(log_id, ()));
         Ok(AppliedState {
-            last_applied,
-            last_membership: sm.last_membership.clone().try_into_entry(Default::default())?,
+            last_applied: sm.last_applied_log.clone(),
+            last_membership: sm.last_membership.clone(),
         })
     }
 
@@ -296,9 +296,9 @@ impl RaftStateMachine<TypeConfig> for Arc<MemStateMachine> {
 
         let mut sm = self.sm.write().await;
         while let Some((entry, responder)) = entries.try_next().await? {
-            sm.last_applied_log = Some(entry.log_id);
-            if let EntryPayload::Membership(ref mem) = entry.payload {
-                sm.last_membership = StoredMembershipOf::<TypeConfig>::new(Some(entry.log_id), mem.clone());
+            sm.last_applied_log = Some(AtLogPositionOf::<TypeConfig, ()>::new(entry.log_id, ()));
+            if let EntryPayload::Membership(mem) = entry.payload {
+                sm.last_membership = Some(AtLogPositionOf::<TypeConfig, _>::new(entry.log_id, mem));
             }
             if let Some(r) = responder {
                 r.send(());
