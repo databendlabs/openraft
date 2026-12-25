@@ -123,12 +123,12 @@ where
                     };
                     *last = entry.timestamp.clone();
                 }
-                if let Some(m) = entry.get_membership() {
+                if let Some(position) = entry.membership_position() {
                     debug_assert!(
                         membership_entry.is_none(),
                         "only one membership entry is allowed in a batch"
                     );
-                    membership_entry = Some((entry.log_id(), m));
+                    membership_entry = Some(position);
                 }
                 entry
             })
@@ -152,8 +152,8 @@ where
         // caller checked the step from the committed membership: each read quorum of either side
         // intersects each write quorum of the other. So a leader that either side elects holds
         // every entry that the other side committed.
-        if let Some((log_id, m)) = membership_entry {
-            rh.append_membership(&log_id, &m);
+        if let Some(position) = membership_entry {
+            rh.append_membership(position);
         }
 
         // Proposing entries is what starts their replication. With a membership entry, the
@@ -235,8 +235,8 @@ where
     /// the effective membership.
     pub(crate) fn replication_session_id(&self) -> ReplicationSessionId<C> {
         let committed_vote = self.leader.committed_vote.clone();
-        let membership_log_id = self.state.membership_state.effective().log_id();
-        ReplicationSessionId::new(committed_vote, membership_log_id.clone())
+        let membership_log_id = self.state.membership_state.effective_log_id().cloned();
+        ReplicationSessionId::new(committed_vote, membership_log_id)
     }
 
     pub(crate) fn replication_handler(&mut self) -> ReplicationHandler<'_, C, SM> {

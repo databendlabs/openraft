@@ -10,8 +10,9 @@ use crate::core::raft_msg::leader_removal::LeaderRemoval;
 use crate::engine::Engine;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
+use crate::storage::AtLogPosition;
 use crate::type_config::TypeConfigExt;
-use crate::type_config::alias::StoredMembershipOf;
+use crate::type_config::alias::AtLogPositionOf;
 use crate::utime::Leased;
 
 /// Voters 1,2: node 1 is a member.
@@ -29,8 +30,8 @@ fn m234() -> Membership<u64, ()> {
     Membership::new_with_defaults(vec![btreeset! {2,3,4}], [])
 }
 
-fn stored(log_index: u64, mem: Membership<u64, ()>) -> Arc<StoredMembershipOf<UTConfig>> {
-    Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(2, 1, log_index)), mem))
+fn positioned(log_index: u64, mem: Membership<u64, ()>) -> AtLogPositionOf<UTConfig, Membership<u64, ()>> {
+    AtLogPosition::new(log_id(2, 1, log_index), mem)
 }
 
 /// The removal of node 1 under the vote of `term`, by the membership config at `log_index`.
@@ -57,11 +58,11 @@ fn eng_removed_leader() -> Engine<UTConfig> {
     eng.state.log_ids.append(log_id(2, 1, 3));
 
     // Establish the Leader while it is a member, then remove it with a committed config.
-    let member = stored(1, m12());
+    let member = Some(Arc::new(positioned(1, m12())));
     eng.state.membership_state = MembershipState::new(member.clone(), member);
     eng.testing_new_leader();
 
-    let removing = stored(3, m23());
+    let removing = Some(Arc::new(positioned(3, m23())));
     eng.state.membership_state = MembershipState::new(removing.clone(), removing);
     eng.output.clear_commands();
 
@@ -97,7 +98,7 @@ fn test_is_removed_leader_another_vote() {
 fn test_is_removed_leader_readmitted() {
     let mut eng = eng_removed_leader();
     let readmitting = Membership::new_with_defaults(vec![btreeset! {2,3}], btreeset! {1});
-    eng.state.membership_state.set_effective(stored(4, readmitting));
+    eng.state.membership_state.set_effective(positioned(4, readmitting));
 
     assert!(!eng.is_removed_leader(&removal(3, 3)));
 }
@@ -107,7 +108,7 @@ fn test_is_removed_leader_readmitted() {
 #[test]
 fn test_is_removed_leader_newer_committed_membership() {
     let mut eng = eng_removed_leader();
-    let newer = stored(4, m234());
+    let newer = Some(Arc::new(positioned(4, m234())));
     eng.state.membership_state = MembershipState::new(newer.clone(), newer);
 
     assert!(!eng.is_removed_leader(&removal(3, 3)));
@@ -118,7 +119,7 @@ fn test_is_removed_leader_newer_committed_membership() {
 #[test]
 fn test_is_removed_leader_uncommitted_membership() {
     let mut eng = eng_removed_leader();
-    eng.state.membership_state.set_effective(stored(4, m234()));
+    eng.state.membership_state.set_effective(positioned(4, m234()));
 
     assert!(!eng.is_removed_leader(&removal(3, 4)));
 }
@@ -128,7 +129,10 @@ fn test_is_removed_leader_uncommitted_membership() {
 #[test]
 fn test_is_removed_leader_membership_contains_this_node() {
     let mut eng = eng_removed_leader();
-    let member = stored(4, Membership::new_with_defaults(vec![btreeset! {2,3}], btreeset! {1}));
+    let member = Some(Arc::new(positioned(
+        4,
+        Membership::new_with_defaults(vec![btreeset! {2,3}], btreeset! {1}),
+    )));
     eng.state.membership_state = MembershipState::new(member.clone(), member);
 
     assert!(!eng.is_removed_leader(&removal(3, 4)));

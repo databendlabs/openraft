@@ -7,10 +7,7 @@ use openraft::raft::AppendEntriesRequest;
 use openraft::raft::AppendError;
 use openraft::raft::VoteRequest;
 use raft_kv_memstore_grpc::protobuf as raftpb;
-use raft_kv_memstore_grpc::typ::Membership;
 use raft_kv_memstore_grpc::typ::Snapshot;
-use raft_kv_memstore_grpc::typ::SnapshotMeta;
-use raft_kv_memstore_grpc::typ::StoredMembership;
 use tonic::Request;
 use tonic::Response;
 use tonic::Status;
@@ -127,19 +124,9 @@ impl GroupRaft for RaftService {
         let pb::GroupSnapshotRequest { group_id, meta, data } = request.into_inner();
         self.partition.hold().await;
         let meta = meta.ok_or_else(|| Status::invalid_argument("no snapshot meta"))?;
-        let vote = meta.vote.ok_or_else(|| Status::invalid_argument("no vote in the snapshot meta"))?;
-        let membership =
-            meta.last_membership.ok_or_else(|| Status::invalid_argument("no membership in the snapshot meta"))?;
-        let membership = Membership::try_from(membership).map_err(|e| Status::invalid_argument(e.to_string()))?;
+        let (vote, meta) = meta.into_parts().map_err(|e| Status::invalid_argument(e.to_string()))?;
 
-        let snapshot = Snapshot {
-            meta: SnapshotMeta {
-                last_log_id: meta.last_log_id.map(Into::into),
-                last_membership: StoredMembership::new(meta.last_membership_log_id.map(Into::into), membership),
-                last_timestamp: Default::default(),
-            },
-            snapshot: data,
-        };
+        let snapshot = Snapshot { meta, snapshot: data };
         let response = self.group(group_id)?.install_full_snapshot(vote, snapshot).await.map_err(internal)?;
         Ok(Response::new(raftpb::SnapshotResponse {
             vote: Some(response.vote),

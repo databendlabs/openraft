@@ -28,6 +28,7 @@ pub(crate) use log_state_reader::LogStateReader;
 pub use membership_state::MembershipState;
 
 use crate::base::shared_id_generator::SharedIdGenerator;
+use crate::membership::RaftMembership;
 use crate::membership::RaftMembershipExt;
 use crate::progress::inflight_id::InflightId;
 use crate::proposer::Leader;
@@ -45,6 +46,7 @@ use crate::vote::RaftVote;
 use crate::vote::raft_vote::RaftVoteExt;
 
 /// A struct used to represent the raft state which a Raft node needs.
+#[since(version = "0.10.3", change = "membership state retains entry timestamps")]
 #[since(version = "0.10.3", change = "keeps the greatest observed log timestamp")]
 #[derive(Clone, Debug)]
 #[derive(PartialEq, Eq)]
@@ -126,7 +128,7 @@ where C: RaftTypeConfig
     }
 
     fn snapshot_last_log_id(&self) -> Option<&LogIdOf<C>> {
-        self.snapshot_meta.last_log_id.as_ref()
+        self.snapshot_meta.last_log_id()
     }
 
     fn purge_upto(&self) -> Option<&LogIdOf<C>> {
@@ -460,7 +462,7 @@ where C: RaftTypeConfig
     /// Configured learners have no campaign, read voter, or write voter role.
     /// Uninitialized and removed nodes also use the passive learner state.
     pub(crate) fn calc_following_state(&self, id: &C::NodeId) -> ServerState {
-        let membership = self.membership_state.effective().membership();
+        let membership = self.membership_state.effective_membership();
         let is_member = membership.contains(id);
         let is_learner = membership.is_learner(id);
         if !is_member || is_learner {
@@ -486,7 +488,7 @@ where C: RaftTypeConfig
     /// [Determine Server State]: crate::docs::data::vote#vote-and-membership-define-the-server-state
     pub(crate) fn is_leading(&self, id: &C::NodeId) -> bool {
         let is_member = self.membership_state.contains(id);
-        let is_committed_campaigner = self.membership_state.committed().is_campaigner(id);
+        let is_committed_campaigner = self.membership_state.committed_membership().is_campaigner(id);
         let owns_vote = self.vote.leader_node_id() == id;
         (is_member || is_committed_campaigner) && owns_vote
     }
@@ -515,11 +517,11 @@ where C: RaftTypeConfig
     /// [`VoteHandler::become_leader()`]: crate::engine::handler::vote_handler::VoteHandler::become_leader
     /// [`Candidate::into_leader()`]: crate::proposer::Candidate::into_leader
     pub(crate) fn new_leader(&mut self) -> Leader<C, WriteQuorumSet<C>> {
-        let em = self.membership_state.effective().membership();
+        let membership = self.membership_state.effective_membership().into_owned();
 
         Leader::new(
             self.vote_ref().to_committed(),
-            em.clone(),
+            membership,
             self.log_ids.last().cloned(),
             self.progress_id_gen.clone(),
         )
@@ -541,10 +543,11 @@ where C: RaftTypeConfig
     pub(crate) fn new_forward_to_leader(&self, to: C::NodeId) -> ForwardToLeader<C> {
         // leader may not step down after being removed from `voters`.
         // It does not have to be a voter, being in membership is just enough
-        let node = self.membership_state.effective().get_node(&to);
+        let membership = self.membership_state.effective_membership();
+        let node = membership.get_node(&to);
 
         if let Some(n) = node {
-            ForwardToLeader::new(to, n.clone())
+            ForwardToLeader::new(to, n.node.clone())
         } else {
             tracing::debug!("id={} is not in membership, when getting leader id", to);
             ForwardToLeader::empty()

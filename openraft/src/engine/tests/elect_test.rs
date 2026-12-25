@@ -22,10 +22,10 @@ use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
 use crate::raft::VoteRequest;
 use crate::raft::VoteResponse;
+use crate::storage::AtLogPosition;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::LeaderIdOf;
 use crate::type_config::alias::LogIdOf;
-use crate::type_config::alias::StoredMembershipOf;
 use crate::utime::Leased;
 use crate::vote::RaftLeaderIdExt;
 
@@ -67,10 +67,7 @@ fn seeded_engine(id: u64, config: EngineConfig<SeededConfig>) -> Engine<SeededCo
     engine.config = config;
     engine.state.log_ids = LogIdList::new(None, [seeded_log_id(0, 0, 0)]);
     engine.state.enable_validation(false);
-    engine.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<SeededConfig>::new(
-        Some(seeded_log_id(0, 0, 0)),
-        m12(),
-    )));
+    engine.state.membership_state.set_effective(AtLogPosition::new(seeded_log_id(0, 0, 0), m12()));
     engine
 }
 
@@ -183,10 +180,7 @@ fn test_successful_pre_vote_resamples_the_real_campaign() {
         let config = EngineConfig::new(1, &election_config());
         let initial = config.timer_config.election_timeout;
         let mut engine = seeded_engine(1, config);
-        engine.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<SeededConfig>::new(
-            Some(seeded_log_id(0, 0, 0)),
-            m1(),
-        )));
+        engine.state.membership_state.set_effective(AtLogPosition::new(seeded_log_id(0, 0, 0), m1()));
 
         engine.pre_elect();
 
@@ -204,10 +198,7 @@ fn test_elect_single_node() -> anyhow::Result<()> {
     {
         let mut eng = eng();
         eng.config.id = 1;
-        eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-            Some(log_id(0, 0, 0)),
-            m1(),
-        )));
+        eng.state.membership_state.set_effective(AtLogPosition::new(log_id(0, 0, 0), m1()));
 
         eng.elect();
 
@@ -243,10 +234,7 @@ fn test_elect_by_leadership_transfer_carries_leader_vote() -> anyhow::Result<()>
     // expired.
     let mut eng = eng();
     eng.config.id = 1;
-    eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(0, 0, 0)),
-        m12(),
-    )));
+    eng.state.membership_state.set_effective(AtLogPosition::new(log_id(0, 0, 0), m12()));
 
     eng.elect_by_leadership_transfer(Vote::new_committed(0, 2));
 
@@ -278,10 +266,7 @@ fn test_elect_again_overrides_previous_campaign() -> anyhow::Result<()> {
     {
         let mut eng = eng();
         eng.config.id = 1;
-        eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-            Some(log_id(0, 0, 0)),
-            m1(),
-        )));
+        eng.state.membership_state.set_effective(AtLogPosition::new(log_id(0, 0, 0), m1()));
 
         // The first campaign, to be overridden by the second one.
         eng.elect();
@@ -320,10 +305,7 @@ fn test_elect_again_overrides_previous_campaign() -> anyhow::Result<()> {
 fn test_election_on_leader_is_ignored() -> anyhow::Result<()> {
     let mut eng = eng();
     eng.config.id = 1;
-    eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(0, 0, 0)),
-        m12(),
-    )));
+    eng.state.membership_state.set_effective(AtLogPosition::new(log_id(0, 0, 0), m12()));
 
     eng.elect();
     eng.candidate_mut().unwrap().grant_by(&1);
@@ -350,10 +332,7 @@ fn test_election_on_leader_is_ignored() -> anyhow::Result<()> {
 fn test_elect_on_leader_with_expired_transfer_steps_down() -> anyhow::Result<()> {
     let mut eng = eng();
     eng.config.id = 1;
-    eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(0, 0, 0)),
-        m12(),
-    )));
+    eng.state.membership_state.set_effective(AtLogPosition::new(log_id(0, 0, 0), m12()));
 
     eng.elect();
     eng.candidate_mut().unwrap().grant_by(&1);
@@ -411,10 +390,7 @@ fn test_elect_multi_node_enter_candidate() -> anyhow::Result<()> {
     {
         let mut eng = eng();
         eng.config.id = 1;
-        eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-            Some(log_id(0, 0, 0)),
-            m12(),
-        )));
+        eng.state.membership_state.set_effective(AtLogPosition::new(log_id(0, 0, 0), m12()));
         eng.state.log_ids = LogIdList::new(None, vec![log_id(0, 0, 0), log_id(1, 1, 1)]);
 
         eng.elect();
@@ -451,14 +427,14 @@ fn test_elect_removed_committed_voter_uses_effective_quorum() {
     eng.state.log_ids = LogIdList::new(None, [log_id(1, 0, 2)]);
     eng.state.vote = Leased::new(UTConfig::<()>::now(), Duration::ZERO, Vote::new(1, 0));
     eng.state.membership_state = MembershipState::new(
-        Arc::new(StoredMembershipOf::<UTConfig>::new(
-            Some(log_id(1, 0, 1)),
+        Some(Arc::new(AtLogPosition::new(
+            log_id(1, 0, 1),
             Membership::new_with_defaults(vec![btreeset! {1,2,3}], []),
-        )),
-        Arc::new(StoredMembershipOf::<UTConfig>::new(
-            Some(log_id(1, 0, 2)),
+        ))),
+        Some(Arc::new(AtLogPosition::new(
+            log_id(1, 0, 2),
             Membership::new_with_defaults(vec![btreeset! {2,3}], []),
-        )),
+        ))),
     );
     eng.state.update_local_committed(&Some(log_id(1, 0, 1)));
 

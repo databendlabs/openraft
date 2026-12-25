@@ -143,7 +143,7 @@ where
         match self {
             Command::BuildSnapshot => None,
             Command::GetSnapshot { .. } => None,
-            Command::InstallFullSnapshot { snapshot, .. } => snapshot.meta.last_log_id.clone(),
+            Command::InstallFullSnapshot { snapshot, .. } => snapshot.meta.last_log_id().cloned(),
             Command::Apply { .. } => None,
             Command::ExternalFunc { .. } => None,
         }

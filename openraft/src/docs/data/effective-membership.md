@@ -19,15 +19,9 @@ The second-to-last membership log has to be committed.
 > after it has been committed. However, this does not simplify the problem, as
 > followers still need to keep track of the last two membership config logs.
 
-In Openraft, the membership state contains these two configs, each held as a
-`StoredMembership`:
-
-```ignore
-pub struct MembershipState<CLID, Mem> {
-    committed: Arc<StoredMembership<CLID, Mem>>,
-    effective: Arc<StoredMembership<CLID, Mem>>,
-}
-```
+`MembershipState` holds each config as an optional `AtLogPosition`. A present
+position retains the entry's log ID and timestamp. A node without a membership
+has no positions.
 
 If conflicting logs that contain a membership configuration log need to be
 deleted on a Follower/Learner, it is necessary to revert at most one membership

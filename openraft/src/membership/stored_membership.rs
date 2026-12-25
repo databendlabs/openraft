@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::io;
-use std::sync::Arc;
 
 use display_more::DisplayOptionExt;
 use openraft_macros::since;
@@ -17,15 +16,10 @@ use crate::storage::AtLogPosition;
 use crate::timestamp::RaftTimestamp;
 use crate::vote::RaftCommittedLeaderId;
 
-/// This struct represents information about a membership config that has already been stored in the
-/// raft logs.
+/// A membership configuration and its optional log ID, without a timestamp.
 ///
-/// It includes log id and a membership config. Such a record is used in the state machine or
-/// snapshot to track the last membership and its log id. And it is also used as a return value for
-/// functions that return membership and its log position.
-///
-/// It derives `Default` for building an uninitialized membership state, e.g., when a raft-node is
-/// just created.
+/// Metrics and older snapshot formats use this type. Use [`AtLogPosition`] when the membership
+/// entry's timestamp is needed. The default represents an uninitialized membership.
 #[since(
     version = "0.10.3",
     change = "`is_quorum()` accepts no candidate set when the membership has no config"
@@ -73,10 +67,6 @@ where
         Self { log_id, membership }
     }
 
-    pub(crate) fn new_arc(log_id: Option<LogId<CLID>>, membership: Mem) -> Arc<Self> {
-        Arc::new(Self::new(log_id, membership))
-    }
-
     /// Pair this membership with the timestamp of its log entry.
     ///
     /// Returns `None` for uninitialized membership and [`io::ErrorKind::InvalidData`] for a
@@ -108,13 +98,6 @@ where
         &self.membership
     }
 
-    /// Returns whether `nid` may start an election under the stored membership configuration.
-    ///
-    /// The log ID does not affect campaign eligibility.
-    pub(crate) fn is_campaigner(&self, nid: &Mem::NodeId) -> bool {
-        self.membership.is_campaigner(nid)
-    }
-
     /// Returns every ID in the read or the write quorum set, once and in ascending order.
     ///
     /// The quorum sets are the membership's [`read_quorum_set()`] and [`write_quorum_set()`].
@@ -133,11 +116,6 @@ where
     /// [`NodeRole::Campaigner`]: crate::membership::NodeRole::Campaigner
     pub fn voter_ids(&self) -> impl Iterator<Item = Mem::NodeId> {
         self.membership.voter_ids()
-    }
-
-    /// Returns known node IDs outside the write voter configurations.
-    pub(crate) fn non_write_voter_ids(&self) -> impl Iterator<Item = Mem::NodeId> + '_ {
-        self.membership.non_write_voter_ids()
     }
 
     /// Returns the metadata of node `node_id`, or `None` if the membership does not know it.

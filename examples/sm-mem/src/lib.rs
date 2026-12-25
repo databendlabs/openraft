@@ -21,7 +21,6 @@ use openraft::alias::EntryPayloadOf;
 use openraft::alias::MembershipOf;
 use openraft::alias::SnapshotMetaOf;
 use openraft::alias::SnapshotOf;
-use openraft::alias::StoredMembershipOf;
 use openraft::macros::since;
 use openraft::storage::AppliedState;
 use openraft::storage::EntryResponder;
@@ -89,36 +88,6 @@ impl StateMachineData {
         };
         self.sessions.insert(id.client_id, session);
         response
-    }
-
-    /// Decode the snapshot data that `build_snapshot()` encodes, or the data of a snapshot built
-    /// before client sessions were added.
-    ///
-    /// Up to 0.10.1, the snapshot data was only [`Self::data`], encoded as the bare key map. A node
-    /// of such a version can still send it during an upgrade, and it decodes with no sessions.
-    ///
-    /// No data decodes as both: its `data` entry would have to be both a map of stored values and
-    /// one stored value. Current data decodes on the first attempt; only the bare key map, or
-    /// invalid data, is parsed a second time.
-    fn decode_snapshot(data: &[u8]) -> Result<Self, io::Error> {
-        let current_err = match serde_json::from_slice::<Self>(data) {
-            Ok(state_machine) => return Ok(state_machine),
-            Err(e) => e,
-        };
-
-        match serde_json::from_slice::<BTreeMap<String, types_kv::VersionedValue>>(data) {
-            Ok(data) => Ok(Self {
-                data,
-                sessions: BTreeMap::new(),
-            }),
-            Err(legacy_err) => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "snapshot data matches neither the current encoding ({current_err}) \
-                     nor the bare key map of 0.10.1 and earlier ({legacy_err})"
-                ),
-            )),
-        }
     }
 
     fn apply_request(&mut self, request: &types_kv::Request, version: u64) -> types_kv::Response {
@@ -217,15 +186,7 @@ where
         let data =
             serde_json::to_vec(&inner.state_machine).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
-        let meta = SnapshotMetaOf::<C> {
-            last_log_id: inner.last_applied_log.as_ref().map(|entry| entry.log_id.clone()),
-            last_membership: inner
-                .last_membership
-                .as_ref()
-                .map(|entry| StoredMembershipOf::<C>::new(Some(entry.log_id.clone()), entry.payload.clone()))
-                .unwrap_or_default(),
-            last_timestamp: inner.last_applied_log.as_ref().map(|entry| entry.timestamp.clone()).unwrap_or_default(),
-        };
+        let meta = SnapshotMetaOf::<C>::new(inner.last_applied_log.clone(), inner.last_membership.clone());
 
         let snapshot = StoredSnapshot {
             meta: meta.clone(),
@@ -314,17 +275,12 @@ where
             data: snapshot.into_inner(),
         };
 
-        let state_machine = StateMachineData::decode_snapshot(&new_snapshot.data)?;
-        let last_applied = meta.last_log_id.clone().map(|log_id| AtLogPositionOf::<C, ()> {
-            log_id,
-            payload: (),
-            timestamp: meta.last_timestamp.clone(),
-        });
-        let membership = meta.last_membership.clone().try_into_entry(Default::default())?;
+        let state_machine =
+            serde_json::from_slice(&new_snapshot.data).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
         let mut inner = self.0.lock().await;
-        inner.last_applied_log = last_applied;
-        inner.last_membership = membership;
+        inner.last_applied_log = meta.last_log().cloned();
+        inner.last_membership = meta.last_membership().cloned();
         inner.state_machine = state_machine;
         inner.current_snapshot = Some(new_snapshot);
 
@@ -373,7 +329,6 @@ mod tests {
     use types_kv::Request;
     use types_kv::RequestId;
     use types_kv::Response;
-    use types_kv::VersionedValue;
 
     use super::*;
 
@@ -450,39 +405,56 @@ mod tests {
     }
 
     #[test]
-    fn a_snapshot_built_before_client_sessions_installs_with_no_sessions() {
-        block_on(async {
-            let built_by_0_10_1 = br#"{"bar":{"value":"y","version":4},"foo":{"value":"x","version":3}}"#;
-            let mut sm = StateMachineStore::<DedupConfig>::default();
-            let meta = SnapshotMetaOf::<DedupConfig>::default();
-            sm.install_snapshot(&meta, Cursor::new(built_by_0_10_1.to_vec())).await.unwrap();
+    fn snapshot_rebuild_preserves_log_time_and_membership_timestamp() {
+        openraft::declare_raft_types!(TsConfig: D = DedupRequest, R = Response, Timestamp = u64);
 
-            let inner = sm.0.lock().await;
-            let want = BTreeMap::from([
-                ("bar".to_string(), VersionedValue {
-                    value: "y".to_string(),
-                    version: 4,
-                }),
-                ("foo".to_string(), VersionedValue {
-                    value: "x".to_string(),
-                    version: 3,
-                }),
-            ]);
-            assert_eq!(want, inner.state_machine.data);
-            assert!(inner.state_machine.sessions.is_empty());
+        block_on(async {
+            let mut source = StateMachineStore::<TsConfig>::default();
+            let membership_id = log_id::<TsConfig>(1, 1, 1);
+            let last_id = log_id::<TsConfig>(1, 1, 3);
+
+            tracing::info!(%last_id, %membership_id, "Snapshot a membership and a later unstamped entry");
+            let snapshot = {
+                let mut membership = EntryOf::<TsConfig>::new_membership(membership_id, Default::default());
+                membership.timestamp = 750;
+                let mut write = EntryOf::<TsConfig>::new_normal(log_id::<TsConfig>(1, 1, 2), write(7, 1, "a"));
+                write.timestamp = 1_000;
+                let blank = EntryOf::<TsConfig>::new_blank(last_id);
+                source
+                    .apply(futures::stream::iter(
+                        [membership, write, blank].map(|entry| Ok((entry, None))),
+                    ))
+                    .await
+                    .unwrap();
+                let snapshot = source.build_snapshot().await.unwrap();
+                assert_eq!(Some(&last_id), snapshot.meta.last_log_id());
+                assert_eq!(1_000, snapshot.meta.last_log().unwrap().timestamp);
+                let membership = snapshot.meta.last_membership().unwrap();
+                assert_eq!(membership_id, membership.log_id);
+                assert_eq!(750, membership.timestamp);
+                snapshot
+            };
+
+            tracing::info!(%last_id, "Install and rebuild without replaying any covered log");
+            {
+                let mut target = StateMachineStore::<TsConfig>::default();
+                target.install_snapshot(&snapshot.meta, snapshot.snapshot).await.unwrap();
+                let rebuilt = target.build_snapshot().await.unwrap();
+                assert_eq!(snapshot.meta, rebuilt.meta);
+            }
         });
     }
 
     #[test]
     fn a_snapshot_with_sessions_answers_a_resent_write_with_its_first_response() {
         block_on(async {
-            let built_by_0_10_2 = concat!(
+            let snapshot = concat!(
                 r#"{"data":{"key":{"value":"a","version":5}},"#,
                 r#""sessions":{"7":{"serial":1,"response":{"value":{"value":"a","version":5}}}}}"#,
             );
             let mut sm = StateMachineStore::<DedupConfig>::default();
             let meta = SnapshotMetaOf::<DedupConfig>::default();
-            sm.install_snapshot(&meta, Cursor::new(built_by_0_10_2.as_bytes().to_vec())).await.unwrap();
+            sm.install_snapshot(&meta, Cursor::new(snapshot.as_bytes().to_vec())).await.unwrap();
 
             let mut inner = sm.0.lock().await;
             assert_eq!(Response::new("a", 5), inner.state_machine.apply(&write(7, 1, "a"), 6));

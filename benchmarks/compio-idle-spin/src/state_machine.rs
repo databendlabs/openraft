@@ -10,23 +10,26 @@ use futures::TryStreamExt;
 use openraft::OptionalSend;
 use openraft::RaftSnapshotBuilder;
 use openraft::alias::AtLogPositionOf;
+use openraft::alias::MembershipOf;
 use openraft::storage::AppliedState;
 use openraft::storage::EntryResponder;
 use openraft::storage::RaftStateMachine;
 
 use crate::type_config::EntryPayload;
-use crate::type_config::LogId;
 use crate::type_config::Snapshot;
 use crate::type_config::SnapshotData;
 use crate::type_config::SnapshotMeta;
-use crate::type_config::StoredMembership;
 use crate::type_config::TypeConfig;
 
-/// The state machine of one node: the last applied log id and the membership.
+/// The state machine of one node: the last applied log and membership positions.
+#[openraft::macros::since(
+    version = "0.10.3",
+    change = "stores the applied log and membership as `AtLogPosition` values"
+)]
 #[derive(Debug, Default)]
 pub struct StateMachine {
-    last_applied: RefCell<Option<LogId>>,
-    membership: RefCell<StoredMembership>,
+    last_applied: RefCell<Option<AtLogPositionOf<TypeConfig, ()>>>,
+    last_membership: RefCell<Option<AtLogPositionOf<TypeConfig, MembershipOf<TypeConfig>>>>,
 }
 
 impl RaftSnapshotBuilder<TypeConfig> for Rc<StateMachine> {
@@ -34,11 +37,10 @@ impl RaftSnapshotBuilder<TypeConfig> for Rc<StateMachine> {
 
     async fn build_snapshot(&mut self) -> Result<Snapshot, io::Error> {
         Ok(Snapshot {
-            meta: SnapshotMeta {
-                last_log_id: *self.last_applied.borrow(),
-                last_membership: self.membership.borrow().clone(),
-                last_timestamp: Default::default(),
-            },
+            meta: SnapshotMeta::new(
+                self.last_applied.borrow().clone(),
+                self.last_membership.borrow().clone(),
+            ),
             snapshot: Cursor::new(Vec::new()),
         })
     }
@@ -49,23 +51,22 @@ impl RaftStateMachine<TypeConfig> for Rc<StateMachine> {
     type SnapshotBuilder = Self;
 
     async fn applied_state(&mut self) -> Result<AppliedState<TypeConfig>, io::Error> {
-        let last_applied = self.last_applied.borrow().map(|log_id| AtLogPositionOf::<TypeConfig, ()>::new(log_id, ()));
-        let last_membership = self.membership.borrow().clone().try_into_entry(Default::default())?;
         Ok(AppliedState {
-            last_applied,
-            last_membership,
+            last_applied: self.last_applied.borrow().clone(),
+            last_membership: self.last_membership.borrow().clone(),
         })
     }
 
     async fn apply<Strm>(&mut self, mut entries: Strm) -> Result<(), io::Error>
     where Strm: Stream<Item = Result<EntryResponder<TypeConfig>, io::Error>> + Unpin + OptionalSend {
         while let Some((entry, responder)) = entries.try_next().await? {
-            *self.last_applied.borrow_mut() = Some(entry.log_id);
+            *self.last_applied.borrow_mut() = Some(AtLogPositionOf::<TypeConfig, ()>::new(entry.log_id, ()));
             let value = match entry.payload {
                 EntryPayload::Blank => 0,
                 EntryPayload::Normal(value) => value,
                 EntryPayload::Membership(membership) => {
-                    *self.membership.borrow_mut() = StoredMembership::new(Some(entry.log_id), membership);
+                    *self.last_membership.borrow_mut() =
+                        Some(AtLogPositionOf::<TypeConfig, _>::new(entry.log_id, membership));
                     0
                 }
             };
@@ -77,8 +78,8 @@ impl RaftStateMachine<TypeConfig> for Rc<StateMachine> {
     }
 
     async fn install_snapshot(&mut self, meta: &SnapshotMeta, _snapshot: SnapshotData) -> Result<(), io::Error> {
-        *self.last_applied.borrow_mut() = meta.last_log_id;
-        *self.membership.borrow_mut() = meta.last_membership.clone();
+        *self.last_applied.borrow_mut() = meta.last_log().cloned();
+        *self.last_membership.borrow_mut() = meta.last_membership().cloned();
         Ok(())
     }
 

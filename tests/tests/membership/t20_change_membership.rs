@@ -94,8 +94,8 @@ async fn update_membership_state() -> anyhow::Result<()> {
             let (committed, effective) = router
                 .with_raft_state(node_id, |st| {
                     (
-                        *st.membership_state.committed().log_id(),
-                        *st.membership_state.effective().log_id(),
+                        st.membership_state.committed_log_id().copied(),
+                        st.membership_state.effective_log_id().copied(),
                     )
                 })
                 .await?;

@@ -30,7 +30,7 @@ async fn with_state_machine() -> Result<()> {
             .with_state_machine(|sm: &mut MemStateMachine| {
                 Box::pin(async move {
                     let d = sm.get_state_machine().await;
-                    d.last_applied_log
+                    d.last_applied_log_id()
                 })
             })
             .await?;

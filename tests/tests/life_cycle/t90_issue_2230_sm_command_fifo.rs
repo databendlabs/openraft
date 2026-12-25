@@ -212,7 +212,7 @@ async fn external_functions_with_queued_applies() -> Result<()> {
             .with_state_machine(|sm: &mut MemStateMachine| Box::pin(async move { sm.get_state_machine().await }))
             .await?;
         let expected_applied = Some(log_id(1, 0, log_index));
-        assert_eq!(expected_applied, state.last_applied_log);
+        assert_eq!(expected_applied, state.last_applied_log_id());
         let expected_status = hashmap! {"foo".to_string() => "request-4".to_string()};
         assert_eq!(expected_status, state.client_status);
 
@@ -282,7 +282,7 @@ async fn shutdown_drains_buffered_commands() -> Result<()> {
         assert_eq!(expected, responses);
         let state = node.state_machine.get_state_machine().await;
         let expected_applied = Some(log_id(1, 0, log_index));
-        assert_eq!(expected_applied, state.last_applied_log);
+        assert_eq!(expected_applied, state.last_applied_log_id());
         let expected_status = hashmap! {"foo".to_string() => "request-4".to_string()};
         assert_eq!(expected_status, state.client_status);
     }
@@ -344,7 +344,7 @@ async fn both_queues_full_with_capacity_one() -> Result<()> {
         n0.external_state_machine_request(move |sm: &mut MemStateMachine| {
             Box::pin(async move {
                 let state = sm.get_state_machine().await;
-                between_tx.send(state.last_applied_log).ok();
+                between_tx.send(state.last_applied_log_id()).ok();
             })
         })
         .await?;
@@ -399,7 +399,7 @@ async fn both_queues_full_with_capacity_one() -> Result<()> {
         let observer = n0.external_state_machine_request(move |sm: &mut MemStateMachine| {
             Box::pin(async move {
                 let state = sm.get_state_machine().await;
-                observed_tx.send(state.last_applied_log).ok();
+                observed_tx.send(state.last_applied_log_id()).ok();
             })
         });
         TypeConfig::timeout(WAIT_TIMEOUT, observer).await??;
@@ -429,7 +429,7 @@ async fn both_queues_full_with_capacity_one() -> Result<()> {
             n0.with_state_machine(|sm: &mut MemStateMachine| Box::pin(async move { sm.get_state_machine().await }));
         let state = TypeConfig::timeout(WAIT_TIMEOUT, read).await??;
         let expected_applied = Some(log_id(1, 0, log_index));
-        assert_eq!(expected_applied, state.last_applied_log);
+        assert_eq!(expected_applied, state.last_applied_log_id());
         let expected_status = hashmap! {"foo".to_string() => "request-2".to_string()};
         assert_eq!(expected_status, state.client_status);
     }
@@ -684,7 +684,7 @@ async fn snapshot_install_waits_behind_queued_applies() -> Result<()> {
         let (_log_store, sm1) = router.get_storage_handle(&1)?;
         let state = sm1.get_state_machine().await;
         let expected_applied = Some(snapshot_log_id);
-        assert_eq!(expected_applied, state.last_applied_log);
+        assert_eq!(expected_applied, state.last_applied_log_id());
         let expected_status = hashmap! {"foo".to_string() => "request-4".to_string()};
         assert_eq!(expected_status, state.client_status);
     }
@@ -846,7 +846,7 @@ async fn worker_storage_error_releases_buffered_writes() -> Result<()> {
 
         let state = sm.get_state_machine().await;
         let expected_applied = Some(log_id(1, 0, log_index - 2));
-        assert_eq!(expected_applied, state.last_applied_log);
+        assert_eq!(expected_applied, state.last_applied_log_id());
         let expected_status = hashmap! {};
         assert_eq!(expected_status, state.client_status);
     }
@@ -952,7 +952,7 @@ async fn worker_storage_error_survives_buffer_cleanup() -> Result<()> {
 
         let state = sm.get_state_machine().await;
         let expected_applied = Some(snapshot_log_id);
-        assert_eq!(expected_applied, state.last_applied_log);
+        assert_eq!(expected_applied, state.last_applied_log_id());
         let expected_status = hashmap! {};
         assert_eq!(expected_status, state.client_status);
     }
@@ -1086,7 +1086,7 @@ async fn bounded_send_handles_full_notification_channel() -> Result<()> {
         n0.external_state_machine_request(move |sm: &mut MemStateMachine| {
             Box::pin(async move {
                 let state = sm.get_state_machine().await;
-                observed_tx.send(state.last_applied_log).ok();
+                observed_tx.send(state.last_applied_log_id()).ok();
             })
         })
         .await?;
@@ -1144,7 +1144,7 @@ async fn bounded_send_handles_full_notification_channel() -> Result<()> {
     {
         sm_gate.release();
         let snapshot = TypeConfig::timeout(WAIT_TIMEOUT, build).await???;
-        let held = snapshot.meta.last_log_id;
+        let held = snapshot.meta.last_log_id().cloned();
         assert_eq!(
             Some(first_snapshot),
             held,
@@ -1228,7 +1228,7 @@ async fn bounded_worker_error_stops_core() -> Result<()> {
         }
         let state = sm.get_state_machine().await;
         let expected = Some(log_id(1, 0, log_index));
-        assert_eq!(expected, state.last_applied_log);
+        assert_eq!(expected, state.last_applied_log_id());
         let expected_status = hashmap! {};
         assert_eq!(expected_status, state.client_status);
         TypeConfig::timeout(WAIT_TIMEOUT, router.stop_node(0)).await??;
@@ -1288,7 +1288,7 @@ async fn bounded_send_does_not_block_shutdown() -> Result<()> {
         drop(release_2);
         let state = node.state_machine.get_state_machine().await;
         let expected = Some(log_id(1, 0, log_index));
-        assert_eq!(expected, state.last_applied_log);
+        assert_eq!(expected, state.last_applied_log_id());
         let expected_status = hashmap! {};
         assert_eq!(expected_status, state.client_status);
     }

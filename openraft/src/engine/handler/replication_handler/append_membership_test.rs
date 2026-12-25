@@ -23,8 +23,8 @@ use crate::replication::payload::Payload;
 use crate::replication::replicate::Replicate;
 use crate::replication::response::Progress;
 use crate::replication::response::ReplicationResult;
+use crate::storage::AtLogPosition;
 use crate::type_config::TypeConfigExt;
-use crate::type_config::alias::StoredMembershipOf;
 use crate::utime::Leased;
 use crate::vote::raft_vote::RaftVoteExt;
 
@@ -56,8 +56,8 @@ fn eng() -> Engine<UTConfig> {
     let mut eng = Engine::testing_default(0);
     eng.config.id = 2;
     eng.state.membership_state = MembershipState::new(
-        Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), m01())),
-        Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(2, 1, 3)), m23())),
+        Some(Arc::new(AtLogPosition::new(log_id(1, 1, 1), m01()))),
+        Some(Arc::new(AtLogPosition::new(log_id(2, 1, 3), m23()))),
     );
     eng.state.vote = Leased::new(
         UTConfig::<()>::now(),
@@ -75,7 +75,7 @@ fn test_leader_append_membership_for_leader() -> anyhow::Result<()> {
     eng.testing_new_leader();
     eng.output.take_commands();
 
-    eng.replication_handler().append_membership(&log_id(3, 1, 4), &m34());
+    eng.replication_handler().append_membership(AtLogPosition::new(log_id(3, 1, 4), m34()));
 
     // As `LeaderHandler::leader_append_entries()` does after it appends the membership.
 
@@ -83,8 +83,8 @@ fn test_leader_append_membership_for_leader() -> anyhow::Result<()> {
 
     assert_eq!(
         MembershipState::new(
-            Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(2, 1, 3)), m23())),
-            Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(3, 1, 4)), m34()))
+            Some(Arc::new(AtLogPosition::new(log_id(2, 1, 3), m23()))),
+            Some(Arc::new(AtLogPosition::new(log_id(3, 1, 4), m34())))
         ),
         eng.state.membership_state
     );
@@ -148,10 +148,7 @@ fn test_leader_append_membership_update_learner_process() -> anyhow::Result<()> 
     // 10 This preserves the original ranges: (1,1) covers indices 1-9, (5,1) covers index 10
     eng.state.log_ids = LogIdList::new(None, [log_id(0, 0, 0), log_id(1, 1, 9), log_id(5, 1, 10)]);
 
-    eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(2, 1, 3)),
-        m23_45(),
-    )));
+    eng.state.membership_state.set_effective(AtLogPosition::new(log_id(2, 1, 3), m23_45()));
 
     // Make it a real leader: voted for itself and vote is committed.
     eng.testing_new_leader();
@@ -181,7 +178,7 @@ fn test_leader_append_membership_update_learner_process() -> anyhow::Result<()> 
         unreachable!("leader should not be None");
     }
 
-    eng.replication_handler().append_membership(&log_id(3, 1, 4), &m4_356());
+    eng.replication_handler().append_membership(AtLogPosition::new(log_id(3, 1, 4), m4_356()));
 
     // As `LeaderHandler::leader_append_entries()` does after it appends the membership.
 
@@ -189,8 +186,8 @@ fn test_leader_append_membership_update_learner_process() -> anyhow::Result<()> 
 
     assert_eq!(
         MembershipState::new(
-            Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(2, 1, 3)), m23_45())),
-            Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(3, 1, 4)), m4_356()))
+            Some(Arc::new(AtLogPosition::new(log_id(2, 1, 3), m23_45()))),
+            Some(Arc::new(AtLogPosition::new(log_id(3, 1, 4), m4_356())))
         ),
         eng.state.membership_state
     );
@@ -243,10 +240,7 @@ fn test_leader_append_membership_update_learner_process() -> anyhow::Result<()> 
 #[test]
 fn test_leader_append_membership_updates_self_quorum() -> anyhow::Result<()> {
     let mut eng = eng();
-    eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(2, 1, 3)),
-        m2(),
-    )));
+    eng.state.membership_state.set_effective(AtLogPosition::new(log_id(2, 1, 3), m2()));
 
     // Make it a real leader: voted for itself and vote is committed.
     eng.testing_new_leader();
@@ -254,7 +248,7 @@ fn test_leader_append_membership_updates_self_quorum() -> anyhow::Result<()> {
     let self_quorum = eng.leader_ref().unwrap().is_self_quorum();
     assert!(self_quorum, "node 2 alone is a majority of {{2}}");
 
-    eng.replication_handler().append_membership(&log_id(3, 1, 4), &m23());
+    eng.replication_handler().append_membership(AtLogPosition::new(log_id(3, 1, 4), m23()));
 
     // As `LeaderHandler::leader_append_entries()` does after it appends the membership.
 
@@ -291,7 +285,7 @@ fn test_leader_append_membership_renews_the_stream_of_a_changed_node() -> anyhow
     for inflight_4 in [logs_since_4, snapshot_4] {
         let mut eng = Engine::<C>::testing_default(0);
         eng.config.id = 2;
-        let old = Arc::new(StoredMembershipOf::<C>::new(Some(log_id(1, 1, 1)), m23_4_at("old")));
+        let old = Some(Arc::new(AtLogPosition::new(log_id(1, 1, 1), m23_4_at("old"))));
         eng.state.membership_state = MembershipState::new(old.clone(), old);
         eng.state.log_ids = LogIdList::new(None, [log_id(1, 1, 3)]);
         eng.state.vote = Leased::new(C::now(), Duration::from_millis(500), Vote::new_committed(6, 2));
@@ -318,7 +312,7 @@ fn test_leader_append_membership_renews_the_stream_of_a_changed_node() -> anyhow
         };
 
         tracing::info!("--- a membership log moves learner 4 to a new address");
-        eng.replication_handler().append_membership(&log_id(1, 1, 4), &m23_4_at("new"));
+        eng.replication_handler().append_membership(AtLogPosition::new(log_id(1, 1, 4), m23_4_at("new")));
         // As `LeaderHandler::leader_append_entries()` does after it appends the membership.
         eng.replication_handler().initiate_replication();
 

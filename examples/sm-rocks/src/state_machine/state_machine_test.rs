@@ -164,7 +164,10 @@ fn older_builder_does_not_replace_newer_snapshot() {
 
         let newer_snapshot = newer.build_snapshot().await.unwrap();
         let older_snapshot = older.build_snapshot().await.unwrap();
-        assert_eq!(newer_snapshot.meta.last_log_id, older_snapshot.meta.last_log_id);
+        assert_eq!(
+            newer_snapshot.meta.last_log_id().cloned(),
+            older_snapshot.meta.last_log_id().cloned()
+        );
 
         let current = state_machine.get_current_snapshot().await.unwrap().unwrap();
         assert_eq!(newer_snapshot.snapshot.db_path(), current.snapshot.db_path());
@@ -225,7 +228,7 @@ fn install_removes_existing_last_log_id_when_snapshot_has_none() {
     TypeConfig::run(async {
         let (_source_dir, mut source) = new_state_machine();
         let snapshot = build_snapshot(&mut source).await;
-        assert_eq!(None, snapshot.meta.last_log_id);
+        assert_eq!(None, snapshot.meta.last_log_id().cloned());
 
         let (_target_dir, mut target) = new_state_machine();
         apply_set(&mut target, 1, "old", "value").await;
@@ -320,7 +323,7 @@ fn restart_opens_generation_named_by_current() {
             index = 3,
             "Reopen CURRENT and read both timestamps from the durable generation"
         );
-        {
+        let checkpoint = {
             let mut reopened = RocksStateMachine::<Timestamped>::open(base_dir.path()).unwrap();
             assert_eq!(expected_path, reopened.active.db_path());
             assert_eq!(expected_data, reopened.data().unwrap());
@@ -342,6 +345,23 @@ fn restart_opens_generation_named_by_current() {
                 applied.last_membership
             );
             assert!(reopened.get_current_snapshot().await.unwrap().is_none());
+            let checkpoint = reopened.get_snapshot_builder().await.build_snapshot().await.unwrap();
+            assert_eq!(applied.last_applied.as_ref(), checkpoint.meta.last_log());
+            assert_eq!(applied.last_membership.as_ref(), checkpoint.meta.last_membership());
+            checkpoint
+        };
+
+        tracing::info!(
+            index = 3,
+            "Install the checkpoint and rebuild it from the received generation"
+        );
+        {
+            let target_dir = TempDir::new().unwrap();
+            let mut target = RocksStateMachine::<Timestamped>::open(target_dir.path()).unwrap();
+            target.install_snapshot(&checkpoint.meta, checkpoint.snapshot).await.unwrap();
+            let rebuilt = target.get_snapshot_builder().await.build_snapshot().await.unwrap();
+            assert_eq!(checkpoint.meta, rebuilt.meta);
+            assert_eq!(expected_data, target.data().unwrap());
         }
     });
 }
@@ -387,11 +407,7 @@ fn install_rejects_checkpoint_without_data_column_family() {
         let descriptors = [ColumnFamilyDescriptor::new("sm_meta", Options::default())];
         let malformed = DB::open_cf_descriptors(&options, &received_path, descriptors).unwrap();
         drop(malformed);
-        let meta = SnapshotMetaOf::<TypeConfig> {
-            last_log_id: None,
-            last_membership: StoredMembershipOf::<TypeConfig>::default(),
-            last_timestamp: Default::default(),
-        };
+        let meta = SnapshotMetaOf::<TypeConfig>::default();
 
         target.install_snapshot(&meta, received).await.unwrap_err();
 

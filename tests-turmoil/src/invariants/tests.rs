@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use openraft::EntryPayload;
+use openraft::alias::AtLogPositionOf;
 use openraft::alias::LogIdListOf;
 use openraft::metrics::RaftMetrics;
 use openraft::storage::IOFlushed;
@@ -191,8 +192,8 @@ impl SnapshotBuilder {
         }
 
         let sm = StateMachineData {
-            last_applied: self.sm_last_applied,
-            last_membership: StoredMembership::default(),
+            last_applied: self.sm_last_applied.map(|id| AtLogPositionOf::<TypeConfig, ()>::new(id, ())),
+            last_membership: None,
             data: self.sm_data,
         };
 
@@ -648,12 +649,12 @@ fn state_machine_safety_divergence_at_same_applied() {
 #[test]
 fn state_machine_safety_compares_stored_membership() {
     let applied = log_id(2, 1, 3);
-    let membership_log_id = Some(log_id(2, 1, 2));
+    let membership_log_id = log_id(2, 1, 2);
     let config = crate::typ::majority_membership(vec![BTreeSet::from([1, 2])], vec![]);
     let mut snaps = [1, 2].map(|node| {
         let (id, mut snapshot) =
             SnapshotBuilder::new(node).committed(applied).applied(applied).sm_data("k", "v").build();
-        snapshot.sm.last_membership = StoredMembership::new(membership_log_id, config.clone());
+        snapshot.sm.last_membership = Some(AtLogPositionOf::<TypeConfig, _>::new(membership_log_id, config.clone()));
         (id, snapshot)
     });
 
@@ -665,7 +666,7 @@ fn state_machine_safety_compares_stored_membership() {
     tracing::info!(node = 2, %applied, "Reject a different membership config at the same membership log ID");
     {
         let different = crate::typ::majority_membership(vec![BTreeSet::from([1])], vec![2]);
-        snaps[1].1.sm.last_membership = StoredMembership::new(membership_log_id, different);
+        snaps[1].1.sm.last_membership = Some(AtLogPositionOf::<TypeConfig, _>::new(membership_log_id, different));
         let violations = check(&snaps);
         let [violation @ InvariantViolation::StateMachineDivergence { index: 3, .. }] = violations.as_slice() else {
             panic!("expected only a stored membership divergence: {violations:?}");
@@ -678,7 +679,7 @@ fn state_machine_safety_compares_stored_membership() {
 
     tracing::info!(node = 2, %applied, "Reject the same membership config at a different membership log ID");
     {
-        snaps[1].1.sm.last_membership = StoredMembership::new(Some(log_id(1, 1, 1)), config);
+        snaps[1].1.sm.last_membership = Some(AtLogPositionOf::<TypeConfig, _>::new(log_id(1, 1, 1), config));
         let violations = check(&snaps);
         assert_variant!(violations, InvariantViolation::StateMachineDivergence {
             index: 3,

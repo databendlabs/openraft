@@ -5,7 +5,6 @@ use maplit::btreeset;
 
 use crate::BasicNode;
 use crate::Membership;
-use crate::StoredMembership;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::UtClid;
 use crate::engine::testing::log_id;
@@ -14,13 +13,16 @@ use crate::errors::InProgress;
 use crate::errors::NodeMetadataChanged;
 use crate::errors::UnsupportedMembershipTransition;
 use crate::raft_state::MembershipState;
+use crate::storage::AtLogPosition;
+use crate::type_config::alias::AtLogPositionOf;
 use crate::type_config::alias::MembershipStateOf;
-use crate::type_config::alias::StoredMembershipOf;
 
-/// Create an Arc<StoredMembership>
-fn effmem(term: u64, index: u64, m: Membership<u64, ()>) -> Arc<StoredMembershipOf<UTConfig>> {
-    let lid = Some(log_id(term, 1, index));
-    Arc::new(StoredMembershipOf::<UTConfig>::new(lid, m))
+fn effmem(
+    term: u64,
+    index: u64,
+    m: Membership<u64, ()>,
+) -> Option<Arc<AtLogPositionOf<UTConfig, Membership<u64, ()>>>> {
+    Some(Arc::new(AtLogPosition::new(log_id(term, 1, index), m)))
 }
 
 fn m1() -> Membership<u64, ()> {
@@ -47,7 +49,7 @@ fn test_membership_state_roles_use_effective_config() {
 
     let campaigners = (0..=9).filter(|id| state.is_campaigner(id)).collect::<Vec<_>>();
     assert_eq!(vec![1, 2, 3, 4, 5], campaigners);
-    let membership = state.effective().membership();
+    let membership = state.effective_membership();
     let read_voters = (0..=9).filter(|id| membership.is_read_voter(id)).collect::<Vec<_>>();
     assert_eq!(vec![1, 2, 3, 4, 5], read_voters);
     let write_voters = (0..=9).filter(|id| membership.is_write_voter(id)).collect::<Vec<_>>();
@@ -67,7 +69,7 @@ fn test_campaign_eligibility_ends_when_removal_commits() {
     {
         let campaigners = (0..=6).filter(|id| state.is_campaigner(id)).collect::<Vec<_>>();
         assert_eq!(vec![2], campaigners);
-        let membership = state.effective().membership();
+        let membership = state.effective_membership();
         let read_voters = (0..=6).filter(|id| membership.is_read_voter(id)).collect::<Vec<_>>();
         assert_eq!(vec![2], read_voters);
         let write_voters = (0..=6).filter(|id| membership.is_write_voter(id)).collect::<Vec<_>>();
@@ -84,7 +86,7 @@ fn test_campaign_eligibility_ends_when_removal_commits() {
 
         let campaigners = (0..=6).filter(|id| state.is_campaigner(id)).collect::<Vec<_>>();
         assert_eq!(vec![2], campaigners);
-        let membership = state.effective().membership();
+        let membership = state.effective_membership();
         let read_voters = (0..=6).filter(|id| membership.is_read_voter(id)).collect::<Vec<_>>();
         assert_eq!(vec![2], read_voters);
         let write_voters = (0..=6).filter(|id| membership.is_write_voter(id)).collect::<Vec<_>>();
@@ -102,11 +104,11 @@ fn test_membership_roles_revert_when_pending_config_is_truncated() {
     let mut state = MembershipStateOf::<UTConfig>::new(effmem(1, 1, committed), effmem(1, 2, effective));
 
     let reverted = state.truncate(2);
-    let expected = Some(state.committed().clone());
-    assert_eq!(expected, reverted);
+    assert!(reverted);
+    assert_eq!(state.committed(), state.effective());
     let campaigners = (0..=5).filter(|id| state.is_campaigner(id)).collect::<Vec<_>>();
     assert_eq!(vec![1, 2], campaigners);
-    let membership = state.effective().membership();
+    let membership = state.effective_membership();
     let read_voters = (0..=5).filter(|id| membership.is_read_voter(id)).collect::<Vec<_>>();
     assert_eq!(vec![1, 2], read_voters);
     let write_voters = (0..=5).filter(|id| membership.is_write_voter(id)).collect::<Vec<_>>();
@@ -120,48 +122,46 @@ fn test_membership_roles_revert_when_pending_config_is_truncated() {
 fn test_membership_state_update_committed() -> anyhow::Result<()> {
     let new = || {
         MembershipStateOf::<UTConfig>::new(
-            Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(2, 1, 2)), m1())),
-            Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(3, 1, 4)), m123_345())),
+            Some(Arc::new(AtLogPosition::new(log_id(2, 1, 2), m1()))),
+            Some(Arc::new(AtLogPosition::new(log_id(3, 1, 4), m123_345()))),
         )
     };
-    let stored = |log_id, membership| Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id), membership));
+    let position = AtLogPosition::new;
 
     // Smaller new committed won't take effect.
     {
         let mut x = new();
-        x.install_membership_snapshot(stored(log_id(1, 1, 1), m12()), 1);
-        assert_eq!(&Some(log_id(2, 1, 2)), x.committed().log_id());
-        assert_eq!(&Some(log_id(3, 1, 4)), x.effective().log_id());
+        x.install_membership_snapshot(Some(&position(log_id(1, 1, 1), m12())), 1);
+        assert_eq!(Some(&log_id(2, 1, 2)), x.committed_log_id());
+        assert_eq!(Some(&log_id(3, 1, 4)), x.effective_log_id());
     }
 
     // Update committed, not effective.
     {
         let mut x = new();
-        x.install_membership_snapshot(stored(log_id(2, 1, 3), m12()), 3);
-        assert_eq!(&Some(log_id(2, 1, 3)), x.committed().log_id());
-        assert_eq!(&Some(log_id(3, 1, 4)), x.effective().log_id());
+        x.install_membership_snapshot(Some(&position(log_id(2, 1, 3), m12())), 3);
+        assert_eq!(Some(&log_id(2, 1, 3)), x.committed_log_id());
+        assert_eq!(Some(&log_id(3, 1, 4)), x.effective_log_id());
     }
 
     // Update both: the snapshot holds the local effective entry, which a log ID identifies with
     // its membership, so that entry becomes committed without new contents.
     {
         let mut x = new();
-        let local_effective = x.effective().clone();
-        x.install_membership_snapshot(stored(log_id(3, 1, 4), m123_345()), 4);
-        assert_eq!(
-            MembershipStateOf::<UTConfig>::new(local_effective.clone(), local_effective),
-            x
-        );
+        let local_effective = x.effective().unwrap().clone();
+        x.install_membership_snapshot(Some(&position(log_id(3, 1, 4), m123_345())), 4);
+        assert_eq!(Some(&local_effective), x.committed());
+        assert_eq!(Some(&local_effective), x.effective());
     }
 
     // Update both, greater log_id.index should update the effective.
     // Because leader may have a smaller log_id that is committed.
     {
         let mut x = new();
-        x.install_membership_snapshot(stored(log_id(2, 1, 5), m12()), 5);
-        assert_eq!(&Some(log_id(2, 1, 5)), x.committed().log_id());
-        assert_eq!(&Some(log_id(2, 1, 5)), x.effective().log_id());
-        assert_eq!(&m12(), x.effective().membership());
+        x.install_membership_snapshot(Some(&position(log_id(2, 1, 5), m12())), 5);
+        assert_eq!(Some(&log_id(2, 1, 5)), x.committed_log_id());
+        assert_eq!(Some(&log_id(2, 1, 5)), x.effective_log_id());
+        assert_eq!(&m12(), x.effective_membership().as_ref());
     }
 
     Ok(())
@@ -172,7 +172,7 @@ fn test_install_membership_snapshot_resets_purged_effective() -> anyhow::Result<
     let snapshot_membership = effmem(5, 4, m12());
     let mut ms = MembershipStateOf::<UTConfig>::new(effmem(2, 2, m1()), effmem(4, 8, m123_345()));
 
-    ms.install_membership_snapshot(snapshot_membership.clone(), 9);
+    ms.install_membership_snapshot(snapshot_membership.as_deref(), 9);
 
     assert_eq!(
         MembershipStateOf::<UTConfig>::new(snapshot_membership.clone(), snapshot_membership),
@@ -187,7 +187,7 @@ fn test_install_membership_snapshot_resets_effective_at_purge_boundary() -> anyh
     let snapshot_membership = effmem(5, 4, m12());
     let mut ms = MembershipStateOf::<UTConfig>::new(effmem(2, 2, m1()), effmem(4, 8, m123_345()));
 
-    ms.install_membership_snapshot(snapshot_membership.clone(), 8);
+    ms.install_membership_snapshot(snapshot_membership.as_deref(), 8);
 
     assert_eq!(
         MembershipStateOf::<UTConfig>::new(snapshot_membership.clone(), snapshot_membership),
@@ -203,7 +203,7 @@ fn test_install_membership_snapshot_keeps_uncovered_effective() -> anyhow::Resul
     let local_effective = effmem(4, 8, m123_345());
     let mut ms = MembershipStateOf::<UTConfig>::new(snapshot_membership.clone(), local_effective.clone());
 
-    ms.install_membership_snapshot(snapshot_membership.clone(), 7);
+    ms.install_membership_snapshot(snapshot_membership.as_deref(), 7);
 
     assert_eq!(
         MembershipStateOf::<UTConfig>::new(snapshot_membership, local_effective),
@@ -218,11 +218,11 @@ fn test_membership_state_append() -> anyhow::Result<()> {
     let new = || MembershipStateOf::<UTConfig>::new(effmem(2, 2, m1()), effmem(3, 4, m123_345()));
 
     let mut ms = new();
-    ms.append(effmem(4, 5, m12()));
+    ms.append(AtLogPosition::new(log_id(4, 1, 5), m12()));
 
-    assert_eq!(&Some(log_id(3, 1, 4)), ms.committed().log_id());
-    assert_eq!(&Some(log_id(4, 1, 5)), ms.effective().log_id());
-    assert_eq!(&m12(), ms.effective().membership());
+    assert_eq!(Some(&log_id(3, 1, 4)), ms.committed_log_id());
+    assert_eq!(Some(&log_id(4, 1, 5)), ms.effective_log_id());
+    assert_eq!(&m12(), ms.effective_membership().as_ref());
 
     Ok(())
 }
@@ -235,40 +235,40 @@ fn test_membership_state_commit() -> anyhow::Result<()> {
     {
         let mut ms = new();
         ms.commit(&Some(log_id(1, 1, 1)));
-        assert_eq!(&Some(log_id(2, 1, 2)), ms.committed().log_id());
-        assert_eq!(&Some(log_id(3, 1, 4)), ms.effective().log_id());
+        assert_eq!(Some(&log_id(2, 1, 2)), ms.committed_log_id());
+        assert_eq!(Some(&log_id(3, 1, 4)), ms.effective_log_id());
     }
 
     // Equal committed
     {
         let mut ms = new();
         ms.commit(&Some(log_id(2, 1, 2)));
-        assert_eq!(&Some(log_id(2, 1, 2)), ms.committed().log_id());
-        assert_eq!(&Some(log_id(3, 1, 4)), ms.effective().log_id());
+        assert_eq!(Some(&log_id(2, 1, 2)), ms.committed_log_id());
+        assert_eq!(Some(&log_id(3, 1, 4)), ms.effective_log_id());
     }
 
     // Greater than committed, smaller than effective
     {
         let mut ms = new();
         ms.commit(&Some(log_id(2, 1, 3)));
-        assert_eq!(&Some(log_id(2, 1, 2)), ms.committed().log_id());
-        assert_eq!(&Some(log_id(3, 1, 4)), ms.effective().log_id());
+        assert_eq!(Some(&log_id(2, 1, 2)), ms.committed_log_id());
+        assert_eq!(Some(&log_id(3, 1, 4)), ms.effective_log_id());
     }
 
     // Greater than committed, equal effective
     {
         let mut ms = new();
         ms.commit(&Some(log_id(3, 1, 4)));
-        assert_eq!(&Some(log_id(3, 1, 4)), ms.committed().log_id());
-        assert_eq!(&Some(log_id(3, 1, 4)), ms.effective().log_id());
+        assert_eq!(Some(&log_id(3, 1, 4)), ms.committed_log_id());
+        assert_eq!(Some(&log_id(3, 1, 4)), ms.effective_log_id());
     }
 
     // Greater than effective
     {
         let mut ms = new();
         ms.commit(&Some(log_id(3, 1, 5)));
-        assert_eq!(&Some(log_id(3, 1, 4)), ms.committed().log_id());
-        assert_eq!(&Some(log_id(3, 1, 4)), ms.effective().log_id());
+        assert_eq!(Some(&log_id(3, 1, 4)), ms.committed_log_id());
+        assert_eq!(Some(&log_id(3, 1, 4)), ms.effective_log_id());
     }
 
     // Commit again: the effective membership is already committed; committed stays unchanged.
@@ -276,16 +276,16 @@ fn test_membership_state_commit() -> anyhow::Result<()> {
         let mut ms = new();
         ms.commit(&Some(log_id(3, 1, 4)));
         ms.commit(&Some(log_id(3, 1, 5)));
-        assert_eq!(&Some(log_id(3, 1, 4)), ms.committed().log_id());
-        assert_eq!(&Some(log_id(3, 1, 4)), ms.effective().log_id());
+        assert_eq!(Some(&log_id(3, 1, 4)), ms.committed_log_id());
+        assert_eq!(Some(&log_id(3, 1, 4)), ms.effective_log_id());
     }
 
     // Initial state: both log ids are None; committed stays None.
     {
         let mut ms = MembershipStateOf::<UTConfig>::default();
         ms.commit(&Some(log_id(1, 1, 1)));
-        assert_eq!(&None, ms.committed().log_id());
-        assert_eq!(&None, ms.effective().log_id());
+        assert_eq!(None, ms.committed_log_id());
+        assert_eq!(None, ms.effective_log_id());
     }
 
     Ok(())
@@ -297,26 +297,23 @@ fn test_membership_state_truncate() -> anyhow::Result<()> {
 
     {
         let mut ms = new();
-        let res = ms.truncate(5);
-        assert!(res.is_none());
-        assert_eq!(&Some(log_id(2, 1, 2)), ms.committed().log_id());
-        assert_eq!(&Some(log_id(3, 1, 4)), ms.effective().log_id());
+        assert!(!ms.truncate(5));
+        assert_eq!(Some(&log_id(2, 1, 2)), ms.committed_log_id());
+        assert_eq!(Some(&log_id(3, 1, 4)), ms.effective_log_id());
     }
 
     {
         let mut ms = new();
-        let res = ms.truncate(4);
-        assert_eq!(&Some(log_id(2, 1, 2)), res.unwrap().log_id());
-        assert_eq!(&Some(log_id(2, 1, 2)), ms.committed().log_id());
-        assert_eq!(&Some(log_id(2, 1, 2)), ms.effective().log_id());
+        assert!(ms.truncate(4));
+        assert_eq!(Some(&log_id(2, 1, 2)), ms.committed_log_id());
+        assert_eq!(Some(&log_id(2, 1, 2)), ms.effective_log_id());
     }
 
     {
         let mut ms = new();
-        let res = ms.truncate(3);
-        assert_eq!(&Some(log_id(2, 1, 2)), res.unwrap().log_id());
-        assert_eq!(&Some(log_id(2, 1, 2)), ms.committed().log_id());
-        assert_eq!(&Some(log_id(2, 1, 2)), ms.effective().log_id());
+        assert!(ms.truncate(3));
+        assert_eq!(Some(&log_id(2, 1, 2)), ms.committed_log_id());
+        assert_eq!(Some(&log_id(2, 1, 2)), ms.effective_log_id());
     }
 
     Ok(())
@@ -331,7 +328,7 @@ fn committed_state(m: Membership<u64, ()>) -> MembershipStateOf<UTConfig> {
 
 /// The same as [`committed_state`], for a `Node` type that carries metadata.
 fn committed_node_state(m: Membership<u64, BasicNode>) -> MembershipState<UtClid, Membership<u64, BasicNode>> {
-    let stored = Arc::new(StoredMembership::new(Some(log_id(3, 1, 4)), m));
+    let stored = Some(Arc::new(AtLogPosition::new(log_id(3, 1, 4), m)));
     MembershipState::new(stored.clone(), stored)
 }
 
@@ -420,8 +417,8 @@ fn test_validate_append_membership_node_metadata() -> anyhow::Result<()> {
 fn test_membership_state_display() {
     let state = MembershipState::new(effmem(1, 1, m1()), effmem(2, 2, m12()));
     assert_eq!(
-        "MembershipState{committed: {log_id:T1-N1.1, {voters:[{1:()}], learners:[]}}, \
-         effective: {log_id:T2-N1.2, {voters:[{1:(),2:()}], learners:[]}}}",
+        "MembershipState{committed: T1-N1.1:{voters:[{1:()}], learners:[]}, \
+         effective: T2-N1.2:{voters:[{1:(),2:()}], learners:[]}}",
         state.to_string()
     );
 }
@@ -430,8 +427,8 @@ fn test_membership_state_display() {
 #[test]
 fn test_membership_state_validate_rejects_committed_after_effective() {
     let m = || Membership::<u64, ()>::new_with_defaults(vec![btreeset! {1, 2}], []);
-    let committed = Arc::new(StoredMembership::new(Some(log_id(1, 0, 3)), m()));
-    let effective = Arc::new(StoredMembership::new(Some(log_id(1, 0, 2)), m()));
+    let committed = Some(Arc::new(AtLogPosition::new(log_id(1, 0, 3), m())));
+    let effective = Some(Arc::new(AtLogPosition::new(log_id(1, 0, 2), m())));
 
     let state = MembershipState::<UtClid, Membership<u64, ()>>::new(committed, effective);
 

@@ -18,9 +18,9 @@ use crate::engine::Engine;
 pub use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
 pub use crate::quorum::QuorumSet;
+use crate::storage::AtLogPosition;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::PayloadOf;
-use crate::type_config::alias::StoredMembershipOf;
 use crate::utime::Leased;
 
 /// An `Engine` that is an established leader, for benchmarking `leader_append_entries()`.
@@ -42,14 +42,14 @@ impl BenchEngine {
         eng.state.log_ids.append(log_id(1, 1, 1));
         eng.state.log_ids.append(log_id(2, 1, 3));
         eng.state.membership_state = MembershipState::new(
-            Arc::new(StoredMembershipOf::<UTConfig>::new(
-                Some(log_id(1, 1, 1)),
+            Some(Arc::new(AtLogPosition::new(
+                log_id(1, 1, 1),
                 Membership::<u64, ()>::new_with_defaults(vec![btreeset! {0, 1}], []),
-            )),
-            Arc::new(StoredMembershipOf::<UTConfig>::new(
-                Some(log_id(2, 1, 3)),
+            ))),
+            Some(Arc::new(AtLogPosition::new(
+                log_id(2, 1, 3),
                 Membership::<u64, ()>::new_with_defaults(vec![btreeset! {2, 3}], btreeset! {1, 2, 3}),
-            )),
+            ))),
         );
         eng.testing_new_leader();
         eng.state.server_state = eng.calc_server_state();

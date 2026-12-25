@@ -5,6 +5,7 @@ use anyhow::Result;
 use maplit::btreemap;
 use maplit::btreeset;
 use openraft::Config;
+use openraft::EntryPayload;
 use openraft::Membership;
 use openraft::ServerState;
 use openraft::SnapshotPolicy;
@@ -181,34 +182,51 @@ async fn restarted_leader_recovers_the_applied_watermark() -> Result<()> {
         ..cluster_config(SnapshotPolicy::Never)
     };
     let sources = btreemap! {0 => Clock::at(1_000_000)};
-    let cluster = TestCluster::<TypeConfig>::start_with_timestamp_sources(config, membership, sources).await?;
+    let cluster = TestCluster::<TypeConfig>::start_with_timestamp_sources(config, membership.clone(), sources).await?;
 
-    tracing::info!(index = 1, "--- elect node 0 and apply its stamped blank entry");
-    {
+    tracing::info!(index = 2, "--- elect node 0 and apply a stamped membership");
+    let membership_position = {
         let raft = cluster.raft(0);
         raft.trigger().elect(false).await?;
-        raft.wait(timeout()).applied_index(Some(1), "apply stamped blank").await?;
-        assert_eq!(Some(&1_000_000), applied_timestamps(&cluster, 0).last());
-    }
+        raft.wait(timeout()).applied_index(Some(1), "apply the leader's blank entry").await?;
+        let written = raft.append_membership(membership, EntryPayload::Blank, []).await?;
+        let index = written.log_id.index();
+        raft.wait(timeout()).applied_index(Some(index), "apply stamped membership").await?;
+        let position = raft.with_raft_state(|state| state.membership_state.committed().cloned()).await?.unwrap();
+        assert_eq!(written.log_id, position.log_id);
+        assert_eq!(1_000_000, position.timestamp);
+        position
+    };
 
     tracing::info!(
-        index = 2,
+        index = 3,
         "--- restart without a source so the last applied entry is unstamped"
     );
     {
         cluster.restart::<Clock>(0, None).await?;
-        cluster.raft(0).wait(timeout()).applied_index(Some(2), "apply unstamped blank").await?;
+        cluster.raft(0).wait(timeout()).applied_index(Some(3), "apply unstamped blank").await?;
         assert_eq!(Some(&0), applied_timestamps(&cluster, 0).last());
     }
 
     tracing::info!(
-        index = 3,
-        "--- restart with a behind clock and recover the applied prefix time"
+        index = 4,
+        "--- restart with a behind clock and recover the prefix time and membership"
     );
     {
         let clock = Clock::at(1);
         cluster.restart(0, Some(clock.clone())).await?;
-        cluster.raft(0).wait(timeout()).applied_index(Some(3), "apply recovered blank").await?;
+        let raft = cluster.raft(0);
+        raft.wait(timeout()).applied_index(Some(4), "apply recovered blank").await?;
+        let (committed, effective) = raft
+            .with_raft_state(|state| {
+                (
+                    state.membership_state.committed().cloned(),
+                    state.membership_state.effective().cloned(),
+                )
+            })
+            .await?;
+        assert_eq!(Some(&membership_position), committed.as_ref());
+        assert_eq!(Some(membership_position), effective);
         assert_eq!(Some(&1_000_000), clock.lasts().first());
         assert_eq!(Some(&1_000_000), applied_timestamps(&cluster, 0).last());
     }

@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use display_more::DisplayOptionExt;
 use display_more::DisplaySliceExt;
 
@@ -22,11 +20,11 @@ use crate::raft_state::IOId;
 use crate::raft_state::LogStateReader;
 use crate::raft_state::io_state::log_io_id::LogIOId;
 use crate::storage::RaftStateMachine;
+use crate::type_config::alias::AtLogPositionOf;
 use crate::type_config::alias::CommittedVoteOf;
 use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::SmSnapshotOf;
-use crate::type_config::alias::StoredMembershipOf;
 #[cfg(debug_assertions)]
 use crate::type_config::alias::TimestampOf;
 use crate::vote::raft_vote::RaftVoteExt;
@@ -237,8 +235,7 @@ where
         self.state.log_ids.truncate(since);
         self.output.push_command(Command::TruncateLog { after });
 
-        let changed = self.state.membership_state.truncate(since);
-        if let Some(_c) = changed {
+        if self.state.membership_state.truncate(since) {
             self.server_state_handler().update_server_state_if_changed();
         }
     }
@@ -255,7 +252,7 @@ where
         // Other membership log can be just ignored.
         for (i, m) in memberships.into_iter().enumerate() {
             tracing::debug!("apply membership config #{} from leader: {}", i, m);
-            self.state.membership_state.append(Arc::new(m));
+            self.state.membership_state.append(m);
         }
 
         tracing::debug!("membership state updated: {}", self.state.membership_state);
@@ -263,14 +260,18 @@ where
         self.server_state_handler().update_server_state_if_changed();
     }
 
-    /// Install into the membership state the membership config carried by a snapshot.
+    /// Install the snapshot's last membership, using the default membership if absent.
+    ///
+    /// The last log position determines whether the snapshot covers the local effective membership.
     #[tracing::instrument(level = "debug", skip_all)]
-    fn membership_install_snapshot(&mut self, membership: StoredMembershipOf<C>, snapshot_last_log_index: u64) {
-        tracing::debug!("install membership from snapshot: {}", membership);
+    fn membership_install_snapshot(
+        &mut self,
+        last_log: &AtLogPositionOf<C, ()>,
+        last_membership: Option<&AtLogPositionOf<C, C::Membership>>,
+    ) {
+        tracing::debug!("install membership from snapshot: {}", last_membership.display());
 
-        let m = Arc::new(membership);
-
-        self.state.membership_state.install_membership_snapshot(m, snapshot_last_log_index);
+        self.state.membership_state.install_membership_snapshot(last_membership, last_log.index());
 
         self.server_state_handler().update_server_state_if_changed();
     }
@@ -300,15 +301,16 @@ where
         let meta = &snapshot.meta;
         tracing::info!("install full snapshot, meta: {:?}", meta);
 
-        let snap_last_log_id = meta.last_log_id.clone();
+        let snap_last_log = meta.last_log();
+        let snap_last_log_id = snap_last_log.map(|position| &position.log_id);
 
-        if snap_last_log_id.as_ref() <= self.state.local_committed() {
+        if snap_last_log_id <= self.state.local_committed() {
             tracing::info!(
                 "No need to install snapshot; snapshot last_log_id({}) <= committed({})",
                 snap_last_log_id.display(),
                 self.state.local_committed().display()
             );
-            let last = snap_last_log_id?;
+            let last = snap_last_log_id?.clone();
             let io_id = IOId::new_log_io(self.leader_vote.clone(), Some(last));
             let previous = self.state.accept_log_io(io_id.clone());
 
@@ -324,8 +326,8 @@ where
             return Some(Condition::IOFlushed { io_id });
         }
 
-        // snapshot_last_log_id cannot be None
-        let snap_last_log_id = snap_last_log_id.unwrap();
+        let snap_last_log = snap_last_log?;
+        let snap_last_log_id = snap_last_log.log_id();
 
         // A snapshot never contains a log id beyond its leader's vote: such a pair cannot be
         // produced by a protocol-following cluster and would corrupt the log id order.
@@ -382,7 +384,7 @@ where
             // `MembershipState::truncate()` must never remove the committed membership.
             let committed_next = std::cmp::max(
                 self.state.local_committed().next_index(),
-                self.state.membership_state.committed().log_id().next_index(),
+                self.state.membership_state.committed_log_id().next_index(),
             );
             self.truncate_logs(committed_next);
         }
@@ -393,7 +395,7 @@ where
         self.state.apply_progress_mut().accept(snap_last_log_id.clone());
         self.state.snapshot_progress_mut().accept(snap_last_log_id.clone());
 
-        self.membership_install_snapshot(meta.last_membership.clone(), snap_last_log_id.index());
+        self.membership_install_snapshot(snap_last_log, meta.last_membership());
 
         self.output.push_command(Command::from(sm::Command::install_full_snapshot(snapshot, log_io_id)));
 
@@ -411,13 +413,13 @@ where
     /// when conflicting logs are found.
     fn last_two_memberships<'a>(
         entries: impl DoubleEndedIterator<Item = &'a EntryOf<C>>,
-    ) -> Vec<StoredMembershipOf<C>> {
+    ) -> Vec<AtLogPositionOf<C, C::Membership>> {
         let mut memberships = vec![];
 
         // Find the last 2 membership config entries: the committed and the effective.
         for ent in entries.rev() {
-            if let Some(m) = ent.get_membership() {
-                memberships.insert(0, StoredMembershipOf::<C>::new(Some(ent.log_id()), m));
+            if let Some(position) = ent.membership_position() {
+                memberships.insert(0, position);
                 if memberships.len() == 2 {
                     break;
                 }

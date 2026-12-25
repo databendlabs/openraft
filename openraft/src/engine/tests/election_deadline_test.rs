@@ -1,4 +1,3 @@
-use std::sync::Arc;
 use std::time::Duration;
 
 use maplit::btreeset;
@@ -11,9 +10,9 @@ use crate::engine::Engine;
 use crate::engine::LogIdList;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
+use crate::storage::AtLogPosition;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::InstantOf;
-use crate::type_config::alias::StoredMembershipOf;
 use crate::utime::Leased;
 
 const LEASE: Duration = Duration::from_millis(500);
@@ -35,10 +34,7 @@ fn m12() -> Membership<u64, ()> {
 fn eng(membership: Membership<u64, ()>) -> Engine<UTConfig> {
     let mut eng = Engine::testing_default(1);
     eng.state.log_ids = LogIdList::new(None, [log_id(1, 1, 1)]);
-    eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(1, 1, 1)),
-        membership,
-    )));
+    eng.state.membership_state.set_effective(AtLogPosition::new(log_id(1, 1, 1), membership));
     eng.state.enable_validation(false); // Disable validation for incomplete state
     eng
 }

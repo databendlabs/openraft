@@ -450,7 +450,7 @@ async fn remove_leader_readmitted_before_queued_transfer() -> Result<()> {
 
         let (tx, rx) = TypeConfig::oneshot();
         n0.external_request(move |state| {
-            let contains = state.membership_state.effective().get_node(&0).is_some();
+            let contains = state.membership_state.effective().is_some_and(|entry| entry.payload.get_node(&0).is_some());
             tx.send(contains).ok();
         })
         .await?;

@@ -422,12 +422,12 @@ async fn check_learner_after_leader_transferred() -> Result<()> {
 
         assert_eq!(
             &Membership::new_with_defaults(vec![btreeset! {1,3,4}], btreeset! {2}),
-            m.committed().membership(),
+            &m.committed().unwrap().payload,
             "membership should be overridden by the snapshot"
         );
         assert_eq!(
             &Membership::new_with_defaults(vec![btreeset! {1,3,4}], btreeset! {2}),
-            m.effective().membership(),
+            &m.effective().unwrap().payload,
             "membership should be overridden by the snapshot"
         );
     }

@@ -16,8 +16,8 @@ use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
 use crate::raft::VoteRequest;
 use crate::raft::VoteResponse;
+use crate::storage::AtLogPosition;
 use crate::type_config::TypeConfigExt;
-use crate::type_config::alias::StoredMembershipOf;
 use crate::utime::Leased;
 
 fn m1() -> Membership<u64, ()> {
@@ -42,10 +42,7 @@ fn test_pre_elect_multi_node_no_mutation() -> anyhow::Result<()> {
     // Leader 2 of term 1 replicated membership {1,2} at index 1 and one more entry at index 2.
     let last_log_id = log_id(1, 2, 2);
     eng.state.log_ids = LogIdList::new(None, [log_id(0, 0, 0), last_log_id]);
-    eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(1, 2, 1)),
-        m12(),
-    )));
+    eng.state.membership_state.set_effective(AtLogPosition::new(log_id(1, 2, 1), m12()));
     // Node 1 restarted with Leader 2's vote: a restored vote carries no lease.
     eng.state.vote = Leased::without_last_update(Vote::new_committed(1, 2));
 
@@ -83,10 +80,7 @@ fn test_pre_elect_refused_by_valid_leader_lease() -> anyhow::Result<()> {
     eng.config.id = 1;
     // Leader 2 of term 1 replicated membership {1,2} at index 1 and one more entry at index 2.
     eng.state.log_ids = LogIdList::new(None, [log_id(0, 0, 0), log_id(1, 2, 2)]);
-    eng.state.membership_state.set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(
-        Some(log_id(1, 2, 1)),
-        m12(),
-    )));
+    eng.state.membership_state.set_effective(AtLogPosition::new(log_id(1, 2, 1), m12()));
     // A follower served by a live Leader: a committed vote whose lease has not expired.
     eng.state.vote = Leased::new(
         UTConfig::<()>::now(),
@@ -116,9 +110,7 @@ fn test_pre_elect_single_node_starts_real_election() -> anyhow::Result<()> {
     // A freshly initialized cluster: membership {1} is the only entry, at index 0.
     let last_log_id = log_id(0, 0, 0);
     eng.state.log_ids = LogIdList::new(None, [last_log_id]);
-    eng.state
-        .membership_state
-        .set_effective(Arc::new(StoredMembershipOf::<UTConfig>::new(Some(last_log_id), m1())));
+    eng.state.membership_state.set_effective(AtLogPosition::new(last_log_id, m1()));
 
     eng.pre_elect();
 
@@ -148,14 +140,14 @@ fn test_pre_elect_removed_committed_voter_uses_effective_quorum() {
     eng.state.log_ids = LogIdList::new(None, [log_id(1, 0, 2)]);
     eng.state.vote = Leased::new(UTConfig::<()>::now(), Duration::ZERO, Vote::new(1, 0));
     eng.state.membership_state = MembershipState::new(
-        Arc::new(StoredMembershipOf::<UTConfig>::new(
-            Some(log_id(1, 0, 1)),
+        Some(Arc::new(AtLogPosition::new(
+            log_id(1, 0, 1),
             Membership::new_with_defaults(vec![btreeset! {1,2,3}], []),
-        )),
-        Arc::new(StoredMembershipOf::<UTConfig>::new(
-            Some(log_id(1, 0, 2)),
+        ))),
+        Some(Arc::new(AtLogPosition::new(
+            log_id(1, 0, 2),
             Membership::new_with_defaults(vec![btreeset! {2,3}], []),
-        )),
+        ))),
     );
     eng.state.update_local_committed(&Some(log_id(1, 0, 1)));
 

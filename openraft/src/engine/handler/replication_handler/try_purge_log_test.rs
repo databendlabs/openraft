@@ -19,8 +19,8 @@ use crate::progress::inflight_id::InflightId;
 use crate::progress::stream_id::StreamId;
 use crate::raft_state::LogStateReader;
 use crate::replication::response::Progress;
+use crate::storage::AtLogPosition;
 use crate::type_config::TypeConfigExt;
-use crate::type_config::alias::StoredMembershipOf;
 use crate::utime::Leased;
 use crate::vote::raft_vote::RaftVoteExt;
 
@@ -39,8 +39,8 @@ fn eng() -> Engine<UTConfig> {
         Vote::new_committed(3, 2),
     );
     eng.state.membership_state = MembershipState::new(
-        Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 2)), m23())),
-        Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(2, 2, 3)), m23())),
+        Some(Arc::new(AtLogPosition::new(log_id(1, 1, 2), m23()))),
+        Some(Arc::new(AtLogPosition::new(log_id(2, 2, 3), m23()))),
     );
     eng.state.log_ids = LogIdList::new(Some(log_id(1, 1, 2)), [log_id(1, 1, 4), log_id(2, 2, 6)]);
     eng.state.server_state = eng.calc_server_state();
@@ -261,8 +261,8 @@ fn eng_with_learner_4() -> Engine<UTConfig> {
     );
     let m23_4 = Membership::new_with_defaults(vec![btreeset! {2, 3}], btreeset! {4});
     eng.state.membership_state = MembershipState::new(
-        Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 2)), m23())),
-        Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(2, 2, 3)), m23_4)),
+        Some(Arc::new(AtLogPosition::new(log_id(1, 1, 2), m23()))),
+        Some(Arc::new(AtLogPosition::new(log_id(2, 2, 3), m23_4))),
     );
     eng.state.log_ids = LogIdList::new(Some(log_id(1, 1, 2)), [log_id(1, 1, 4), log_id(2, 2, 6)]);
     eng.state.server_state = eng.calc_server_state();
@@ -296,7 +296,7 @@ fn test_append_membership_retries_the_pending_purge() {
         eng.replication_handler().try_purge_log();
         assert_eq!(Vec::<Command<UTConfig>>::new(), eng.output.take_commands());
 
-        eng.replication_handler().append_membership(&log_id(3, 2, 7), &m23());
+        eng.replication_handler().append_membership(AtLogPosition::new(log_id(3, 2, 7), m23()));
 
         let expected = vec![rebuild(entry_of(&eng, 3)), Command::PurgeLog {
             upto: log_id(2, 2, 5),
@@ -313,7 +313,7 @@ fn test_append_membership_retries_the_pending_purge() {
             eng.leader.as_mut().unwrap().progress.update_data_with(&target, |data| data.inflight = streaming);
         }
 
-        eng.replication_handler().append_membership(&log_id(3, 2, 7), &m23());
+        eng.replication_handler().append_membership(AtLogPosition::new(log_id(3, 2, 7), m23()));
 
         assert_eq!(vec![rebuild(entry_of(&eng, 3))], eng.output.take_commands());
         assert_eq!(Some(&log_id(1, 1, 2)), eng.state.last_purged_log_id());
@@ -325,7 +325,7 @@ fn test_append_membership_retries_the_pending_purge() {
             let mut eng = eng_with_learner_4();
             eng.state.purge_upto = purge_upto;
 
-            eng.replication_handler().append_membership(&log_id(3, 2, 7), &m23());
+            eng.replication_handler().append_membership(AtLogPosition::new(log_id(3, 2, 7), m23()));
 
             assert_eq!(vec![rebuild(entry_of(&eng, 3))], eng.output.take_commands());
             assert_eq!(Some(&log_id(1, 1, 2)), eng.state.last_purged_log_id());

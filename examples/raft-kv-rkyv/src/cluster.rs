@@ -119,7 +119,11 @@ impl Cluster {
         let leader = &self.nodes[&1].0;
         if leader.is_initialized().await? {
             // Check first: under a membership without voter 1, the election would only time out.
-            let membership = leader.with_raft_state(|st| st.membership_state.effective().membership().clone()).await?;
+            let membership = leader
+                .with_raft_state(|st| {
+                    st.membership_state.effective().map(|entry| entry.payload.clone()).unwrap_or_default()
+                })
+                .await?;
             ensure_bootstrap_stage(&membership)?;
             leader.trigger().elect(false).await?;
             // A reopened node starts as a follower, so Leader state proves it won this election.
@@ -135,7 +139,11 @@ impl Cluster {
 
         // Committing the leader's blank entry also commits the membership entry before it, the
         // last stage that the bootstrap reached.
-        let membership = leader.with_raft_state(|st| st.membership_state.committed().membership().clone()).await?;
+        let membership = leader
+            .with_raft_state(|st| {
+                st.membership_state.committed().map(|entry| entry.payload.clone()).unwrap_or_default()
+            })
+            .await?;
         let voters = BTreeSet::from([1, 2, 3]);
         if *membership.get_joint_config() == [voters.clone()] {
             return Ok(());

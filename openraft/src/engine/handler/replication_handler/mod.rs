@@ -32,10 +32,10 @@ use crate::raft_state::io_state::log_io_id::LogIOId;
 use crate::replication::replicate::Replicate;
 use crate::replication::response::Progress;
 use crate::storage::RaftStateMachine;
+use crate::type_config::alias::AtLogPositionOf;
 use crate::type_config::alias::CommittedVoteOf;
 use crate::type_config::alias::InstantOf;
 use crate::type_config::alias::LogIdOf;
-use crate::type_config::alias::StoredMembershipOf;
 use crate::vote::raft_vote::RaftVoteExt;
 
 #[cfg(test)]
@@ -102,14 +102,10 @@ where
     /// `LeaderHandler::leader_append_entries()`. It retries a pending purge after the streams are
     /// rebuilt, because a target that it removes may have been the last to hold the purge back.
     #[tracing::instrument(level = "debug", skip_all)]
-    pub(crate) fn append_membership(&mut self, log_id: &LogIdOf<C>, m: &C::Membership) {
-        tracing::debug!("update effective membership: log_id:{} {}", log_id, m);
+    pub(crate) fn append_membership(&mut self, position: AtLogPositionOf<C, C::Membership>) {
+        tracing::debug!("update effective membership: {}", position);
 
-        let old_membership = self.state.membership_state.effective().clone();
-
-        self.state
-            .membership_state
-            .append(StoredMembershipOf::<C>::new_arc(Some(log_id.clone()), m.clone()));
+        self.state.membership_state.append(position);
 
         // Leader does not quit at once:
         // A leader should always keep replicating logs.
@@ -117,7 +113,7 @@ where
         // committed.
 
         self.rebuild_progresses();
-        self.renew_streams_of_changed_nodes(&old_membership);
+        self.renew_streams_of_changed_nodes();
         self.rebuild_replication_streams(false);
 
         // A removed target, or one that no longer receives logs, may have been the last to hold
@@ -125,7 +121,7 @@ where
         self.try_purge_log();
     }
 
-    /// Give a new replication stream to each target whose node metadata differs from `old`.
+    /// Give a new replication stream to each target whose node metadata changed.
     ///
     /// A network client may capture the metadata it was created from, such as an address, so
     /// `RaftCore` replaces the stream of such a target instead of reusing it, see
@@ -133,8 +129,10 @@ where
     /// inflight request, so the request is dropped, and [`Self::initiate_replication`] sends the
     /// next one through the new stream. The new stream id makes a late response from the replaced
     /// stream stale. The matching log id stays, because the target is the same node.
-    fn renew_streams_of_changed_nodes(&mut self, old: &StoredMembershipOf<C>) {
-        let new = self.state.membership_state.effective().clone();
+    fn renew_streams_of_changed_nodes(&mut self) {
+        // Append promoted the previous effective membership to committed.
+        let old = self.state.membership_state.committed_membership();
+        let new = self.state.membership_state.effective_membership();
         let id_gen = self.state.progress_id_gen.clone();
 
         for item in self.leader.progress.iter_mut_without_reorder() {
@@ -144,15 +142,15 @@ where
             let (Some(old_node), Some(new_node)) = (old.get_node(&item.id), new.get_node(&item.id)) else {
                 continue;
             };
-            if old_node == new_node {
+            if old_node.node == new_node.node {
                 continue;
             }
 
             tracing::info!(
                 "node metadata of target {} changed from {:?} to {:?}: replace its replication stream",
                 item.id,
-                old_node,
-                new_node
+                old_node.node,
+                new_node.node
             );
             item.data.inflight = Inflight::None;
             item.data.stream_id = StreamId::new(id_gen.next_id());
@@ -164,10 +162,9 @@ where
     /// E.g., when adding/removing a follower/learner.
     #[tracing::instrument(level = "debug", skip_all)]
     pub(crate) fn rebuild_progresses(&mut self) {
-        let em = self.state.membership_state.effective();
-
-        let non_write_voter_ids = em.non_write_voter_ids().collect::<Vec<_>>();
-        let write_quorum_set = Arc::new(em.membership().write_quorum_set());
+        let membership = self.state.membership_state.effective_membership();
+        let non_write_voter_ids = membership.non_write_voter_ids().collect::<Vec<_>>();
+        let write_quorum_set = Arc::new(membership.write_quorum_set());
 
         {
             let end = self.state.last_log_id().next_index();
@@ -561,15 +558,15 @@ where
     pub(crate) fn rebuild_replication_streams(&mut self, close_old: bool) {
         let mut targets = vec![];
 
-        let membership = self.state.membership_state.effective();
+        let membership = self.state.membership_state.effective_membership();
 
         for item in self.leader.progress.iter_mut_without_reorder() {
             if item.id != self.config.id {
-                if close_old || !membership.membership().receives_logs(&item.id) {
+                if close_old || !membership.receives_logs(&item.id) {
                     item.data.inflight = Inflight::None;
                 }
 
-                let target_node = membership.get_node(&item.id).unwrap().clone();
+                let target_node = membership.get_node(&item.id).unwrap().node.clone();
 
                 targets.push(TargetProgress {
                     target_node,
@@ -589,13 +586,12 @@ where
     pub(crate) fn initiate_replication(&mut self) {
         tracing::debug!("{}: progress: {:?}", func_name!(), self.leader.progress);
 
-        let membership = self.state.membership_state.effective().clone();
         for item in self.leader.progress.iter_mut_without_reorder() {
             // The leader's own matching is updated by `update_local_progress()`.
             if item.id == self.config.id {
                 continue;
             }
-            let receives_logs = membership.membership().receives_logs(&item.id);
+            let receives_logs = self.state.membership_state.effective_membership().receives_logs(&item.id);
             if !receives_logs {
                 continue;
             }

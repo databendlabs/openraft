@@ -18,6 +18,7 @@ use openraft::alias::LogIdOf;
 use openraft::alias::MembershipOf;
 use openraft::alias::SnapshotMetaOf;
 use openraft::alias::StoredMembershipOf;
+use openraft::storage::AtLogPosition;
 use openraft::vote::RaftLeaderIdExt;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -80,12 +81,10 @@ fn stored_membership() -> StoredMembershipOf<C> {
 }
 
 fn snapshot_meta() -> SnapshotMetaOf<C> {
-    SnapshotMetaOf::<C> {
-        last_log_id: Some(log_id(2, 3, 7)),
-        last_membership: stored_membership(),
-        // The default config has no timestamps, so the layout is that of 0.10.2.
-        last_timestamp: Default::default(),
-    }
+    SnapshotMetaOf::<C>::new(
+        Some(AtLogPosition::new(log_id(2, 3, 7), ())),
+        Some(AtLogPosition::new(log_id(1, 1, 1), membership())),
+    )
 }
 
 #[test]

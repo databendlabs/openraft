@@ -6,7 +6,7 @@ use openraft::Config;
 use openraft::Membership;
 use openraft::Raft;
 use openraft::RaftLogReader;
-use openraft::alias::StoredMembershipOf;
+use openraft::alias::AtLogPositionOf;
 use openraft::storage::RaftLogStorage;
 use openraft::storage::RaftStateMachine;
 
@@ -82,10 +82,10 @@ async fn issue_881_transient_state_machine() -> anyhow::Result<()> {
     }
 
     let last_applied = log_id(1, 0, log_index);
-    let membership = StoredMembershipOf::<openraft_memstore::TypeConfig>::new(
-        Some(log_id(0, 0, 0)),
+    let membership = Some(AtLogPositionOf::<openraft_memstore::TypeConfig, _>::new(
+        log_id(0, 0, 0),
         Membership::new_with_defaults(vec![btreeset! {0}], []),
-    );
+    ));
     let client_status = hashmap! {
         "foo".to_string() => "request-9".to_string(),
         "bar".to_string() => "request-4".to_string(),
@@ -119,13 +119,13 @@ async fn issue_881_transient_state_machine() -> anyhow::Result<()> {
             assert_eq!(Some(last_applied), ls.read_committed().await?);
 
             let snapshot = sm.get_current_snapshot().await?.expect("snapshot is persisted");
-            assert_eq!(Some(snapshot_log_id), snapshot.meta.last_log_id);
+            assert_eq!(Some(snapshot_log_id), snapshot.meta.last_log_id().cloned());
         }
 
         tracing::info!(log_index, "--- state machine before clearing it");
         {
             let state = sm.get_state_machine().await;
-            assert_eq!(Some(last_applied), state.last_applied_log);
+            assert_eq!(Some(last_applied), state.last_applied_log_id());
             assert_eq!(membership, state.last_membership);
             assert_eq!(client_status, state.client_status);
         }
@@ -149,7 +149,7 @@ async fn issue_881_transient_state_machine() -> anyhow::Result<()> {
     );
     {
         let state = sm.get_state_machine().await;
-        assert_eq!(Some(last_applied), state.last_applied_log);
+        assert_eq!(Some(last_applied), state.last_applied_log_id());
         assert_eq!(membership, state.last_membership);
         assert_eq!(client_status, state.client_status);
     }

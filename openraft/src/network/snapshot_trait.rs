@@ -45,8 +45,8 @@ where C: RaftTypeConfig
     ///
     /// Return `Ok` only with the response that [`Raft::install_full_snapshot()`] returned on the
     /// target. The leader takes it as proof that the target installed the snapshot or already had
-    /// every log it covers: it records `snapshot.meta.last_log_id` as the target's matching log id
-    /// and replicates the logs after it. A response whose vote is greater than `vote` is a
+    /// every log it covers: it records `snapshot.meta.last_log_id()` as the target's matching log
+    /// id and replicates the logs after it. A response whose vote is greater than `vote` is a
     /// rejection instead: the leader records nothing for it and steps down.
     ///
     /// Do not return `Ok` for a snapshot that the target has not installed, such as one it only

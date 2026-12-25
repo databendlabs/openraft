@@ -29,7 +29,9 @@ let state_machine = sm_rocks::RocksStateMachine::<TypeConfig>::open(storage_dir.
 ## Architecture
 
 **Storage structure**: every database under the state-machine directory is a *generation*,
-a complete RocksDB database with the `sm_data` and `sm_meta` column families.
+a complete RocksDB database. `sm_data` holds application values; `sm_meta` holds the last applied
+log and membership as JSON-encoded `AtLogPosition` values. The example does not migrate databases
+or checkpoints written with the old split metadata fields.
 
 ```text
 sm/

@@ -86,13 +86,13 @@ where C: RaftTypeConfig
                 }
             }
             Precondition::LastMembershipLogId { last_membership_log_id } => {
-                let actual = state.membership_state.effective().log_id();
-                if actual == last_membership_log_id {
+                let actual = state.membership_state.effective_log_id();
+                if actual == last_membership_log_id.as_ref() {
                     Ok(())
                 } else {
                     Err(PreconditionFailed::LastMembershipLogIdMismatch {
                         expected: last_membership_log_id.clone(),
-                        actual: actual.clone(),
+                        actual: actual.cloned(),
                     })
                 }
             }

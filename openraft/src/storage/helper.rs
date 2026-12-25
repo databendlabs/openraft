@@ -21,7 +21,9 @@ use crate::storage::AppliedState;
 use crate::storage::RaftLogStorage;
 use crate::storage::RaftStateMachine;
 use crate::storage::log_reader_ext::RaftLogReaderExt;
+use crate::storage::log_reader_ext::last_membership_position_in_log;
 use crate::type_config::TypeConfigExt;
+use crate::type_config::alias::AtLogPositionOf;
 use crate::type_config::alias::CommittedLeaderIdOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::MembershipStateOf;
@@ -140,7 +142,7 @@ where
         }
 
         let snapshot = self.state_machine.get_current_snapshot().await.sto_read_snapshot(None)?;
-        let snapshot_last_log_id = snapshot.as_ref().and_then(|s| s.meta.last_log_id.as_ref());
+        let snapshot_last_log_id = snapshot.as_ref().and_then(|s| s.meta.last_log_id());
 
         // The installing leader's vote flushes before snapshot installation, and the vote for
         // appended logs flushes before they can be applied. Check both sources of applied state
@@ -239,7 +241,7 @@ where
         // Replication sends purged logs as a snapshot, so the snapshot must cover them. It does
         // not when it was never persisted, or when the hole purge above went past it. Rebuild it
         // from the state machine, which has applied every purged log.
-        let snapshot_last_log_id = snapshot.as_ref().and_then(|s| s.meta.last_log_id.clone());
+        let snapshot_last_log_id = snapshot.as_ref().and_then(|s| s.meta.last_log_id().cloned());
         let snapshot = if snapshot_last_log_id < last_purged_log_id {
             let mut b = self.state_machine.try_create_snapshot_builder(true).await.unwrap();
             let s = b.build_snapshot().await.sto_write_snapshot(None)?;
@@ -253,7 +255,7 @@ where
             &self.id_str,
             &vote,
             last_applied.clone(),
-            snapshot_meta.last_log_id.clone(),
+            snapshot_meta.last_log_id().cloned(),
             last_purged_log_id.clone(),
         );
 
@@ -317,10 +319,10 @@ where
             return Ok(());
         };
 
-        if snap.meta.last_log_id.as_ref() > last_applied {
+        if snap.meta.last_log_id() > last_applied {
             tracing::info!(
                 "Installing snapshot to restore transient state machine: snapshot_last_log_id: {}, last_applied: {}",
-                snap.meta.last_log_id.display(),
+                snap.meta.last_log_id().display(),
                 last_applied.display()
             );
 
@@ -331,7 +333,7 @@ where
 
             tracing::info!(
                 "Snapshot installed, state machine restored to snapshot position: new_last_applied: {}",
-                snap.meta.last_log_id.display()
+                snap.meta.last_log_id().display()
             );
         }
 
@@ -516,11 +518,7 @@ where
         applied: &AppliedState<C>,
     ) -> Result<MembershipStateOf<C>, StorageError<C>> {
         let last_applied = applied.last_applied.as_ref().map(|entry| &entry.log_id);
-        let sm_mem = applied
-            .last_membership
-            .as_ref()
-            .map(|entry| StoredMembershipOf::<C>::new(Some(entry.log_id.clone()), entry.payload.clone()))
-            .unwrap_or_default();
+        let sm_mem = applied.last_membership.as_ref();
 
         let (prev, last) = self.last_two_memberships_in_log(last_applied.next_index()).await?;
         tracing::debug!(
@@ -533,9 +531,12 @@ where
 
         let res = match (prev, last) {
             // Of two membership entries in the log, the earlier one is committed.
-            (Some(prev), Some(last)) => MembershipStateOf::<C>::new(Arc::new(prev), Arc::new(last)),
-            (None, Some(last)) => MembershipStateOf::<C>::new(Arc::new(sm_mem), Arc::new(last)),
-            (_, None) => MembershipStateOf::<C>::new(Arc::new(sm_mem.clone()), Arc::new(sm_mem)),
+            (Some(prev), Some(last)) => MembershipStateOf::<C>::new(Some(Arc::new(prev)), Some(Arc::new(last))),
+            (None, Some(last)) => MembershipStateOf::<C>::new(sm_mem.cloned().map(Arc::new), Some(Arc::new(last))),
+            (_, None) => {
+                let membership = sm_mem.cloned().map(Arc::new);
+                MembershipStateOf::<C>::new(membership.clone(), membership)
+            }
         };
 
         Ok(res)
@@ -556,7 +557,11 @@ where
         since_index: u64,
     ) -> Result<Vec<StoredMembershipOf<C>>, StorageError<C>> {
         let (prev, last) = self.last_two_memberships_in_log(since_index).await?;
-        Ok(prev.into_iter().chain(last).collect())
+        Ok(prev
+            .into_iter()
+            .chain(last)
+            .map(|entry| StoredMembershipOf::<C>::new(Some(entry.log_id), entry.payload))
+            .collect())
     }
 
     /// Return the last two membership entries in the log at or after `since_index`, the earlier
@@ -564,7 +569,13 @@ where
     async fn last_two_memberships_in_log(
         &mut self,
         since_index: u64,
-    ) -> Result<(Option<StoredMembershipOf<C>>, Option<StoredMembershipOf<C>>), StorageError<C>> {
+    ) -> Result<
+        (
+            Option<AtLogPositionOf<C, C::Membership>>,
+            Option<AtLogPositionOf<C, C::Membership>>,
+        ),
+        StorageError<C>,
+    > {
         let st = self.log_store.get_log_state().await.sto_read_logs()?;
 
         let start = std::cmp::max(st.last_purged_log_id.next_index(), since_index);
@@ -573,15 +584,12 @@ where
         tracing::info!("load membership from log: [{}..{})", start, end);
 
         let mut log_reader = self.log_store.get_log_reader().await;
-        let last = log_reader.last_membership_in_log(start..end).await?;
-
-        // A membership entry read from the log has a log ID.
-        let Some(last_index) = last.as_ref().and_then(|m| m.log_id().index()) else {
-            return Ok((None, last));
+        let Some(last) = last_membership_position_in_log::<C, _>(&mut log_reader, start..end).await? else {
+            return Ok((None, None));
         };
 
-        let prev = log_reader.last_membership_in_log(start..last_index).await?;
-        Ok((prev, last))
+        let prev = last_membership_position_in_log::<C, _>(&mut log_reader, start..last.index()).await?;
+        Ok((prev, Some(last)))
     }
 
     /// Get key-log-ids from the log store.

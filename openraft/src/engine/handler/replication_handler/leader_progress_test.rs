@@ -14,8 +14,8 @@ use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
 use crate::progress::stream_id::StreamId;
 use crate::proposer::send_stamp::SendStamp;
+use crate::storage::AtLogPosition;
 use crate::type_config::TypeConfigExt;
-use crate::type_config::alias::StoredMembershipOf;
 use crate::utime::Leased;
 
 /// A leader, node 1, of the voters `{1,2,3}`.
@@ -30,7 +30,7 @@ fn eng() -> Engine<UTConfig> {
     );
     eng.state.log_ids.append(log_id(1, 1, 3));
     let membership = Membership::<u64, ()>::new_with_defaults(vec![btreeset! {1, 2, 3}], []);
-    let stored = Arc::new(StoredMembershipOf::<UTConfig>::new(Some(log_id(1, 1, 1)), membership));
+    let stored = Some(Arc::new(AtLogPosition::new(log_id(1, 1, 1), membership)));
     eng.state.membership_state = MembershipState::new(stored.clone(), stored);
     eng.testing_new_leader();
     eng

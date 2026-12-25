@@ -8,12 +8,12 @@ Demonstrates building a distributed key-value store with Openraft using gRPC for
 - **Protocol Buffers**: Type-safe RPC definitions for all network operations
 - **Sub-trait implementation**: Implements individual `Net*` sub-traits directly instead of `RaftNetworkV2`
 - **Pipeline streaming**: Bidirectional gRPC streaming for efficient log replication via `NetStreamAppend`
-- **In-memory storage**: [`RaftLogStorage`] and protobuf-based state machine
+- **In-memory storage**: [`RaftLogStorage`] and a state machine that encodes snapshots as protobuf
 
 ## Overview
 
 This example implements:
-- **Storage**: In-memory log storage with protobuf `StateMachineData` state machine
+- **Storage**: In-memory log and state-machine storage. Snapshots use protobuf `StateMachineData`.
 - **Network**: Implements `NetStreamAppend`, `NetVote`, `NetSnapshot`, `NetBackoff`, and
   `NetTransferLeader` sub-traits directly (instead of implementing `RaftNetworkV2` as a
   monolithic trait). This approach is suited for gRPC where native bidirectional streaming

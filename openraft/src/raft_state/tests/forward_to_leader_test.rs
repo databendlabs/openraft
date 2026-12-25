@@ -11,11 +11,11 @@ use crate::Vote;
 use crate::engine::testing::UTConfig;
 use crate::errors::ForwardToLeader;
 use crate::impls::BasicNode;
+use crate::storage::AtLogPosition;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::LeaderIdOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::NodeIdOf;
-use crate::type_config::alias::StoredMembershipOf;
 use crate::utime::Leased;
 use crate::vote::RaftLeaderIdExt;
 
@@ -32,8 +32,8 @@ fn test_forward_to_leader_vote_not_committed() {
     let rs = RaftState::<UTConfig<u64>> {
         vote: Leased::new(UTConfig::<()>::now(), Duration::from_millis(500), Vote::new(1, 2)),
         membership_state: MembershipState::new(
-            Arc::new(StoredMembershipOf::<UTConfig<u64>>::new(Some(log_id(1, 0, 1)), m12())),
-            Arc::new(StoredMembershipOf::<UTConfig<u64>>::new(Some(log_id(1, 0, 1)), m12())),
+            Some(Arc::new(AtLogPosition::new(log_id(1, 0, 1), m12()))),
+            Some(Arc::new(AtLogPosition::new(log_id(1, 0, 1), m12()))),
         ),
         ..Default::default()
     };
@@ -50,8 +50,8 @@ fn test_forward_to_leader_not_a_member() {
             Vote::new_committed(1, 3),
         ),
         membership_state: MembershipState::new(
-            Arc::new(StoredMembershipOf::<UTConfig<u64>>::new(Some(log_id(1, 0, 1)), m12())),
-            Arc::new(StoredMembershipOf::<UTConfig<u64>>::new(Some(log_id(1, 0, 1)), m12())),
+            Some(Arc::new(AtLogPosition::new(log_id(1, 0, 1), m12()))),
+            Some(Arc::new(AtLogPosition::new(log_id(1, 0, 1), m12()))),
         ),
         ..Default::default()
     };
@@ -73,14 +73,8 @@ fn test_forward_to_leader_has_leader() {
             Vote::new_committed(1, 3),
         ),
         membership_state: MembershipState::new(
-            Arc::new(StoredMembershipOf::<UTConfig<u64>>::new(
-                Some(log_id(1, 0, 1)),
-                committed,
-            )),
-            Arc::new(StoredMembershipOf::<UTConfig<u64>>::new(
-                Some(log_id(1, 0, 2)),
-                effective,
-            )),
+            Some(Arc::new(AtLogPosition::new(log_id(1, 0, 1), committed))),
+            Some(Arc::new(AtLogPosition::new(log_id(1, 0, 2), effective))),
         ),
         ..Default::default()
     };
@@ -106,14 +100,8 @@ fn test_forward_to_leader_has_leader_with_basic_node() {
             Vote::new_committed(1, 3),
         ),
         membership_state: MembershipState::new(
-            Arc::new(StoredMembershipOf::<UTConfig<BasicNode>>::new(
-                Some(log_id(1, 0, 1)),
-                m123("old-a3"),
-            )),
-            Arc::new(StoredMembershipOf::<UTConfig<BasicNode>>::new(
-                Some(log_id(1, 0, 2)),
-                m123("new-a3"),
-            )),
+            Some(Arc::new(AtLogPosition::new(log_id(1, 0, 1), m123("old-a3")))),
+            Some(Arc::new(AtLogPosition::new(log_id(1, 0, 2), m123("new-a3")))),
         ),
         ..Default::default()
     };
