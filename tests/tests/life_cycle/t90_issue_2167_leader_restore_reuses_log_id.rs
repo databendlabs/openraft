@@ -133,7 +133,7 @@ async fn issue_2167_leader_restore_reuses_log_id() -> anyhow::Result<()> {
             let sm = sm.get_state_machine().await;
             assert_eq!(
                 Some(log_id(2, 0, x_index + 1)),
-                sm.last_applied_log,
+                sm.last_applied_log_id(),
                 "node-{} last applied",
                 id
             );

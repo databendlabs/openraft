@@ -9,6 +9,7 @@ use std::time::Instant;
 use futures::Stream;
 use futures::TryStreamExt;
 use openraft::OptionalSend;
+use openraft::alias::AtLogPositionOf;
 use openraft::alias::EntryOf;
 use openraft::impls::EntryPayload;
 use openraft::storage::EntryResponder;
@@ -148,7 +149,7 @@ impl StateMachineStore {
         let state = self.sm.read().await;
         let locked = Instant::now();
         let value = state.values.get(&key).cloned();
-        (state.last_applied_log, value, locked)
+        (state.last_applied_log_id(), value, locked)
     }
 
     /// Copy application state for bounded post-workload verification and snapshots.
@@ -213,7 +214,7 @@ impl StateMachineStore {
                 responders.push(responder);
             }
         }
-        let applied = state.last_applied_log;
+        let applied = state.last_applied_log_id();
         drop(locked);
         for responder in responders {
             responder.send(ClientResponse {});
@@ -237,11 +238,11 @@ impl StateMachine {
     }
 
     fn apply_profile_entry(&mut self, entry: EntryOf<TypeConfig>, capacity: usize) {
-        self.last_applied_log = Some(entry.log_id);
+        self.last_applied_log = Some(AtLogPositionOf::<TypeConfig, ()>::new(entry.log_id, ()));
         match entry.payload {
             EntryPayload::Blank => {}
             EntryPayload::Membership(mem) => {
-                self.last_membership = super::StoredMembershipOf::<TypeConfig>::new(Some(entry.log_id), mem);
+                self.last_membership = Some(AtLogPositionOf::<TypeConfig, _>::new(entry.log_id, mem));
             }
             EntryPayload::Normal(request) => {
                 self.applied_writes += 1;
@@ -540,8 +541,8 @@ mod budget_tests {
         let next = source.build_snapshot().await?;
         let retained: serde_json::Value = serde_json::from_slice(old.snapshot.get_ref())?;
         assert_eq!(old_state, retained);
-        assert_eq!(Some(first), old.meta.last_log_id);
-        assert_eq!(Some(second), next.meta.last_log_id);
+        assert_eq!(Some(first), old.meta.last_log_id().cloned());
+        assert_eq!(Some(second), next.meta.last_log_id().cloned());
         let expected = source.profile_state().await;
         let expected = serde_json::to_value(expected)?;
         let mut outgoing = source.get_current_snapshot().await?.unwrap();
@@ -560,7 +561,7 @@ mod budget_tests {
         let intact_pointer = intact.snapshot.get_ref().as_ptr();
         let shared = std::ptr::eq(installed_pointer, intact_pointer);
         assert!(shared);
-        assert_eq!(Some(second), installed.meta.last_log_id);
+        assert_eq!(Some(second), installed.meta.last_log_id().cloned());
         Ok(())
     }
 }

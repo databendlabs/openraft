@@ -22,7 +22,7 @@ pub fn check(a: &(NodeId, FullNodeSnapshot), b: &(NodeId, FullNodeSnapshot), vio
     let (id_a, s_a) = a;
     let (id_b, s_b) = b;
 
-    let (Some(applied_a), Some(applied_b)) = (s_a.sm.last_applied, s_b.sm.last_applied) else {
+    let (Some(applied_a), Some(applied_b)) = (s_a.sm.last_applied_log_id(), s_b.sm.last_applied_log_id()) else {
         return;
     };
 

@@ -140,7 +140,7 @@ where
         }
 
         let snapshot = self.state_machine.get_current_snapshot().await.sto_read_snapshot(None)?;
-        let snapshot_last_log_id = snapshot.as_ref().and_then(|s| s.meta.last_log_id.as_ref());
+        let snapshot_last_log_id = snapshot.as_ref().and_then(|s| s.meta.last_log_id());
 
         // The installing leader's vote flushes before snapshot installation, and the vote for
         // appended logs flushes before they can be applied. Check both sources of applied state
@@ -239,7 +239,7 @@ where
         // Replication sends purged logs as a snapshot, so the snapshot must cover them. It does
         // not when it was never persisted, or when the hole purge above went past it. Rebuild it
         // from the state machine, which has applied every purged log.
-        let snapshot_last_log_id = snapshot.as_ref().and_then(|s| s.meta.last_log_id.clone());
+        let snapshot_last_log_id = snapshot.as_ref().and_then(|s| s.meta.last_log_id().cloned());
         let snapshot = if snapshot_last_log_id < last_purged_log_id {
             let mut b = self.state_machine.try_create_snapshot_builder(true).await.unwrap();
             let s = b.build_snapshot().await.sto_write_snapshot(None)?;
@@ -253,7 +253,7 @@ where
             &self.id_str,
             &vote,
             last_applied.clone(),
-            snapshot_meta.last_log_id.clone(),
+            snapshot_meta.last_log_id().cloned(),
             last_purged_log_id.clone(),
         );
 
@@ -317,10 +317,10 @@ where
             return Ok(());
         };
 
-        if snap.meta.last_log_id.as_ref() > last_applied {
+        if snap.meta.last_log_id() > last_applied {
             tracing::info!(
                 "Installing snapshot to restore transient state machine: snapshot_last_log_id: {}, last_applied: {}",
-                snap.meta.last_log_id.display(),
+                snap.meta.last_log_id().display(),
                 last_applied.display()
             );
 
@@ -331,7 +331,7 @@ where
 
             tracing::info!(
                 "Snapshot installed, state machine restored to snapshot position: new_last_applied: {}",
-                snap.meta.last_log_id.display()
+                snap.meta.last_log_id().display()
             );
         }
 

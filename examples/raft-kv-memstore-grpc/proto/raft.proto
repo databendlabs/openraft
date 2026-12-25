@@ -160,11 +160,16 @@ message StateMachineData {
   // User data in a map
   map<string, string> data = 2;
 
-  // The id of the last membership config log entry that is applied.
-  LogId last_membership_log_id = 3;
+  // Were the split membership log ID and configuration.
+  reserved 3, 4;
 
-  // The last membership config that is applied.
-  Membership last_membership = 4;
+  // The last applied membership and its log position.
+  MembershipAtLogPosition last_membership = 5;
+}
+
+message MembershipAtLogPosition {
+  LogId log_id = 1;
+  Membership membership = 2;
 }
 
 // InternalService handles internal Raft cluster communication

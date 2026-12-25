@@ -25,7 +25,6 @@ type CommittedLeaderId = openraft::impls::leader_id_adv::LeaderId<u64, u64>;
 type LogId = openraft::impls::LogId<CommittedLeaderId>;
 type Entry = openraft::impls::Entry<CommittedLeaderId, Payload>;
 type Membership = openraft::impls::Membership<u64, openraft::impls::EmptyNode>;
-type StoredMembership = openraft::StoredMembership<CommittedLeaderId, Membership>;
 type SnapshotMeta = openraft::SnapshotMeta<CommittedLeaderId, Membership>;
 type Snapshot = openraft::Snapshot<CommittedLeaderId, Membership, std::io::Cursor<Vec<u8>>>;
 type Raft = openraft::Raft<TypeConfig, StateMachine>;

@@ -20,9 +20,9 @@ use openraft::RaftTypeConfig;
 use openraft::alias::AtLogPositionOf;
 use openraft::alias::EntryOf;
 use openraft::alias::LogIdOf;
+use openraft::alias::MembershipOf;
 use openraft::alias::SnapshotMetaOf;
 use openraft::alias::SnapshotOf;
-use openraft::alias::StoredMembershipOf;
 use openraft::impls::EntryPayload;
 use openraft::impls::Vote;
 use openraft::storage::AppliedState;
@@ -154,22 +154,28 @@ pub struct StoredSnapshot {
 }
 
 #[derive(Serialize, Deserialize, Debug, Default, Clone)]
+#[openraft::macros::since(
+    version = "0.10.3",
+    change = "stores the applied log and membership as `AtLogPosition` values"
+)]
 #[openraft::macros::since(version = "0.10.1", change = "profile KV state and bounded duplicate observations")]
 pub struct StateMachine {
-    pub last_applied_log: Option<LogIdOf<TypeConfig>>,
-    pub last_membership: StoredMembershipOf<TypeConfig>,
-    #[serde(default)]
+    pub last_applied_log: Option<AtLogPositionOf<TypeConfig, ()>>,
+    pub last_membership: Option<AtLogPositionOf<TypeConfig, MembershipOf<TypeConfig>>>,
     pub applied_writes: u64,
-    #[serde(default)]
     pub values: BTreeMap<u64, ProfileValue>,
-    #[serde(default)]
     pub seen: HashMap<u64, u64>,
-    #[serde(default)]
     pub recent: VecDeque<u64>,
-    #[serde(default)]
     pub duplicates: u64,
-    #[serde(default)]
     pub evicted_ids: u64,
+}
+
+impl StateMachine {
+    /// Get the log ID of the applied boundary.
+    #[openraft::macros::since(version = "0.10.3")]
+    pub fn last_applied_log_id(&self) -> Option<LogIdOf<TypeConfig>> {
+        self.last_applied_log.as_ref().map(|position| position.log_id)
+    }
 }
 
 #[openraft::macros::since(version = "0.10.1", change = "optional cached and byte-costed reads")]
@@ -335,7 +341,7 @@ impl StateMachineStore {
     /// Sample a write counter and its applied log ID under the same state-machine read lock.
     pub async fn read(&self) -> (Option<LogIdOf<TypeConfig>>, u64) {
         let sm = self.sm.read().await;
-        (sm.last_applied_log, sm.applied_writes)
+        (sm.last_applied_log_id(), sm.applied_writes)
     }
 
     /// Sample the same counter and report when its read lock was acquired.
@@ -343,7 +349,7 @@ impl StateMachineStore {
     pub async fn read_timed(&self) -> ((Option<LogIdOf<TypeConfig>>, u64), Instant) {
         let sm = self.sm.read().await;
         let locked = Instant::now();
-        let value = (sm.last_applied_log, sm.applied_writes);
+        let value = (sm.last_applied_log_id(), sm.applied_writes);
         (value, locked)
     }
 
@@ -476,27 +482,14 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<StateMachineStore> {
 
     #[tracing::instrument(level = "trace", skip(self))]
     async fn build_snapshot(&mut self) -> Result<SnapshotOf<TypeConfig, SnapshotData>, io::Error> {
-        let data;
-        let last_applied_log;
-        let last_membership;
-
-        {
-            // Serialize the data of the state machine.
+        let (meta, data) = {
             let sm = self.sm.read().await;
-            data = serde_json::to_vec(&*sm).map_err(io::Error::other)?;
-
-            last_applied_log = sm.last_applied_log;
-            last_membership = sm.last_membership.clone();
-        }
-
+            let data = serde_json::to_vec(&*sm).map_err(io::Error::other)?;
+            let meta = SnapshotMetaOf::<TypeConfig>::new(sm.last_applied_log.clone(), sm.last_membership.clone());
+            (meta, data)
+        };
         let data = compact_snapshot_bytes(data);
         let snapshot_size = data.len();
-
-        let meta = SnapshotMetaOf::<TypeConfig> {
-            last_log_id: last_applied_log,
-            last_membership,
-            last_timestamp: Default::default(),
-        };
 
         let snapshot = StoredSnapshot {
             meta: meta.clone(),
@@ -517,8 +510,9 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<StateMachineStore> {
             // An installation may have selected a newer snapshot after the state machine lock was
             // released. Compare under the lock that installation takes to select its snapshot, so
             // that no installation lands between the comparison and the selection.
-            let newer_selected =
-                current_snapshot.as_ref().is_some_and(|current| current.meta.last_log_id > meta.last_log_id);
+            let newer_selected = current_snapshot
+                .as_ref()
+                .is_some_and(|current| current.meta.last_log_id().cloned() > meta.last_log_id().cloned());
 
             if newer_selected {
                 tracing::info!(
@@ -621,10 +615,9 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
 
     async fn applied_state(&mut self) -> Result<AppliedState<TypeConfig>, io::Error> {
         let sm = self.sm.read().await;
-        let last_applied = sm.last_applied_log.map(|log_id| AtLogPositionOf::<TypeConfig, ()>::new(log_id, ()));
         Ok(AppliedState {
-            last_applied,
-            last_membership: sm.last_membership.clone().try_into_entry(Default::default())?,
+            last_applied: sm.last_applied_log.clone(),
+            last_membership: sm.last_membership.clone(),
         })
     }
 
@@ -654,13 +647,13 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
 
         while let Some((entry, responder)) = entries.try_next().await? {
             entry_count += 1;
-            sm.last_applied_log = Some(entry.log_id);
+            sm.last_applied_log = Some(AtLogPositionOf::<TypeConfig, ()>::new(entry.log_id, ()));
 
             match entry.payload {
                 EntryPayload::Blank => {}
                 EntryPayload::Normal(_) => sm.applied_writes += 1,
-                EntryPayload::Membership(ref mem) => {
-                    sm.last_membership = StoredMembershipOf::<TypeConfig>::new(Some(entry.log_id), mem.clone());
+                EntryPayload::Membership(mem) => {
+                    sm.last_membership = Some(AtLogPositionOf::<TypeConfig, _>::new(entry.log_id, mem));
                 }
             };
 
@@ -675,7 +668,7 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
 
         if let Some(background) = &self.background_io {
             self.delays.wait(DelayKind::ApplyEntry, self.apply_entry_delay * entry_count).await?;
-            let last_applied = sm.last_applied_log;
+            let last_applied = sm.last_applied_log_id();
             drop(sm);
             self.notify_applied(last_applied, entry_count);
             let (delays, io_delay) = (self.delays.clone(), self.apply_io_delay);
@@ -695,7 +688,7 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
                 responder.send(ClientResponse {});
             }
         }
-        let last_applied = sm.last_applied_log;
+        let last_applied = sm.last_applied_log_id();
         drop(sm);
         self.notify_applied(last_applied, entry_count);
         Ok(())
@@ -711,7 +704,8 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
 
         // Update the state machine.
         {
-            let mut new_sm: StateMachine = serde_json::from_slice(&data).map_err(io::Error::other)?;
+            let mut new_sm: StateMachine =
+                serde_json::from_slice(&data).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
             check_snapshot_meta(&new_sm, meta)?;
             let trimmed = match &self.profile {
                 Some(profile) => new_sm.trim_profile_ids(profile.duplicate_capacity),
@@ -777,17 +771,19 @@ pub(crate) async fn blocking_delay(delay: Duration) -> Result<(), io::Error> {
 /// Installing a snapshot whose data and metadata disagree would make `applied_state()` and
 /// `get_current_snapshot()` describe different states.
 fn check_snapshot_meta(state: &StateMachine, meta: &SnapshotMetaOf<TypeConfig>) -> Result<(), io::Error> {
-    if state.last_applied_log != meta.last_log_id {
+    if state.last_applied_log.as_ref() != meta.last_log() {
         let message = format!(
             "snapshot data is applied through {:?}, but its metadata states {:?}",
-            state.last_applied_log, meta.last_log_id
+            state.last_applied_log_id(),
+            meta.last_log_id()
         );
         return Err(io::Error::new(io::ErrorKind::InvalidData, message));
     }
-    if state.last_membership != meta.last_membership {
+    if state.last_membership.as_ref() != meta.last_membership() {
         let message = format!(
-            "snapshot data stores membership {}, but its metadata states {}",
-            state.last_membership, meta.last_membership
+            "snapshot data stores membership {:?}, but its metadata states {:?}",
+            state.last_membership,
+            meta.last_membership()
         );
         return Err(io::Error::new(io::ErrorKind::InvalidData, message));
     }

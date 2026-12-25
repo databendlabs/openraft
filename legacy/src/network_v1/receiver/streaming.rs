@@ -93,13 +93,14 @@ where
             return Err(self.mismatch(0, req.offset));
         }
 
-        let signature = self.meta.signature();
+        let meta = self.meta.into_meta().map_err(RaftError::APIError)?;
+        let signature = meta.signature();
         let snapshot_error =
             |verb, error| StorageError::from_io_error(ErrorSubject::Snapshot(Some(signature.clone())), verb, error);
         self.snapshot_data.shutdown().await.map_err(|error| snapshot_error(ErrorVerb::Write, error))?;
         self.snapshot_data.rewind().await.map_err(|error| snapshot_error(ErrorVerb::Seek, error))?;
         Ok(SnapshotOf::<C, SD> {
-            meta: self.meta.into_meta(),
+            meta,
             snapshot: self.snapshot_data,
         })
     }
