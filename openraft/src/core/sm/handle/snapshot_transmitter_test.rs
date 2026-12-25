@@ -239,7 +239,7 @@ impl RaftNetworkV2<C> for ScriptedNetwork {
         _cancel: impl Future<Output = ReplicationClosed> + OptionalSend + 'static,
         _option: RPCOption,
     ) -> Result<SnapshotResponse<C>, StreamingError<C>> {
-        self.sent.lock().unwrap().push(snapshot.meta.last_log_id);
+        self.sent.lock().unwrap().push(snapshot.meta.last_log_id().cloned());
         self.results.pop_front().expect("every transfer has a scripted result")
     }
 
@@ -257,11 +257,7 @@ fn leader_vote() -> VoteOf<C> {
 /// A snapshot of the logs through `index`.
 fn snapshot(index: u64) -> SmSnapshotOf<C, ()> {
     SmSnapshotOf::<C, ()> {
-        meta: SnapshotMetaOf::<C> {
-            last_log_id: Some(log_id(1, 0, index)),
-            last_membership: StoredMembershipOf::<C>::default(),
-            last_timestamp: Default::default(),
-        },
+        meta: SnapshotMetaOf::<C>::from_applied_state(Some(log_id(1, 0, index)), StoredMembershipOf::<C>::default()),
         snapshot: (),
     }
 }

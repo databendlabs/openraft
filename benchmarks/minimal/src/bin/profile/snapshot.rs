@@ -221,11 +221,11 @@ fn verify_snapshot(snapshot: &SnapshotOf<TypeConfig, SnapshotData>, expected: &S
     let bytes = snapshot.snapshot.get_ref();
     let actual: StateMachine = serde_json::from_slice(bytes)?;
     ensure!(
-        snapshot.meta.last_log_id == expected.last_applied_log,
+        snapshot.meta.last_log_id().cloned() == expected.last_applied_log,
         "snapshot metadata applied boundary changed"
     );
     ensure!(
-        snapshot.meta.last_membership == expected.last_membership,
+        snapshot.meta.stored_membership() == expected.last_membership,
         "snapshot metadata membership changed"
     );
     ensure!(
@@ -336,8 +336,8 @@ mod tests {
             let snapshot = machine.get_current_snapshot().await?.context("snapshot is absent")?;
             let decoded: serde_json::Value = serde_json::from_slice(snapshot.snapshot.get_ref())?;
             assert_eq!(expected_json, decoded);
-            assert_eq!(expected.last_applied_log, snapshot.meta.last_log_id);
-            assert_eq!(expected.last_membership, snapshot.meta.last_membership);
+            assert_eq!(expected.last_applied_log, snapshot.meta.last_log_id().cloned());
+            assert_eq!(expected.last_membership, snapshot.meta.stored_membership());
         }
         Ok(())
     }

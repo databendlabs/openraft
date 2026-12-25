@@ -71,11 +71,7 @@ fn test_snapshot_meta_bincode_from_09() -> Result<()> {
     let new: SnapshotMetaOf<TypeConfig> = bincode::deserialize(&bincode::serialize(&old)?)?;
 
     assert_eq!(
-        SnapshotMetaOf::<TypeConfig> {
-            last_log_id: Some(log_id(1, 2, 3)),
-            last_membership: membership(),
-            last_timestamp: Default::default(),
-        },
+        SnapshotMetaOf::<TypeConfig>::from_applied_state(Some(log_id(1, 2, 3)), membership()),
         new
     );
     Ok(())
@@ -84,11 +80,7 @@ fn test_snapshot_meta_bincode_from_09() -> Result<()> {
 /// A `SnapshotMeta` written by 0.10 loads as the 0.9 layout; the reserved id slot is empty.
 #[test]
 fn test_snapshot_meta_bincode_to_09() -> Result<()> {
-    let new = SnapshotMetaOf::<TypeConfig> {
-        last_log_id: Some(log_id(1, 2, 3)),
-        last_membership: membership(),
-        last_timestamp: Default::default(),
-    };
+    let new = SnapshotMetaOf::<TypeConfig>::from_applied_state(Some(log_id(1, 2, 3)), membership());
 
     let old: SnapshotMeta09 = bincode::deserialize(&bincode::serialize(&new)?)?;
 
@@ -171,6 +163,7 @@ fn test_install_snapshot_request_bincode_roundtrip_09() -> Result<()> {
                 last_membership: membership(),
                 snapshot_id: "ss-1".to_string(),
                 last_timestamp: Default::default(),
+                last_membership_timestamp: Default::default(),
             },
             offset: 7,
             data: vec![1, 2, 3],
@@ -185,7 +178,7 @@ fn test_install_snapshot_request_bincode_roundtrip_09() -> Result<()> {
     Ok(())
 }
 
-/// With a timestamp type, the request's `meta` carries `last_timestamp` after `snapshot_id`, and
+/// With a timestamp type, the request's `meta` carries both timestamps after `snapshot_id`, and
 /// reads back as written. A config without one keeps the 0.9 layout, as the tests above show.
 #[test]
 fn test_install_snapshot_request_bincode_with_a_timestamp() -> Result<()> {
@@ -198,6 +191,7 @@ fn test_install_snapshot_request_bincode_with_a_timestamp() -> Result<()> {
             last_membership: StoredMembershipOf::<TsConfig>::default(),
             snapshot_id: "ss-1".to_string(),
             last_timestamp: 1_000,
+            last_membership_timestamp: 750,
         },
         offset: 7,
         data: vec![1, 2, 3],
@@ -211,9 +205,10 @@ fn test_install_snapshot_request_bincode_with_a_timestamp() -> Result<()> {
         &meta.last_membership,
         &meta.snapshot_id,
         meta.last_timestamp,
+        meta.last_membership_timestamp,
     );
     let want = bincode::serialize(&(&req.vote, fields, req.offset, &req.data, req.done))?;
-    assert_eq!(want, bytes, "last_timestamp follows snapshot_id");
+    assert_eq!(want, bytes, "both timestamps follow snapshot_id");
 
     let back: InstallSnapshotRequest<TsConfig> = bincode::deserialize(&bytes)?;
     assert_eq!(req, back);

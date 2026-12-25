@@ -66,11 +66,7 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<StateMachineStore> {
             data = prost::Message::encode_to_vec(&state_machine);
         }
 
-        let meta = SnapshotMeta {
-            last_log_id: last_applied,
-            last_membership,
-            last_timestamp: Default::default(),
-        };
+        let meta = SnapshotMeta::from_applied_state(last_applied, last_membership);
 
         let stored = StoredSnapshot {
             meta: meta.clone(),
@@ -87,8 +83,9 @@ impl RaftSnapshotBuilder<TypeConfig> for Arc<StateMachineStore> {
             // Another runtime worker may have installed a newer snapshot after the state machine
             // lock was released. Compare under the lock that installation takes to select its
             // snapshot, so that no installation lands between the comparison and the selection.
-            let newer_selected =
-                current_snapshot.as_ref().is_some_and(|current| current.meta.last_log_id > meta.last_log_id);
+            let newer_selected = current_snapshot
+                .as_ref()
+                .is_some_and(|current| current.meta.last_log_id().cloned() > meta.last_log_id().cloned());
 
             if newer_selected {
                 tracing::info!(
@@ -207,10 +204,11 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
 /// different states.
 pub(crate) fn check_snapshot_meta(state: &pb::StateMachineData, meta: &SnapshotMeta) -> Result<(), io::Error> {
     let last_applied: Option<LogId> = state.last_applied.map(From::from);
-    if last_applied != meta.last_log_id {
+    if last_applied != meta.last_log_id().cloned() {
         let message = format!(
             "snapshot data is applied through {:?}, but its metadata states {:?}",
-            last_applied, meta.last_log_id
+            last_applied,
+            meta.last_log_id().cloned()
         );
         return Err(io::Error::new(io::ErrorKind::InvalidData, message));
     }
@@ -220,10 +218,11 @@ pub(crate) fn check_snapshot_meta(state: &pb::StateMachineData, meta: &SnapshotM
         Membership::try_from(state.last_membership.clone().unwrap_or_default())
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
     );
-    if last_membership != meta.last_membership {
+    if last_membership != meta.stored_membership() {
         let message = format!(
             "snapshot data stores membership {}, but its metadata states {}",
-            last_membership, meta.last_membership
+            last_membership,
+            meta.stored_membership()
         );
         return Err(io::Error::new(io::ErrorKind::InvalidData, message));
     }

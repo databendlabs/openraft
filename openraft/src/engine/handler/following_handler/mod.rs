@@ -284,7 +284,7 @@ where
         let meta = &snapshot.meta;
         tracing::info!("install full snapshot, meta: {:?}", meta);
 
-        let snap_last_log_id = meta.last_log_id.clone();
+        let snap_last_log_id = meta.last_log_id().cloned();
 
         if snap_last_log_id.as_ref() <= self.state.local_committed() {
             tracing::info!(
@@ -347,8 +347,10 @@ where
         }
 
         // The snapshot covers entries that this node may never have received.
-        if let Some(log_clock) = self.log_clock.as_mut() {
-            log_clock.observe(&meta.last_timestamp);
+        if let Some(log_clock) = self.log_clock.as_mut()
+            && let Some(timestamp) = meta.last_timestamp()
+        {
+            log_clock.observe(timestamp);
         }
 
         let local = self.state.get_log_id(snap_last_log_id.index());
@@ -382,7 +384,7 @@ where
         self.state.apply_progress_mut().accept(snap_last_log_id.clone());
         self.state.snapshot_progress_mut().accept(snap_last_log_id.clone());
 
-        self.membership_install_snapshot(meta.last_membership.clone(), snap_last_log_id.index());
+        self.membership_install_snapshot(meta.stored_membership(), snap_last_log_id.index());
 
         self.output.push_command(Command::from(sm::Command::install_full_snapshot(snapshot, log_io_id)));
 

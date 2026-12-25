@@ -118,11 +118,7 @@ fn test_sender_tells_local_reads_from_transport() -> anyhow::Result<()> {
     TypeConfig::run(async {
         crate::util::init_observability();
         let base_dir = tempfile::tempdir()?;
-        let meta = SnapshotMeta {
-            last_log_id: Some(log_id::<TypeConfig>(1, 1, 5)),
-            last_membership: StoredMembership::default(),
-            last_timestamp: Default::default(),
-        };
+        let meta = SnapshotMeta::from_applied_state(Some(log_id::<TypeConfig>(1, 1, 5)), StoredMembership::default());
         let vote = Vote::new_committed(1, 1);
         let read_error = |error: &std::io::Error| {
             let source = TypeConfig::err_from_error(error);
@@ -208,11 +204,7 @@ fn test_cancel_while_the_reply_body_is_pending() -> anyhow::Result<()> {
     TypeConfig::run(async {
         crate::util::init_observability();
         let base_dir = tempfile::tempdir()?;
-        let meta = SnapshotMeta {
-            last_log_id: Some(log_id::<TypeConfig>(1, 1, 5)),
-            last_membership: StoredMembership::default(),
-            last_timestamp: Default::default(),
-        };
+        let meta = SnapshotMeta::from_applied_state(Some(log_id::<TypeConfig>(1, 1, 5)), StoredMembership::default());
         let vote = Vote::new_committed(1, 1);
 
         tracing::info!("Serve a receiver that reads the whole checkpoint, then sends the headers and half the reply");
@@ -292,11 +284,10 @@ fn test_sender_refuses_metadata_too_large_for_the_receiver() -> anyhow::Result<(
             let nodes = BTreeMap::from([(1, NodeInfo::new(&addr, ""))]);
             let members = Membership::new(vec![BTreeSet::from([1])], nodes)?;
             let snapshot = Snapshot {
-                meta: SnapshotMeta {
-                    last_log_id: Some(log_id::<TypeConfig>(1, 1, 5)),
-                    last_membership: StoredMembership::new(Some(log_id::<TypeConfig>(1, 1, 1)), members),
-                    last_timestamp: Default::default(),
-                },
+                meta: SnapshotMeta::from_applied_state(
+                    Some(log_id::<TypeConfig>(1, 1, 5)),
+                    StoredMembership::new(Some(log_id::<TypeConfig>(1, 1, 1)), members),
+                ),
                 snapshot: SnapshotData::new_empty(base_dir.path())?,
             };
             // A refused connection is also unreachable, so the reason tells the two apart.

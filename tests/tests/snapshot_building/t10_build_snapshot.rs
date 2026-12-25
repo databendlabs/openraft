@@ -64,7 +64,7 @@ async fn build_snapshot() -> Result<()> {
         assert_eq!(last_applied, Some(log_id(1, 0, log_index)));
 
         let snap = sm.get_current_snapshot().await?.unwrap();
-        assert_eq!(snap.meta.last_log_id, Some(log_id(1, 0, log_index)));
+        assert_eq!(snap.meta.last_log_id().cloned(), Some(log_id(1, 0, log_index)));
     }
 
     // Add a new node and assert that it received the same snapshot.
@@ -113,7 +113,10 @@ async fn build_snapshot() -> Result<()> {
         assert_eq!(last_applied, Some(log_id(1, 0, log_index)));
 
         let snap = sm.get_current_snapshot().await?.unwrap();
-        assert_eq!(snap.meta.last_log_id, Some(log_id(1, 0, snapshot_threshold - 1)));
+        assert_eq!(
+            snap.meta.last_log_id().cloned(),
+            Some(log_id(1, 0, snapshot_threshold - 1))
+        );
     }
 
     tracing::info!(

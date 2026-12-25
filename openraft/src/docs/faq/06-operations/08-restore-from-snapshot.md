@@ -10,7 +10,7 @@ Without a running leader, no dedicated API is needed: the protocol API
 [`Raft::install_full_snapshot()`][] already covers rebuilding from a backup.
 
 The `vote` argument is derived from the snapshot itself:
-`snapshot.meta.last_log_id` records the [`CommittedLeaderId`][] of the leader
+`snapshot.meta.last_log_id()` returns the ID that records the [`CommittedLeaderId`][] of the leader
 that proposed the last applied entry. Such a leader must have won an election
 in the original cluster, because only an established leader can propose log
 entries. That leader also applied this entry, so while it was alive it could
@@ -44,7 +44,7 @@ use openraft::vote::RaftLeaderId;
 // `SnapshotData` is the `RaftStateMachine::SnapshotData` type of the state
 // machine that `raft` runs.
 let snapshot: SnapshotOf<TypeConfig, SnapshotData> = read_backup();
-let last = snapshot.meta.last_log_id.clone().unwrap();
+let last = snapshot.meta.last_log_id().cloned().unwrap();
 
 // The exact committed vote of the leader that proposed `last`.
 let leader = last.committed_leader_id();
@@ -76,7 +76,7 @@ tolerance is necessary for repairing a node this way.
 
 Notes:
 
-- The vote must not be below the leader of `snapshot.meta.last_log_id`;
+- The vote must not be below the leader of `snapshot.meta.last_log_id()`;
   otherwise [`Raft::install_full_snapshot()`][] panics, per its documented
   contract. Deriving the vote from the snapshot itself always satisfies the
   contract.

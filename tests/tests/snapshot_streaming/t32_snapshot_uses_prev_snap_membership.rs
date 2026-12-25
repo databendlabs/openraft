@@ -57,8 +57,12 @@ async fn snapshot_uses_prev_snap_membership() -> Result<()> {
         assert!(!retained.contains(&membership_log_id), "membership log must be purged");
 
         let snapshot = sm.get_current_snapshot().await?.expect("first snapshot is stored");
-        assert_eq!(Some(snapshot_log_id), snapshot.meta.last_log_id);
-        assert_eq!(membership, snapshot.meta.last_membership, "first snapshot membership");
+        assert_eq!(Some(snapshot_log_id), snapshot.meta.last_log_id().cloned());
+        assert_eq!(
+            membership,
+            snapshot.meta.stored_membership(),
+            "first snapshot membership"
+        );
     }
 
     tracing::info!(log_index, "--- check membership in the second snapshot");
@@ -81,8 +85,12 @@ async fn snapshot_uses_prev_snap_membership() -> Result<()> {
         assert_eq!(expected, retained, "retained log IDs after the second snapshot");
 
         let snapshot = sm.get_current_snapshot().await?.expect("second snapshot is stored");
-        assert_eq!(Some(snapshot_log_id), snapshot.meta.last_log_id);
-        assert_eq!(membership, snapshot.meta.last_membership, "second snapshot membership");
+        assert_eq!(Some(snapshot_log_id), snapshot.meta.last_log_id().cloned());
+        assert_eq!(
+            membership,
+            snapshot.meta.stored_membership(),
+            "second snapshot membership"
+        );
     }
 
     Ok(())

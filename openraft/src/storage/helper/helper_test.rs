@@ -50,11 +50,7 @@ fn get_initial_state_installs_only_a_newer_snapshot() -> anyhow::Result<()> {
         log.purge(log_id(1, 1, 3)).await?;
 
         let snapshot_data = applied_through(log_id(1, 1, 3));
-        let meta = SnapshotMetaOf::<C> {
-            last_log_id: Some(log_id(1, 1, 3)),
-            last_membership: StoredMembershipOf::<C>::default(),
-            last_timestamp: Default::default(),
-        };
+        let meta = SnapshotMetaOf::<C>::from_applied_state(Some(log_id(1, 1, 3)), StoredMembershipOf::<C>::default());
 
         tracing::info!("--- the state machine lost what it applied: the snapshot restores it");
         {

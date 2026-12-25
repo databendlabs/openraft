@@ -163,9 +163,9 @@ impl NetworkConnection {
         let meta_request = pb::SnapshotRequest {
             payload: Some(pb::snapshot_request::Payload::Meta(pb::SnapshotRequestMeta {
                 vote: Some(vote),
-                last_log_id: meta.last_log_id.map(|log_id| log_id.into()),
-                last_membership_log_id: meta.last_membership.log_id().map(|log_id| log_id.into()),
-                last_membership: Some(meta.last_membership.membership().clone().into()),
+                last_log_id: meta.last_log_id().cloned().map(|log_id| log_id.into()),
+                last_membership_log_id: meta.stored_membership().log_id().map(|log_id| log_id.into()),
+                last_membership: Some(meta.stored_membership().membership().clone().into()),
             })),
         };
 

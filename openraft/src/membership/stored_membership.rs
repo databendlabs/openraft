@@ -74,6 +74,10 @@ where
         Arc::new(Self::new(log_id, membership))
     }
 
+    pub(crate) fn into_parts(self) -> (Option<LogId<CLID>>, Mem) {
+        (self.log_id, self.membership)
+    }
+
     /// Get the log ID at which this membership was stored.
     pub fn log_id(&self) -> &Option<LogId<CLID>> {
         &self.log_id

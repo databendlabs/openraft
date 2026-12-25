@@ -40,14 +40,13 @@ fn committed_vote(term: u64, node_id: u64) -> CommittedVote<UTLeaderId> {
 /// One command of each worker variant, with the name it must report.
 fn sm_commands() -> Vec<(sm::Command<C>, SMCommandName)> {
     let (snapshot_tx, _snapshot_rx) = C::oneshot();
-    let meta = SnapshotMeta {
-        last_log_id: Some(log_id(1, 0, 3)),
-        last_membership: StoredMembershipOf::<C>::new(
+    let meta = SnapshotMeta::from_applied_state(
+        Some(log_id(1, 0, 3)),
+        StoredMembershipOf::<C>::new(
             Some(log_id(1, 0, 1)),
             Membership::new_with_defaults(vec![btreeset! {0}], []),
         ),
-        last_timestamp: Default::default(),
-    };
+    );
     let snapshot = Snapshot::new(meta, ());
     let log_io_id = LogIOId::new(committed_vote(1, 0), Some(log_id(1, 0, 3)));
     let func: BoxAsyncOnceMut<'static, ()> = Box::new(|_sm: &mut ()| Box::pin(async {}));

@@ -126,7 +126,7 @@ impl Node {
 
     /// Purge the logs covered by a checkpoint before exercising snapshot replication.
     pub async fn purge(&self, snapshot: &Snapshot) -> anyhow::Result<()> {
-        let log_id = snapshot.meta.last_log_id.context("snapshot has a log id")?;
+        let log_id = snapshot.meta.last_log_id().cloned().context("snapshot has a log id")?;
         let index = log_id.index();
         let trigger = self.raft().trigger();
         trigger.purge_log(index).await?;
