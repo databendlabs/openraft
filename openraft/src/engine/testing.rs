@@ -10,6 +10,8 @@ use crate::AsyncRuntime;
 use crate::Node;
 use crate::OptionalSend;
 use crate::RaftTypeConfig;
+use crate::impls::NoTimestamp;
+use crate::timestamp::RaftTimestamp;
 use crate::type_config::alias::LeaderIdOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::NodeIdOf;
@@ -20,35 +22,37 @@ use crate::vote::RaftLeaderIdExt;
 ///
 /// `RT` is the async runtime. A test that needs a hook in the runtime, or a seeded random number
 /// generator, picks a test runtime here instead of declaring its own type config.
+///
+/// `TS` is the timestamp type of the entries. A test of entry timestamps picks `u64`.
 #[derive(Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
-pub struct UTConfig<N = (), RT = TokioRuntime> {
-    _p: std::marker::PhantomData<fn() -> (N, RT)>,
+pub struct UTConfig<N = (), RT = TokioRuntime, TS = NoTimestamp> {
+    _p: std::marker::PhantomData<fn() -> (N, RT, TS)>,
 }
 
-// `RaftTypeConfig` requires these traits. A derive would also require them of `N` and `RT`: node
-// types such as `BasicNode` are not `Ord`, and runtimes are not `Eq`.
-impl<N, RT> PartialEq for UTConfig<N, RT> {
+// `RaftTypeConfig` requires these traits. A derive would also require them of `N`, `RT` and `TS`:
+// node types such as `BasicNode` are not `Ord`, and runtimes are not `Eq`.
+impl<N, RT, TS> PartialEq for UTConfig<N, RT, TS> {
     fn eq(&self, other: &Self) -> bool {
         self._p == other._p
     }
 }
 
-impl<N, RT> Eq for UTConfig<N, RT> {}
+impl<N, RT, TS> Eq for UTConfig<N, RT, TS> {}
 
-impl<N, RT> PartialOrd for UTConfig<N, RT> {
+impl<N, RT, TS> PartialOrd for UTConfig<N, RT, TS> {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
-impl<N, RT> Ord for UTConfig<N, RT> {
+impl<N, RT, TS> Ord for UTConfig<N, RT, TS> {
     fn cmp(&self, other: &Self) -> Ordering {
         self._p.cmp(&other._p)
     }
 }
 
-impl<N, RT> Default for UTConfig<N, RT> {
+impl<N, RT, TS> Default for UTConfig<N, RT, TS> {
     fn default() -> Self {
         Self {
             _p: std::marker::PhantomData,
@@ -56,18 +60,19 @@ impl<N, RT> Default for UTConfig<N, RT> {
     }
 }
 
-impl<N, RT> Clone for UTConfig<N, RT> {
+impl<N, RT, TS> Clone for UTConfig<N, RT, TS> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<N, RT> Copy for UTConfig<N, RT> {}
+impl<N, RT, TS> Copy for UTConfig<N, RT, TS> {}
 
-impl<N, RT> RaftTypeConfig for UTConfig<N, RT>
+impl<N, RT, TS> RaftTypeConfig for UTConfig<N, RT, TS>
 where
     N: Node,
     RT: AsyncRuntime,
+    TS: RaftTimestamp,
 {
     type D = u64;
     type R = ();
@@ -78,7 +83,7 @@ where
     type Vote = crate::impls::Vote<Self::LeaderId>;
     type Membership = crate::impls::Membership<u64, N>;
     type MembershipEdit = crate::impls::ChangeMembers<Self::NodeId, Self::Node>;
-    type Timestamp = crate::impls::NoTimestamp;
+    type Timestamp = TS;
     type Payload = crate::impls::EntryPayload<Self::D, Self::Membership>;
     type AsyncRuntime = RT;
     type Responder<T>

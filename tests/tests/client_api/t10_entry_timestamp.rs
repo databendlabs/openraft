@@ -1,4 +1,3 @@
-use std::fmt;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -10,74 +9,20 @@ use openraft::Membership;
 use openraft::ServerState;
 use openraft::SnapshotPolicy;
 use openraft::alias::AsyncRuntimeOf;
-use openraft::entry::RaftPayload;
 use openraft::timestamp::TimestampSource;
-use openraft::timestamp::Timestamped;
-use serde::Deserialize;
-use serde::Serialize;
 
 use crate::fixtures::custom_membership::TestCluster;
 use crate::fixtures::custom_membership::cluster_config;
 use crate::fixtures::timeout;
 use crate::fixtures::ut_harness;
 
-/// A payload that stores application data, a membership and a timestamp in milliseconds, `0` if
-/// it has none.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
-struct StampedPayload {
-    data: Option<String>,
-    membership: Option<Membership<u64, ()>>,
-    time_ms: u64,
-}
-
-impl fmt::Display for StampedPayload {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "data={:?}, time_ms={}", self.data, self.time_ms)
-    }
-}
-
-impl RaftPayload for StampedPayload {
-    type D = String;
-    type Membership = Membership<u64, ()>;
-
-    fn blank() -> Self {
-        Self::default()
-    }
-
-    fn with_normal(mut self, data: String) -> Self {
-        self.data = Some(data);
-        self
-    }
-
-    fn with_membership(mut self, membership: Membership<u64, ()>) -> Self {
-        self.membership = Some(membership);
-        self
-    }
-
-    fn get_membership(&self) -> Option<Membership<u64, ()>> {
-        self.membership.clone()
-    }
-}
-
-impl Timestamped for StampedPayload {
-    type Timestamp = u64;
-
-    fn set_timestamp(&mut self, timestamp: u64) {
-        self.time_ms = timestamp;
-    }
-
-    fn get_timestamp(&self) -> u64 {
-        self.time_ms
-    }
-}
-
 openraft::declare_raft_types!(
+    /// Entries carry timestamps in milliseconds, `0` for none, with the default payload.
     TypeConfig:
         D = String,
         R = (),
         Node = (),
         Timestamp = u64,
-        Payload = StampedPayload,
         AsyncRuntime = AsyncRuntimeOf<openraft_memstore::TypeConfig>,
 );
 
@@ -115,7 +60,7 @@ impl TimestampSource<u64> for Clock {
 
 /// The timestamps of the entries that `node_id` applied, in log order.
 fn applied_timestamps(cluster: &TestCluster<TypeConfig>, node_id: u64) -> Vec<u64> {
-    cluster.applied(node_id).iter().map(|entry| entry.payload.get_timestamp()).collect()
+    cluster.applied(node_id).iter().map(|entry| entry.timestamp).collect()
 }
 
 /// A leader whose clock is behind continues from the greatest timestamp in its log: timestamps

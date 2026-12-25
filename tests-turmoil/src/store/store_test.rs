@@ -35,6 +35,7 @@ fn log_id(index: u64) -> LogId {
 fn blank(index: u64) -> Entry {
     Entry {
         log_id: log_id(index),
+        timestamp: Default::default(),
         payload: EntryPayload::Blank,
     }
 }
@@ -178,10 +179,12 @@ async fn install_snapshot_checks_metadata_before_replacing_state() {
         let entries = [
             Entry {
                 log_id: log_id(1),
+                timestamp: Default::default(),
                 payload: EntryPayload::Membership(majority_membership(vec![[1].into()], vec![])),
             },
             Entry {
                 log_id: log_id(2),
+                timestamp: Default::default(),
                 payload: EntryPayload::Normal(Request {
                     client_id: "client".into(),
                     serial: 1,

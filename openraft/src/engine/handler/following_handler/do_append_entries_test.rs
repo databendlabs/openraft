@@ -108,6 +108,7 @@ fn test_follower_do_append_entries_one_membership_entry() -> anyhow::Result<()> 
 
     eng.following_handler().do_append_entries(vec![blank_ent::<UTConfig>(3, 1, 4), EntryOf::<UTConfig> {
         log_id: log_id(3, 1, 5),
+        timestamp: Default::default(),
         payload: EntryPayload::Membership(m34()),
     }]);
 
@@ -142,6 +143,7 @@ fn test_follower_do_append_entries_one_membership_entry() -> anyhow::Result<()> 
                 blank_ent::<UTConfig>(3, 1, 4),
                 EntryOf::<UTConfig> {
                     log_id: log_id(3, 1, 5),
+                    timestamp: Default::default(),
                     payload: EntryPayload::Membership(m34()),
                 },
             ])

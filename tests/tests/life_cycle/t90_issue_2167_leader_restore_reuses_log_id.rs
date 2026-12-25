@@ -72,6 +72,7 @@ async fn issue_2167_leader_restore_reuses_log_id() -> anyhow::Result<()> {
     {
         ls1.blocking_append([Entry {
             log_id: log_id(1, 0, x_index),
+            timestamp: Default::default(),
             payload: EntryPayload::Normal(ClientRequest {
                 client: "x".to_string(),
                 serial: 0,

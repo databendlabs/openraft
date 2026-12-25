@@ -450,17 +450,17 @@ where
         self.runtime_loop().await
     }
 
-    /// Raise the timestamp stamper's `last` to the greatest timestamp this node holds: that of its
+    /// Raise the log clock's `last` to the greatest timestamp this node holds: that of its
     /// snapshot, which covers entries that may be purged from the log, or that of its last log
     /// entry.
     ///
     /// It runs before `Engine::startup()`, which may make this node a leader that stamps its blank
     /// entry at once. Without a timestamp source, it reads nothing.
     async fn observe_last_timestamp(&mut self) -> Result<(), StorageError<C>> {
-        let Some(stamper) = self.engine.stamper.as_mut() else {
+        let Some(log_clock) = self.engine.log_clock.as_mut() else {
             return Ok(());
         };
-        stamper.observe_snapshot(&self.engine.state.snapshot_meta);
+        log_clock.observe(&self.engine.state.snapshot_meta.last_timestamp);
 
         let Some(last_log_id) = self.engine.state.last_log_id() else {
             return Ok(());
@@ -470,7 +470,7 @@ where
         // A log purged up to its last entry holds no entry at `index`; the snapshot includes it.
         let mut log_reader = self.log_store.get_log_reader().await;
         if let Some(entry) = log_reader.try_get_log_entry(index).await? {
-            stamper.observe(&entry);
+            log_clock.observe(&entry.timestamp);
         }
         Ok(())
     }
