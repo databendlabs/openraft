@@ -23,11 +23,13 @@ use openraft::raft::AppendResult;
 use openraft::raft::SnapshotResponse;
 use openraft::raft::VoteRequest;
 use openraft::raft::VoteResponse;
+use openraft::storage::AppliedState;
 use openraft::storage::EntryResponder;
 use openraft::storage::IOFlushed;
 use openraft::storage::RaftLogStorage;
 use openraft::storage::RaftStateMachine;
 use openraft::type_config::TypeConfigExt;
+use openraft::type_config::alias::AtLogPositionOf;
 use openraft::type_config::alias::EntryOf;
 use openraft::type_config::alias::LogIdOf;
 use openraft::type_config::alias::SnapshotMetaOf;
@@ -66,12 +68,20 @@ impl RaftStateMachine<C> for FileStateMachine {
     type SnapshotData = File;
     type SnapshotBuilder = Self;
 
-    async fn applied_state(&mut self) -> io::Result<(Option<LogIdOf<C>>, StoredMembershipOf<C>)> {
+    async fn applied_state(&mut self) -> io::Result<AppliedState<C>> {
         let meta = match &self.installed {
             Some((meta, _)) => meta.clone(),
             None => SnapshotMetaOf::<C>::default(),
         };
-        Ok((meta.last_log_id, meta.last_membership))
+        let last_applied = meta.last_log_id.map(|log_id| AtLogPositionOf::<C, ()> {
+            log_id,
+            payload: (),
+            timestamp: meta.last_timestamp,
+        });
+        Ok(AppliedState {
+            last_applied,
+            last_membership: meta.last_membership.try_into_entry(Default::default())?,
+        })
     }
 
     async fn apply<S>(&mut self, _entries: S) -> io::Result<()>

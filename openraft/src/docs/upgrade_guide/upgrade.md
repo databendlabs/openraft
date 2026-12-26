@@ -41,6 +41,12 @@ Commit messages start with a keyword indicating the type of change:
   cluster changes the serialized form of entries, in the log store's WAL and on the wire, and of
   `SnapshotMeta`; [entry timestamps](crate::docs::data::entry_timestamp) describes what that
   affects and how to switch.
+- `RaftStateMachine::applied_state()` returns an [`AppliedState<C>`](crate::storage::AppliedState)
+  struct. Its `last_applied` field pairs the last applied log ID with the greatest applied
+  timestamp and a unit payload. Its `last_membership` field carries the membership and its own
+  log ID and timestamp. With `NoTimestamp`, use `AtLogPositionOf::<C, ()>::new(log_id, ())`
+  for the applied position and `try_into_entry(Default::default())` for the stored membership.
+  Return `AppliedState::default()` when both are absent. Stored `NoTimestamp` data is unchanged.
 - `SnapshotMeta` has a new field, `last_timestamp`, the greatest timestamp of the entries a
   snapshot includes, and so does `openraft_legacy::network_v1::SnapshotMeta`. A struct literal of
   either adds `last_timestamp: Default::default()`, or, in a config whose entries carry

@@ -305,6 +305,9 @@ pub mod alias {
         change = "name `Entry<CommittedLeaderIdOf<C>, PayloadOf<C>, TimestampOf<C>>`"
     )]
     pub type EntryOf<C> = crate::impls::Entry<CommittedLeaderIdOf<C>, PayloadOf<C>, TimestampOf<C>>;
+    /// An [`AtLogPosition`](crate::storage::AtLogPosition) with the log ID and timestamp types of `C`.
+    #[since(version = "0.10.3")]
+    pub type AtLogPositionOf<C, P> = crate::storage::AtLogPosition<CommittedLeaderIdOf<C>, P, TimestampOf<C>>;
     /// The timestamp type of `C`, which the `timestamp` field of each entry holds.
     #[since(version = "0.10.3")]
     pub type TimestampOf<C> = <C as RaftTypeConfig>::Timestamp;

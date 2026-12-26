@@ -6,10 +6,9 @@ use std::time::Duration;
 use futures::Stream;
 use openraft::OptionalSend;
 use openraft::RaftTypeConfig;
-use openraft::alias::LogIdOf;
 use openraft::alias::SnapshotMetaOf;
 use openraft::alias::SnapshotOf;
-use openraft::alias::StoredMembershipOf;
+use openraft::storage::AppliedState;
 use openraft::storage::EntryResponder;
 use openraft::storage::RaftStateMachine;
 
@@ -46,7 +45,7 @@ where
     type SnapshotData = SM::SnapshotData;
     type SnapshotBuilder = SM::SnapshotBuilder;
 
-    async fn applied_state(&mut self) -> Result<(Option<LogIdOf<C>>, StoredMembershipOf<C>), io::Error> {
+    async fn applied_state(&mut self) -> Result<AppliedState<C>, io::Error> {
         self.inner.applied_state().await
     }
 
@@ -106,8 +105,8 @@ mod tests {
         let elapsed = started.elapsed();
 
         assert!(elapsed >= delay, "apply() returned after {elapsed:?}");
-        let (applied, _) = machine.applied_state().await?;
-        assert_eq!(Some(log_id::<TypeConfig>(1, 1, 3)), applied);
+        let applied = machine.applied_state().await?.last_applied;
+        assert_eq!(Some(log_id::<TypeConfig>(1, 1, 3)), applied.map(|entry| entry.log_id));
         Ok(())
     }
 }

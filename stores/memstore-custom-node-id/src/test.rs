@@ -94,7 +94,11 @@ fn install_snapshot_rejects_metadata_that_disagrees_with_the_data() {
                 assert_eq!(io::ErrorKind::InvalidData, err.kind(), "{err}");
 
                 let applied = sm.applied_state().await.unwrap();
-                assert_eq!((meta_10.last_log_id, meta_10.last_membership.clone()), applied);
+                assert_eq!(meta_10.last_log_id, applied.last_applied.map(|entry| entry.log_id));
+                assert_eq!(
+                    meta_10.last_membership.clone().try_into_entry(Default::default()).unwrap(),
+                    applied.last_membership
+                );
                 let current = sm.get_current_snapshot().await.unwrap().unwrap();
                 assert_eq!(meta_10, current.meta);
                 assert_eq!(&data_10, current.snapshot.get_ref());
@@ -106,7 +110,11 @@ fn install_snapshot_rejects_metadata_that_disagrees_with_the_data() {
             sm.install_snapshot(&meta_20, Cursor::new(data_20.clone())).await.unwrap();
 
             let applied = sm.applied_state().await.unwrap();
-            assert_eq!((meta_20.last_log_id, meta_20.last_membership.clone()), applied);
+            assert_eq!(meta_20.last_log_id, applied.last_applied.map(|entry| entry.log_id));
+            assert_eq!(
+                meta_20.last_membership.clone().try_into_entry(Default::default()).unwrap(),
+                applied.last_membership
+            );
             let current = sm.get_current_snapshot().await.unwrap().unwrap();
             assert_eq!(meta_20, current.meta);
             assert_eq!(&data_20, current.snapshot.get_ref());

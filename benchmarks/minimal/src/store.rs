@@ -17,6 +17,7 @@ use std::time::Instant;
 use futures::Stream;
 use openraft::OptionalSend;
 use openraft::RaftTypeConfig;
+use openraft::alias::AtLogPositionOf;
 use openraft::alias::EntryOf;
 use openraft::alias::LogIdOf;
 use openraft::alias::SnapshotMetaOf;
@@ -24,6 +25,7 @@ use openraft::alias::SnapshotOf;
 use openraft::alias::StoredMembershipOf;
 use openraft::impls::EntryPayload;
 use openraft::impls::Vote;
+use openraft::storage::AppliedState;
 use openraft::storage::EntryResponder;
 use openraft::storage::IOFlushed;
 use openraft::storage::LogState;
@@ -617,11 +619,13 @@ impl RaftLogStorage<TypeConfig> for Arc<LogStore> {
 impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
     type SnapshotData = SnapshotData;
 
-    async fn applied_state(
-        &mut self,
-    ) -> Result<(Option<LogIdOf<TypeConfig>>, StoredMembershipOf<TypeConfig>), io::Error> {
+    async fn applied_state(&mut self) -> Result<AppliedState<TypeConfig>, io::Error> {
         let sm = self.sm.read().await;
-        Ok((sm.last_applied_log, sm.last_membership.clone()))
+        let last_applied = sm.last_applied_log.map(|log_id| AtLogPositionOf::<TypeConfig, ()>::new(log_id, ()));
+        Ok(AppliedState {
+            last_applied,
+            last_membership: sm.last_membership.clone().try_into_entry(Default::default())?,
+        })
     }
 
     async fn apply<Strm>(&mut self, mut entries: Strm) -> Result<(), io::Error>

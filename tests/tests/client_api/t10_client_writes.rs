@@ -98,7 +98,8 @@ async fn client_writes() -> Result<()> {
             let vote = sto.read_vote().await?.unwrap();
             assert_eq!(Vote::new_committed(1, 0), vote);
 
-            let (last_applied, _) = sm.applied_state().await?;
+            let last_applied = sm.applied_state().await?.last_applied;
+            let last_applied = last_applied.map(|entry| entry.log_id);
             assert_eq!(Some(log_id(1, 0, log_index)), last_applied);
 
             router.wait(&id).metrics(|m| m.snapshot.is_some(), "snapshot published").await?;

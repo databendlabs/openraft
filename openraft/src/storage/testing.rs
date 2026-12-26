@@ -16,6 +16,7 @@ use futures_util::TryStreamExt;
 use crate::OptionalSend;
 use crate::StorageError;
 use crate::engine::testing::UTConfig;
+use crate::storage::AppliedState;
 use crate::storage::EntryResponder;
 use crate::storage::IOFlushed;
 use crate::storage::LogState;
@@ -24,6 +25,7 @@ use crate::storage::RaftLogStorage;
 use crate::storage::RaftSnapshotBuilder;
 use crate::storage::RaftStateMachine;
 use crate::testing::log::StoreBuilder;
+use crate::type_config::alias::AtLogPositionOf;
 use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::SnapshotMetaOf;
@@ -155,9 +157,13 @@ impl RaftStateMachine<C> for MemStateMachine {
     type SnapshotData = SmData;
     type SnapshotBuilder = Self;
 
-    async fn applied_state(&mut self) -> Result<(Option<LogIdOf<C>>, StoredMembershipOf<C>), io::Error> {
+    async fn applied_state(&mut self) -> Result<AppliedState<C>, io::Error> {
         let sm = self.0.lock().unwrap();
-        Ok((sm.data.last_applied, sm.data.last_membership.clone()))
+        let last_applied = sm.data.last_applied.map(|log_id| AtLogPositionOf::<C, ()>::new(log_id, ()));
+        Ok(AppliedState {
+            last_applied,
+            last_membership: sm.data.last_membership.clone().try_into_entry(Default::default())?,
+        })
     }
 
     async fn apply<S>(&mut self, mut entries: S) -> Result<(), io::Error>

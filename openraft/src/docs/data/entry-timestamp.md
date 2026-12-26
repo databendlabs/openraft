@@ -48,8 +48,7 @@ Nodes of both forms run at once during a rolling upgrade, so switch in steps:
 2. Upgrade every node to the timestamp type, without a source. Every entry carries the default
    timestamp, which stands for none.
 3. Restart each node with a [`TimestampSource`]. Until every node has one, timestamps in the log
-   can decrease: a leader without a source writes the default, and a node that starts on a log
-   ending in such an entry does not know the timestamps before it. A state machine that keeps the
+   can decrease: a leader without a source writes the default. A state machine that keeps the
    greatest timestamp it applied is not affected.
 
 Test each codec with records that the running version wrote, not only with a fresh round trip, as
@@ -94,10 +93,10 @@ later entry with [`next(prev)`][`TimestampSource::next()`]. A batch reads the cl
 entry that [`Raft::initialize()`] appends is stamped the same way.
 
 `last` is the greatest timestamp the node has observed. A node tracks timestamps even when it
-has no source of its own. It observes entries it stamps or accepts, the `last_timestamp` of each
-snapshot it builds or installs, and, at startup, those of its snapshot and its last log entry.
-A follower that becomes leader therefore continues from the previous leader's time, even when
-its clock is behind.
+has no source of its own. It observes entries it stamps or accepts and the `last_timestamp` of
+snapshots it builds or installs. At startup, it uses the recovered applied watermark, the
+snapshot and the last log entry. A follower that becomes leader therefore continues from the
+previous leader's time, even when its clock is behind.
 
 - `now()` must not return less than `last`, and `next()` must return more than `prev`. Debug builds
   panic on a smaller value; release builds store `last` or `prev` in its place.
@@ -108,23 +107,17 @@ its clock is behind.
 
 ## Reading timestamps
 
-- In [`apply()`], read [`Entry::timestamp`] and keep `log_time = max(log_time, timestamp)` with
-  the state and in its snapshots. Every replica computes the same `log_time`.
+- In [`apply()`], keep `log_time = max(log_time, timestamp)` with the applied state. Every replica
+  computes the same `log_time`. Return it with the last applied log ID in [`applied_state()`].
+  Return the last membership with its own entry timestamp, not `log_time`.
 - In [`build_snapshot()`], set [`SnapshotMeta::last_timestamp`] to `log_time`. A node that
   installs the snapshot, or restarts on it with its log purged, then continues from that time.
 - An entry without a timestamp holds the default, such as one written before the switch or by a
   leader without a source.
 
-Timestamps can decrease where `last` lags behind the log, and the `max()` keeps `log_time` from
-going back then:
-
-- the state machine leaves `last_timestamp` at the default;
-- a node starts on a log that ends in an entry without a timestamp;
-- a node crashed after its state machine applied entries that its log store had not flushed: at
-  startup the log is purged up to the applied log ID, and an older snapshot does not cover them.
-
-A source can close these gaps too, by not returning less than the `log_time` the state machine
-has applied, read through a value the two share.
+A persistent state machine stores the timestamps atomically with the log IDs and application
+changes. A transient one restores `log_time` from its snapshot and replays retained committed
+logs. A store or snapshot that does not record a timestamp returns the default for it.
 
 ## A wall-clock source
 
@@ -142,6 +135,7 @@ return at least `last`, so:
 [`with_timestamp_source()`]: `crate::UnstartedRaft::with_timestamp_source`
 [`SnapshotMeta`]: `crate::storage::SnapshotMeta`
 [`SnapshotMeta::last_timestamp`]: `crate::storage::SnapshotMeta::last_timestamp`
+[`applied_state()`]: `crate::storage::RaftStateMachine::applied_state`
 [`NoTimestamp`]: `crate::impls::NoTimestamp`
 [`RaftTypeConfig::Timestamp`]: `crate::RaftTypeConfig::Timestamp`
 [`RaftTimestamp`]: `crate::timestamp::RaftTimestamp`
