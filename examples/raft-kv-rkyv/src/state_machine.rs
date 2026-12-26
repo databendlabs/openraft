@@ -5,11 +5,12 @@ use futures::Stream;
 use futures::TryStreamExt;
 use openraft::OptionalSend;
 use openraft::RaftSnapshotBuilder;
+use openraft::alias::EntryOf;
+use openraft::storage::AppliedState;
 use openraft::storage::EntryResponder;
 use openraft::storage::RaftStateMachine;
 use tokio::sync::Mutex;
 
-use crate::LogId;
 use crate::Snapshot;
 use crate::SnapshotMeta;
 use crate::StoredMembership;
@@ -57,9 +58,13 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
     type SnapshotData = io::Cursor<Vec<u8>>;
     type SnapshotBuilder = Self;
 
-    async fn applied_state(&mut self) -> io::Result<(Option<LogId>, StoredMembership)> {
+    async fn applied_state(&mut self) -> io::Result<AppliedState<TypeConfig>> {
         let state = self.state.lock().await;
-        Ok((state.last_applied, state.membership.clone()))
+        let last_applied = state.last_applied.map(|log_id| EntryOf::<TypeConfig, ()>::new(log_id, ()));
+        Ok((
+            last_applied,
+            state.membership.clone().try_into_entry(Default::default())?,
+        ))
     }
 
     async fn apply<S>(&mut self, mut entries: S) -> io::Result<()>
@@ -174,7 +179,10 @@ mod tests {
         );
         let previous = {
             assert_eq!("old", sm.get("key").await.unwrap().archived().value.as_str());
-            assert_eq!(old_meta.last_log_id, sm.applied_state().await?.0);
+            assert_eq!(
+                old_meta.last_log_id,
+                sm.applied_state().await?.0.map(|entry| entry.log_id)
+            );
             let previous = sm.get_current_snapshot().await?.unwrap();
             assert_eq!(old_meta, previous.meta);
             previous
@@ -184,7 +192,10 @@ mod tests {
         {
             sm.install_snapshot(&new_meta, io::Cursor::new(new_bytes.clone())).await?;
             assert_eq!("new", sm.get("key").await.unwrap().archived().value.as_str());
-            assert_eq!(new_meta.last_log_id, sm.applied_state().await?.0);
+            assert_eq!(
+                new_meta.last_log_id,
+                sm.applied_state().await?.0.map(|entry| entry.log_id)
+            );
             let current = sm.get_current_snapshot().await?.unwrap();
             assert_eq!(new_meta, current.meta);
             assert_eq!(new_bytes, current.snapshot.into_inner());

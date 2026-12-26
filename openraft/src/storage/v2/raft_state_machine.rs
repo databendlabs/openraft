@@ -8,11 +8,10 @@ use crate::OptionalSend;
 use crate::OptionalSync;
 use crate::RaftSnapshotBuilder;
 use crate::RaftTypeConfig;
+use crate::storage::AppliedState;
 use crate::storage::EntryResponder;
-use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::SnapshotMetaOf;
 use crate::type_config::alias::SnapshotOf;
-use crate::type_config::alias::StoredMembershipOf;
 
 /// API for state machine and snapshot.
 ///
@@ -26,6 +25,7 @@ use crate::type_config::alias::StoredMembershipOf;
 /// - [`Config`](crate::config::Config) - For configuration options
 ///
 /// See: [`StateMachine`](crate::docs::components::state_machine)
+#[since(version = "0.10.3", change = "`applied_state()` returns timestamped entries")]
 #[add_async_trait]
 pub trait RaftStateMachine<C>: OptionalSend + OptionalSync + 'static
 where C: RaftTypeConfig
@@ -53,18 +53,20 @@ where C: RaftTypeConfig
     #[since(version = "0.10.0", change = "uses the state machine SnapshotData")]
     type SnapshotBuilder: RaftSnapshotBuilder<C, SnapshotData = Self::SnapshotData>;
 
-    /// Returns the last applied log id which is recorded in state machine, and the last applied
-    /// membership config.
+    /// Returns the last applied log position and membership, with their timestamps.
+    ///
+    /// The log position carries the greatest timestamp in the applied prefix, even when the
+    /// last entry was unstamped. The membership carries the timestamp of its own log entry.
+    /// A timestamp not recorded by an older store or snapshot is the default.
     ///
     /// ### Correctness requirements
     ///
-    /// It is all right to return a membership with greater log id than the
-    /// last-applied-log-id.
-    /// Because upon startup, the last membership will be loaded by scanning logs from the
-    /// `last-applied-log-id`. Retain those logs until recovery no longer needs them.
-    /// Application state must match the reported last-applied position after recovery, so replay
-    /// neither skips missing effects nor repeats effects already represented by that position.
-    async fn applied_state(&mut self) -> Result<(Option<LogIdOf<C>>, StoredMembershipOf<C>), io::Error>;
+    /// Membership may be ahead of the last-applied position if the logs from that position
+    /// are retained for membership recovery. Do not include that membership's timestamp in the
+    /// applied watermark until its log is in the applied prefix.
+    /// Application state must match the reported position and watermark after recovery, so
+    /// replay neither skips missing effects nor repeats effects already represented there.
+    async fn applied_state(&mut self) -> Result<AppliedState<C>, io::Error>;
 
     /// Apply the given payload of entries to the state machine.
     ///
@@ -77,9 +79,10 @@ where C: RaftTypeConfig
     /// where a key/value is being stored.
     ///
     /// For every entry to apply, an implementation must:
-    /// - Store the log id as last-applied log id.
+    /// - Store its log ID and the greatest timestamp of the applied prefix together.
     /// - Deal with the business logic log.
-    /// - Store membership config if `Entry::get_membership()` returns `Some`.
+    /// - If `Entry::get_membership()` returns `Some`, store the membership with that entry's log ID
+    ///   and timestamp.
     /// - Call [`ApplyResponder::send`](crate::storage::ApplyResponder::send) with the response
     ///   after applying the entry. Without it, [`Raft::client_write`](crate::Raft::client_write)
     ///   waits as long as the responder is kept, and returns an error once the responder is
@@ -363,7 +366,7 @@ where C: RaftTypeConfig
 
     type SnapshotBuilder = ();
 
-    async fn applied_state(&mut self) -> Result<(Option<LogIdOf<C>>, StoredMembershipOf<C>), io::Error> {
+    async fn applied_state(&mut self) -> Result<AppliedState<C>, io::Error> {
         Err(unit_state_machine_error())
     }
 

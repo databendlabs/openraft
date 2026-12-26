@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::io;
 
 use futures::stream;
+use openraft::Membership;
 use openraft::RaftSnapshotBuilder;
 use openraft::alias::EntryOf;
 use openraft::testing::log_id;
@@ -56,7 +57,10 @@ fn cas_sees_earlier_write_in_same_batch() {
         assert_eq!(None, state_machine.get("missing").unwrap());
 
         let (last_applied, _) = state_machine.applied_state().await.unwrap();
-        assert_eq!(Some(log_id::<TypeConfig>(1, 1, 3)), last_applied);
+        assert_eq!(
+            Some(log_id::<TypeConfig>(1, 1, 3)),
+            last_applied.map(|entry| entry.log_id)
+        );
     });
 }
 
@@ -100,7 +104,7 @@ fn install_replaces_all_data() {
         assert_eq!(None, follower.get("c").unwrap());
 
         let (last_applied, _) = follower.applied_state().await.unwrap();
-        assert_eq!(snapshot.meta.last_log_id, last_applied);
+        assert_eq!(snapshot.meta.last_log_id, last_applied.map(|entry| entry.log_id));
     });
 }
 
@@ -134,27 +138,67 @@ fn built_snapshot_does_not_replace_newer_installed_one() {
 }
 
 #[test]
-fn reopen_restores_state_and_snapshot() {
-    TypeConfig::run(async {
+fn reopen_restores_applied_timestamps_past_an_older_snapshot() {
+    openraft::declare_raft_types!(Timestamped: D = Request, R = types_kv::Response, Timestamp = u64);
+    Timestamped::run(async {
         let temp_dir = TempDir::new().unwrap();
+        let membership = Membership::new_with_defaults(vec![[1].into()], []);
+        let log = |index| log_id::<Timestamped>(1, 1, index);
+        let mut state_machine = FjallStateMachine::<Timestamped>::open(temp_dir.path()).unwrap();
 
+        tracing::info!(index = 1, "Capture a snapshot before the newer applied watermark");
         let snapshot_meta = {
-            let mut state_machine = FjallStateMachine::<TypeConfig>::open(temp_dir.path()).unwrap();
-            apply(&mut state_machine, [(1, Request::set("key", "A"))]).await;
-            let snapshot = build_snapshot(&mut state_machine).await;
-            apply(&mut state_machine, [(2, Request::set("key", "B"))]).await;
+            let mut entry = EntryOf::<Timestamped>::new_normal(log(1), Request::set("key", "A"));
+            entry.timestamp = 10;
+            state_machine.apply(stream::iter([Ok((entry, None))])).await.unwrap();
+            let mut builder = state_machine.try_create_snapshot_builder(true).await.unwrap();
+            let snapshot = builder.build_snapshot().await.unwrap();
+            assert_eq!(10, snapshot.meta.last_timestamp);
             snapshot.meta
         };
 
-        let mut state_machine = FjallStateMachine::<TypeConfig>::open(temp_dir.path()).unwrap();
-        assert_eq!(Some(versioned("B", 2)), state_machine.get("key").unwrap());
+        tracing::info!(
+            index = 4,
+            "Persist a membership, a later stamped entry, and an unstamped tail"
+        );
+        {
+            let mut config = EntryOf::<Timestamped>::new_membership(log(2), membership.clone());
+            config.timestamp = 20;
+            let mut entry = EntryOf::<Timestamped>::new_blank(log(3));
+            entry.timestamp = 30;
+            state_machine.apply(stream::iter([Ok((config, None)), Ok((entry, None))])).await.unwrap();
 
-        let (last_applied, _) = state_machine.applied_state().await.unwrap();
-        assert_eq!(Some(log_id::<TypeConfig>(1, 1, 2)), last_applied);
+            let tail = EntryOf::<Timestamped>::new_normal(log(4), Request::set("key", "B"));
+            state_machine.apply(stream::iter([Ok((tail, None))])).await.unwrap();
+            drop(state_machine);
+        }
 
-        let current = state_machine.get_current_snapshot().await.unwrap().unwrap();
-        assert_eq!(snapshot_meta, current.meta);
-        let data: BTreeMap<String, VersionedValue> = deserialize(current.snapshot.get_ref()).unwrap();
-        assert_eq!(BTreeMap::from([("key".to_string(), versioned("A", 1))]), data);
+        tracing::info!(index = 4, "Reopen with both timestamps and the older snapshot intact");
+        {
+            let mut reopened = FjallStateMachine::<Timestamped>::open(temp_dir.path()).unwrap();
+            assert_eq!(Some(versioned("B", 4)), reopened.get("key").unwrap());
+            let (last_applied, last_membership) = reopened.applied_state().await.unwrap();
+            assert_eq!(
+                Some(EntryOf::<Timestamped, ()> {
+                    log_id: log(4),
+                    payload: (),
+                    timestamp: 30
+                }),
+                last_applied
+            );
+            assert_eq!(
+                Some(EntryOf::<Timestamped, _> {
+                    log_id: log(2),
+                    payload: membership,
+                    timestamp: 20
+                }),
+                last_membership
+            );
+
+            let current = reopened.get_current_snapshot().await.unwrap().unwrap();
+            assert_eq!(snapshot_meta, current.meta);
+            let data: BTreeMap<String, VersionedValue> = deserialize(current.snapshot.get_ref()).unwrap();
+            assert_eq!(BTreeMap::from([("key".to_string(), versioned("A", 1))]), data);
+        }
     });
 }

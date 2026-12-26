@@ -578,9 +578,9 @@ where
 
         let eng_config = EngineConfig::new(id.clone(), config.as_ref());
 
-        let state = {
+        let (state, applied_timestamp) = {
             let mut helper = StorageHelper::new(&mut log_store, &mut state_machine).with_id(id.clone());
-            helper.get_initial_state().await.map_err(Fatal::from)?
+            helper.get_initial_state_with_timestamp().await.map_err(Fatal::from)?
         };
 
         let engine = Engine::new(state, eng_config);
@@ -620,6 +620,9 @@ where
             Box::new(move |_inner: &RaftInner<C>| {
                 let mut engine = engine;
                 engine.log_clock = clock_slot.lock().unwrap().take();
+                if let Some(clock) = engine.log_clock.as_mut() {
+                    clock.observe(&applied_timestamp);
+                }
 
                 let buffered = config.enable_unbounded_state_machine_buffer();
                 let sm_cmd_rx = sm::command_receiver::CommandReceiver::new(sm_cmd_rx, buffered);

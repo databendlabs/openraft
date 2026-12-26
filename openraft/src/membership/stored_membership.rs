@@ -1,17 +1,20 @@
 use std::collections::BTreeSet;
 use std::fmt;
+use std::io;
 use std::sync::Arc;
 
 use display_more::DisplayOptionExt;
 use openraft_macros::since;
 
 use crate::Membership;
+use crate::impls::Entry;
 use crate::log_id::LogId;
 use crate::membership::RaftMembership;
 use crate::membership::RaftMembershipExt;
 use crate::node::Node;
 use crate::node::NodeId;
 use crate::quorum::QuorumSet;
+use crate::timestamp::RaftTimestamp;
 use crate::vote::RaftCommittedLeaderId;
 
 /// This struct represents information about a membership config that has already been stored in the
@@ -72,6 +75,27 @@ where
 
     pub(crate) fn new_arc(log_id: Option<LogId<CLID>>, membership: Mem) -> Arc<Self> {
         Arc::new(Self::new(log_id, membership))
+    }
+
+    /// Pair this membership with the timestamp of its log entry.
+    ///
+    /// Returns `None` for uninitialized membership and [`io::ErrorKind::InvalidData`] for a
+    /// non-default membership without a log ID.
+    #[since(version = "0.10.3")]
+    pub fn try_into_entry<T>(self, timestamp: T) -> io::Result<Option<Entry<CLID, Mem, T>>>
+    where T: RaftTimestamp {
+        match self.log_id {
+            Some(log_id) => Ok(Some(Entry {
+                log_id,
+                payload: self.membership,
+                timestamp,
+            })),
+            None if self.membership == Mem::default() => Ok(None),
+            None => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "non-default membership is missing its log ID",
+            )),
+        }
     }
 
     /// Get the log ID at which this membership was stored.

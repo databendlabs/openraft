@@ -16,6 +16,7 @@ use crate::engine::testing::run_paused;
 use crate::network::RaftNetworkV2;
 use crate::raft::AppendResult;
 use crate::raft::SnapshotResponse;
+use crate::storage::AppliedState;
 use crate::storage::IOCompletionKind;
 use crate::storage::IOCompletionSender;
 use crate::storage::LogState;
@@ -137,8 +138,8 @@ impl RaftStateMachine<C> for TestStateMachine {
     type SnapshotData = ();
     type SnapshotBuilder = ();
 
-    async fn applied_state(&mut self) -> Result<(Option<LogIdOf<C>>, StoredMembershipOf<C>), io::Error> {
-        Ok((None, StoredMembershipOf::<C>::default()))
+    async fn applied_state(&mut self) -> Result<AppliedState<C>, io::Error> {
+        Ok((None, None))
     }
 
     async fn apply<S>(&mut self, mut entries: S) -> Result<(), io::Error>

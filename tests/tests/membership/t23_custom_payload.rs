@@ -53,6 +53,7 @@ use openraft::raft::ChangeMembershipRequest;
 use openraft::raft::SnapshotResponse;
 use openraft::raft::VoteRequest;
 use openraft::raft::VoteResponse;
+use openraft::storage::AppliedState as RaftAppliedState;
 use openraft::storage::EntryResponder;
 use openraft::storage::IOFlushed;
 use openraft::storage::RaftLogStorage;
@@ -273,11 +274,10 @@ impl RaftStateMachine<TestConfig> for TestStateMachine {
     type SnapshotData = Cursor<Vec<u8>>;
     type SnapshotBuilder = Self;
 
-    async fn applied_state(
-        &mut self,
-    ) -> Result<(Option<LogIdOf<TestConfig>>, StoredMembershipOf<TestConfig>), io::Error> {
+    async fn applied_state(&mut self) -> Result<RaftAppliedState<TestConfig>, io::Error> {
         let state = self.state();
-        Ok((state.last_applied, state.membership))
+        let last_applied = state.last_applied.map(|log_id| EntryOf::<TestConfig, ()>::new(log_id, ()));
+        Ok((last_applied, state.membership.try_into_entry(Default::default())?))
     }
 
     async fn apply<Strm>(&mut self, mut entries: Strm) -> Result<(), io::Error>

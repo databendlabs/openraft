@@ -7,10 +7,11 @@ use futures::TryStreamExt;
 use openraft::OptionalSend;
 use openraft::RaftSnapshotBuilder;
 use openraft::alias::EntryOf;
-use openraft::alias::LogIdOf;
+use openraft::alias::MembershipOf;
 use openraft::alias::SnapshotMetaOf;
 use openraft::alias::SnapshotOf;
-use openraft::alias::StoredMembershipOf;
+use openraft::alias::TimestampOf;
+use openraft::storage::AppliedState;
 use openraft::storage::EntryResponder;
 use openraft::storage::RaftStateMachine;
 
@@ -26,7 +27,8 @@ pub struct StateMachineInner<C>
 where C: TestConfig
 {
     applied: Vec<EntryOf<C>>,
-    membership: StoredMembershipOf<C>,
+    watermark: TimestampOf<C>,
+    membership: Option<EntryOf<C, MembershipOf<C>>>,
 }
 
 impl<C> StateMachine<C>
@@ -56,10 +58,13 @@ where C: TestConfig
     type SnapshotData = ();
     type SnapshotBuilder = Self;
 
-    async fn applied_state(&mut self) -> Result<(Option<LogIdOf<C>>, StoredMembershipOf<C>), io::Error> {
+    async fn applied_state(&mut self) -> Result<AppliedState<C>, io::Error> {
         let inner = self.0.lock().unwrap();
-        let last_entry = inner.applied.last();
-        let last_applied = last_entry.map(|entry| entry.log_id());
+        let last_applied = inner.applied.last().map(|entry| EntryOf::<C, ()> {
+            log_id: entry.log_id(),
+            payload: (),
+            timestamp: inner.watermark.clone(),
+        });
         Ok((last_applied, inner.membership.clone()))
     }
 
@@ -68,9 +73,15 @@ where C: TestConfig
         while let Some((entry, responder)) = entries.try_next().await? {
             {
                 let mut inner = self.0.lock().unwrap();
+                if inner.watermark < entry.timestamp {
+                    inner.watermark = entry.timestamp.clone();
+                }
                 if let Some(membership) = entry.get_membership() {
-                    let log_id = entry.log_id();
-                    inner.membership = StoredMembershipOf::<C>::new(Some(log_id), membership);
+                    inner.membership = Some(EntryOf::<C, MembershipOf<C>> {
+                        log_id: entry.log_id(),
+                        payload: membership,
+                        timestamp: entry.timestamp.clone(),
+                    });
                 }
                 inner.applied.push(entry);
             }

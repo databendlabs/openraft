@@ -9,6 +9,8 @@ use futures::Stream;
 use futures::TryStreamExt;
 use openraft::OptionalSend;
 use openraft::RaftSnapshotBuilder;
+use openraft::alias::EntryOf;
+use openraft::storage::AppliedState;
 use openraft::storage::EntryResponder;
 use openraft::storage::RaftStateMachine;
 
@@ -46,8 +48,10 @@ impl RaftStateMachine<TypeConfig> for Rc<StateMachine> {
     type SnapshotData = SnapshotData;
     type SnapshotBuilder = Self;
 
-    async fn applied_state(&mut self) -> Result<(Option<LogId>, StoredMembership), io::Error> {
-        Ok((*self.last_applied.borrow(), self.membership.borrow().clone()))
+    async fn applied_state(&mut self) -> Result<AppliedState<TypeConfig>, io::Error> {
+        let last_applied = self.last_applied.borrow().map(|log_id| EntryOf::<TypeConfig, ()>::new(log_id, ()));
+        let membership = self.membership.borrow().clone().try_into_entry(Default::default())?;
+        Ok((last_applied, membership))
     }
 
     async fn apply<Strm>(&mut self, mut entries: Strm) -> Result<(), io::Error>

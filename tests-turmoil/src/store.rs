@@ -25,7 +25,9 @@ use std::time::Duration;
 use futures::Stream;
 use openraft::EntryPayload;
 use openraft::OptionalSend;
+use openraft::alias::EntryOf;
 use openraft::alias::LogIdListOf;
+use openraft::storage::AppliedState;
 use openraft::storage::EntryResponder;
 use openraft::storage::IOFlushed;
 use openraft::storage::LogState;
@@ -549,9 +551,13 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachine> {
 
     type SnapshotBuilder = Self;
 
-    async fn applied_state(&mut self) -> Result<(Option<LogId>, StoredMembership), io::Error> {
+    async fn applied_state(&mut self) -> Result<AppliedState<TypeConfig>, io::Error> {
         let data = self.data.lock().unwrap();
-        Ok((data.last_applied, data.last_membership.clone()))
+        let last_applied = data.last_applied.map(|log_id| EntryOf::<TypeConfig, ()>::new(log_id, ()));
+        Ok((
+            last_applied,
+            data.last_membership.clone().try_into_entry(Default::default())?,
+        ))
     }
 
     async fn apply<Strm>(&mut self, mut entries: Strm) -> Result<(), io::Error>

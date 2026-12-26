@@ -61,8 +61,10 @@ use crate::storage::v2::apply_responder_inner::ApplyResponderInner;
 /// use openraft::EntryPayload;
 /// use openraft::OptionalSend;
 /// use openraft::StoredMembership;
+/// use openraft::storage::AppliedState;
 /// use openraft::storage::EntryResponder;
 /// use openraft::storage::RaftStateMachine;
+/// use openraft::type_config::alias::EntryOf;
 /// use openraft::type_config::alias::LogIdOf;
 /// use openraft::type_config::alias::StoredMembershipOf;
 /// # use openraft::RaftSnapshotBuilder;
@@ -105,10 +107,9 @@ use crate::storage::v2::apply_responder_inner::ApplyResponderInner;
 ///         Ok(())
 ///     }
 /// #
-/// #   async fn applied_state(
-/// #       &mut self,
-/// #   ) -> Result<(Option<LogIdOf<TypeConfig>>, StoredMembershipOf<TypeConfig>), io::Error> {
-/// #       Ok((self.last_applied, self.last_membership.clone()))
+/// #   async fn applied_state(&mut self) -> Result<AppliedState<TypeConfig>, io::Error> {
+/// #       let last_applied = self.last_applied.map(|log_id| EntryOf::<TypeConfig, ()>::new(log_id, ()));
+/// #       Ok((last_applied, self.last_membership.clone().try_into_entry(Default::default())?))
 /// #   }
 /// #
 /// #   async fn get_snapshot_builder(&mut self) -> Self::SnapshotBuilder {
@@ -172,9 +173,11 @@ use crate::storage::v2::apply_responder_inner::ApplyResponderInner;
 /// use openraft::async_runtime::MpscSender;
 /// use openraft::async_runtime::OneshotSender;
 /// use openraft::storage::ApplyResponder;
+/// use openraft::storage::AppliedState;
 /// use openraft::storage::EntryResponder;
 /// use openraft::storage::RaftStateMachine;
 /// use openraft::type_config::TypeConfigExt;
+/// use openraft::type_config::alias::EntryOf;
 /// use openraft::type_config::alias::LogIdOf;
 /// use openraft::type_config::alias::MpscReceiverOf;
 /// use openraft::type_config::alias::MpscSenderOf;
@@ -300,13 +303,12 @@ use crate::storage::v2::apply_responder_inner::ApplyResponderInner;
 ///         self.queue.send(Pending::Batch(durable, responses)).await.map_err(|_| failed())
 ///     }
 ///
-///     async fn applied_state(
-///         &mut self,
-///     ) -> Result<(Option<LogIdOf<TypeConfig>>, StoredMembershipOf<TypeConfig>), io::Error> {
+///     async fn applied_state(&mut self) -> Result<AppliedState<TypeConfig>, io::Error> {
 ///         // Once drained, the published state is durable.
 ///         self.drain().await?;
 ///         let state = self.state.lock().unwrap();
-///         Ok((state.last_applied, state.last_membership.clone()))
+///         let last_applied = state.last_applied.map(|log_id| EntryOf::<TypeConfig, ()>::new(log_id, ()));
+///         Ok((last_applied, state.last_membership.clone().try_into_entry(Default::default())?))
 ///     }
 /// #
 /// #   async fn get_snapshot_builder(&mut self) -> Self::SnapshotBuilder {
