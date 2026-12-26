@@ -94,7 +94,9 @@ All identity comparisons use `CommittedLeaderId` (not just `term`), so the same 
 - `leader_id_std`: `CommittedLeaderId == term`, so Election Safety reduces to "one leader per term".
 - `leader_id_adv` (the default, used here): `CommittedLeaderId == (term, node_id)`, so two nodes legitimately leading with different `node_id`s in the same term are not flagged.
 
-The checker is **stateful**: `InvariantChecker` retains per-index committed history (for Committed Immutable) and per-node last-seen state (for the Monotonic family) across ticks, so cross-time invariants can be caught. `Leader Append-Only` (paper §3.6.3) is not checked directly; its safety content for committed entries is already covered by Log Matching + Committed Immutable + Leader Completeness.
+`InvariantChecker` retains commit evidence and per-node history across ticks. For Leader Completeness, the leader of a reported `cluster_committed` entry bounds when its matching prefix was committed. A later commit report does not erase evidence of an earlier commit. `local_committed` can stop within that prefix, at an entry whose original leader did not commit it.
+
+`Leader Append-Only` (paper §3.6.3) is not checked directly; its safety content for committed entries is already covered by Log Matching + Committed Immutable + Leader Completeness.
 
 **Log Id Uniqueness** is checked when entries are appended, not on metrics: `src/entry_history.rs` records every entry any node appends, keyed by log id, and reports `LogIdReused` when one log id arrives with a different entry. The record outlives crashes, truncation and purge, so it also catches a log id that is reused after its first entry was lost, as in #2167. A node may reuse a log id only when power loss removes the original entry from its log and no other node ever appended that entry. An entry that survives the crash does not qualify, and neither truncation nor purge grants an exception. If the original payload appears after reissue, the check reports it.
 

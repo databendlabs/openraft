@@ -5,81 +5,91 @@
 //!
 //! # Operational interpretation
 //!
-//! In openraft a **confirmed leader** is a node whose persisted vote is
-//! granted-by-quorum (`vote.is_committed()`) and points to itself. This
-//! captures both the current leader and every past leader (since a node
-//! only clears its vote by adopting a higher one — so once confirmed,
-//! the log invariant must hold forever).
+//! A confirmed leader has a flushed, quorum-granted vote for itself. It must
+//! contain entries committed by lower `CLeaderId`s, even in the same term.
 //!
-//! `CLeaderId`'s total order does the right thing in both leader-id modes.
+//! An entry's author need not have committed it. Without relaxed reads, as in
+//! this simulation, `cluster_committed` names an entry committed by its own
+//! leader. That leader also committed its prefix, unless it was committed
+//! earlier. `local_committed` can stop inside that prefix and does not identify
+//! the leader that committed it.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use openraft::vote::RaftLeaderId;
 
+use super::CLeaderId;
 use super::violation::InvariantViolation;
 use crate::cluster::FullNodeSnapshot;
 use crate::typ::LogId;
 use crate::typ::NodeId;
 
-/// For every confirmed leader, require its log to contain all entries
-/// committed by any *earlier* leader.
-pub fn check(snapshots: &[(NodeId, FullNodeSnapshot)], violations: &mut Vec<InvariantViolation>) {
-    let committed = collect_committed_entries(snapshots);
-
-    for (node_id, s) in snapshots {
-        if !s.raft.vote.is_committed() {
-            continue;
-        }
-        let vote_lid = s.raft.vote.leader_id();
-        if vote_lid.node_id() != node_id {
-            continue;
-        }
-
-        let leader_clid = vote_lid.to_committed();
-        let purged_idx = s.raft.log_id_list.purged().map(|id| id.index());
-
-        for (idx, committed_id) in &committed {
-            // Only care about entries committed by *earlier* leaders.
-            if committed_id.committed_leader_id() >= &leader_clid {
-                continue;
-            }
-
-            let has_it = match s.raft.log_id_list.get(*idx) {
-                Some(lid) => lid.committed_leader_id() == committed_id.committed_leader_id(),
-                // Not in the log but within the purged prefix: fine, we trust
-                // the snapshot contains it.
-                None => purged_idx.is_some_and(|purged| *idx <= purged),
-            };
-
-            if !has_it {
-                violations.push(InvariantViolation::LeaderMissingCommitted {
-                    leader: *node_id,
-                    leader_id: leader_clid,
-                    missing_index: *idx,
-                    committed_by: *committed_id.committed_leader_id(),
-                });
-            }
-        }
-    }
+#[derive(Default)]
+pub(super) struct Witness {
+    /// Earliest observed commit bound for each entry, including purged entries.
+    committed_by: BTreeMap<LogId, CLeaderId>,
 }
 
-/// Build a `index -> LogId` map of every committed entry any node currently reports.
-///
-/// If multiple nodes report the same index, we keep the first — any divergence
-/// is caught separately by [`log_matching::check`](super::log_matching::check).
-fn collect_committed_entries(snapshots: &[(NodeId, FullNodeSnapshot)]) -> HashMap<u64, LogId> {
-    let mut committed: HashMap<u64, LogId> = HashMap::new();
-    for (_, s) in snapshots {
-        let Some(c) = s.raft.local_committed else { continue };
+impl Witness {
+    pub(super) fn check_and_record(
+        &mut self,
+        snapshots: &[(NodeId, FullNodeSnapshot)],
+        violations: &mut Vec<InvariantViolation>,
+    ) {
+        for (_, s) in snapshots {
+            let Some(frontier) = s.raft.cluster_committed else {
+                continue;
+            };
+            let committed_by = *frontier.committed_leader_id();
+            self.record(frontier, committed_by);
 
-        // Include the purged entry (`LogIdList::get(purged.index)` returns it).
-        let first = s.raft.log_id_list.purged().map(|id| id.index()).unwrap_or(0);
-        for idx in first..=c.index() {
-            if let Some(lid) = s.raft.log_id_list.get(idx) {
-                committed.entry(idx).or_insert(lid);
+            // A report can arrive before the matching log. Only a log with
+            // the reported endpoint identifies the prefix it committed.
+            let logs = &s.raft.log_id_list;
+            if logs.get(frontier.index()) != Some(frontier) {
+                continue;
+            }
+            let first = logs.purged().map(|id| id.index()).unwrap_or(0);
+            for idx in first..frontier.index() {
+                if let Some(entry) = logs.get(idx) {
+                    self.record(entry, committed_by);
+                }
+            }
+        }
+
+        for (node_id, s) in snapshots {
+            let vote = &s.raft.vote;
+            if !vote.is_committed() || vote.leader_id().node_id() != node_id {
+                continue;
+            }
+            let leader_clid = vote.leader_id().to_committed();
+            let logs = &s.raft.log_id_list;
+            let purged_idx = logs.purged().map(|id| id.index());
+
+            for (entry, committed_by) in &self.committed_by {
+                if *committed_by >= leader_clid {
+                    continue;
+                }
+                let idx = entry.index();
+                let has_it = match logs.get(idx) {
+                    Some(lid) => lid == *entry,
+                    // The snapshot covers the prefix below the purged entry.
+                    None => purged_idx.is_some_and(|purged| idx < purged),
+                };
+                if !has_it {
+                    violations.push(InvariantViolation::LeaderMissingCommitted {
+                        leader: *node_id,
+                        leader_id: leader_clid,
+                        missing_index: idx,
+                        committed_by: *committed_by,
+                    });
+                }
             }
         }
     }
-    committed
+
+    fn record(&mut self, entry: LogId, committed_by: CLeaderId) {
+        let earliest = self.committed_by.entry(entry).or_insert(committed_by);
+        *earliest = (*earliest).min(committed_by);
+    }
 }

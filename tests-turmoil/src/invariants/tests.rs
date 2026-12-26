@@ -53,6 +53,7 @@ struct SnapshotBuilder {
     state: openraft::ServerState,
     last_log_index: Option<u64>,
     committed: Option<LogId>,
+    cluster_committed: Option<LogId>,
     last_applied: Option<LogId>,
     snapshot: Option<LogId>,
     purged: Option<LogId>,
@@ -73,6 +74,7 @@ impl SnapshotBuilder {
             state: openraft::ServerState::Follower,
             last_log_index: None,
             committed: None,
+            cluster_committed: None,
             last_applied: None,
             snapshot: None,
             purged: None,
@@ -103,6 +105,11 @@ impl SnapshotBuilder {
     fn committed(mut self, lid: LogId) -> Self {
         self.committed = Some(lid);
         self.last_log_index = Some(lid.index().max(self.last_log_index.unwrap_or(0)));
+        self
+    }
+
+    fn cluster_committed(mut self, lid: LogId) -> Self {
+        self.cluster_committed = Some(lid);
         self
     }
 
@@ -170,6 +177,7 @@ impl SnapshotBuilder {
         raft.state = self.state;
         raft.last_log_index = self.last_log_index;
         raft.local_committed = self.committed;
+        raft.cluster_committed = self.cluster_committed;
         raft.last_applied = self.last_applied;
         raft.snapshot = self.snapshot;
         raft.purged = self.purged;
@@ -454,6 +462,7 @@ fn leader_completeness_violation_missing_committed() {
             .leader(1, 1, true)
             .log_entries([log_id(1, 1, 1)])
             .committed(log_id(1, 1, 1))
+            .cluster_committed(log_id(1, 1, 1))
             .build(),
         SnapshotBuilder::new(2)
             .term(2)
@@ -480,7 +489,13 @@ fn leader_completeness_reports_missing_index_zero_without_purge() {
     {
         let entry = log_id(1, 1, 0);
         let snaps = [
-            SnapshotBuilder::new(1).term(1).leader(1, 1, true).log_entries([entry]).committed(entry).build(),
+            SnapshotBuilder::new(1)
+                .term(1)
+                .leader(1, 1, true)
+                .log_entries([entry])
+                .committed(entry)
+                .cluster_committed(entry)
+                .build(),
             SnapshotBuilder::new(2).term(2).leader(2, 2, true).state(openraft::ServerState::Leader).build(),
         ];
 
@@ -502,6 +517,7 @@ fn leader_completeness_accepts_snapshot_covered_prefix() {
             .leader(1, 1, true)
             .log_entries([log_id(1, 1, 5)])
             .committed(log_id(1, 1, 5))
+            .cluster_committed(log_id(1, 1, 5))
             .build(),
         SnapshotBuilder::new(2)
             .term(2)
@@ -519,6 +535,99 @@ fn leader_completeness_accepts_snapshot_covered_prefix() {
         !violations.iter().any(|v| matches!(v, InvariantViolation::LeaderMissingCommitted { .. })),
         "leader snapshot-covered prefix must satisfy LeaderCompleteness: {violations:?}"
     );
+}
+
+#[test]
+fn leader_completeness_attributes_inherited_entry_to_committing_leader() {
+    let entry = log_id(2, 4, 1);
+    let frontier = log_id(3, 5, 2);
+    tracing::info!(%entry, %frontier, "A later leader commits an entry its author never committed");
+    {
+        let snaps = [
+            SnapshotBuilder::new(5)
+                .term(3)
+                .leader(3, 5, true)
+                .state(openraft::ServerState::Leader)
+                .log_entries([entry, frontier])
+                .committed(frontier)
+                .cluster_committed(frontier)
+                .build(),
+            SnapshotBuilder::new(7)
+                .term(2)
+                .leader(2, 7, true)
+                .state(openraft::ServerState::Leader)
+                .log_entries([log_id(2, 7, 1)])
+                .build(),
+            SnapshotBuilder::new(2)
+                .term(3)
+                .leader(3, 5, true)
+                .log_entries([entry])
+                .committed(entry)
+                .cluster_committed(frontier)
+                .build(),
+        ];
+
+        assert_no_violations!(check(&snaps));
+    }
+}
+
+#[test]
+fn leader_completeness_keeps_earliest_commit_evidence() {
+    let mut checker = InvariantChecker::default();
+    let entry = log_id(2, 4, 1);
+    tracing::info!(%entry, "Witness a direct commit before the committing leader goes offline");
+    {
+        let snaps = [SnapshotBuilder::new(4)
+            .term(2)
+            .leader(2, 4, true)
+            .log_entries([entry])
+            .committed(entry)
+            .cluster_committed(entry)
+            .build()];
+        assert_no_violations!(checker.check(&snaps).violations);
+    }
+
+    let frontier = log_id(3, 5, 2);
+    tracing::info!(%entry, %frontier, "Re-observing the prefix does not excuse a higher leader missing it");
+    {
+        let snaps = [
+            SnapshotBuilder::new(5)
+                .term(3)
+                .leader(3, 5, true)
+                .log_entries([entry, frontier])
+                .committed(frontier)
+                .cluster_committed(frontier)
+                .build(),
+            SnapshotBuilder::new(7).term(2).leader(2, 7, true).log_entries([log_id(2, 7, 1)]).build(),
+        ];
+
+        let violations = checker.check(&snaps).violations;
+        assert_variant!(violations, InvariantViolation::LeaderMissingCommitted {
+            leader: 7,
+            missing_index: 1,
+            committed_by: CLeaderId { term: 2, node_id: 4 },
+            ..
+        });
+    }
+}
+
+#[test]
+fn leader_completeness_requires_matching_commit_frontier_to_read_prefix() {
+    let frontier = log_id(2, 2, 2);
+    tracing::info!(%frontier, "A commit notification can precede replication of its log");
+    {
+        let snaps = [
+            SnapshotBuilder::new(1)
+                .term(2)
+                .leader(2, 2, true)
+                .log_entries([log_id(1, 1, 1), log_id(1, 1, 2)])
+                .cluster_committed(frontier)
+                .build(),
+            SnapshotBuilder::new(3).term(3).leader(3, 3, true).log_entries([log_id(2, 2, 1), frontier]).build(),
+        ];
+
+        assert_no_violations!(check(&snaps));
+    }
 }
 
 #[test]

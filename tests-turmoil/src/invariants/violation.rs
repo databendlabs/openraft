@@ -9,6 +9,7 @@ use super::CLeaderId;
 use crate::typ::NodeId;
 
 /// A single safety-property violation.
+#[openraft::macros::since(version = "0.10.3", change = "Report a commit bound for Leader Completeness")]
 #[openraft::macros::since(version = "0.10.3", change = "Identify divergent state machine components")]
 #[openraft::macros::since(
     version = "0.10.3",
@@ -37,7 +38,7 @@ pub enum InvariantViolation {
     },
 
     /// Leader Completeness (Paper §3.6.3, Vanlightly `LeaderHasAllAckedValues`):
-    /// a node that was elected in a later term is missing an entry committed in an earlier term.
+    /// a leader is missing an entry known to be committed by `committed_by` or an earlier leader.
     LeaderMissingCommitted {
         leader: NodeId,
         leader_id: CLeaderId,
@@ -154,7 +155,7 @@ impl std::fmt::Display for InvariantViolation {
             } => write!(
                 f,
                 "LeaderCompleteness: leader n{leader}@{leader_id} is missing \
-                 committed index {missing_index} (committed by {committed_by})"
+                 index {missing_index} (committed no later than {committed_by})"
             ),
             Self::StateMachineDivergence {
                 index,

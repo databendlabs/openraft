@@ -4,3 +4,4 @@
 # the failure's REPRODUCE WITH command, without `--crash-file`. Add the line with the fix of the
 # failure, and name its issue after a `#`.
 default --reproduce 812 --max-steps 10000 --storage lossy  # #2167: a restored leader reused log ID T1-N1.90
+threshold --reproduce 1798219468213238726 --max-steps 10000 --storage lossy --reads mixed --one-way-cuts --clock-drift 200  # #2875: leader completeness attributed a late commit to the entry's author
