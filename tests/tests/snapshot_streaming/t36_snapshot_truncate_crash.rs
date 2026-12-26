@@ -441,7 +441,7 @@ async fn startup_recovers_hole_at_applied_index() -> anyhow::Result<()> {
     let state = StorageHelper::new(&mut store, &mut sm).with_id(0).get_initial_state().await?;
     assert_eq!(Some(&log_id(2, 1, 4)), state.log_ids.purged());
     assert_eq!(Some(&log_id(2, 1, 4)), state.log_ids.last());
-    assert_eq!(Some(log_id(2, 1, 4)), state.snapshot_meta.last_log_id);
+    assert_eq!(Some(log_id(2, 1, 4)), state.snapshot_meta.last_log_id().cloned());
     assert_eq!(Some(*state.vote_ref()), store.read_vote().await?);
     Ok(())
 }
@@ -499,7 +499,7 @@ async fn startup_with_hole_does_not_truncate() -> anyhow::Result<()> {
     assert!(store.fail_truncate, "a genuine hole must not call truncate_after");
     assert_eq!(Some(&log_id(2, 1, 4)), state.log_ids.last());
     assert_eq!(Some(&log_id(2, 1, 4)), state.log_ids.purged());
-    assert_eq!(Some(log_id(2, 1, 4)), state.snapshot_meta.last_log_id);
+    assert_eq!(Some(log_id(2, 1, 4)), state.snapshot_meta.last_log_id().cloned());
     Ok(())
 }
 

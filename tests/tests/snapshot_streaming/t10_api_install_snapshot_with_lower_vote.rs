@@ -39,6 +39,7 @@ async fn install_snapshot_lower_vote() -> Result<()> {
             last_membership: Default::default(),
             snapshot_id: "ss1".into(),
             last_timestamp: Default::default(),
+            last_membership_timestamp: Default::default(),
         },
         offset: 0,
         data: vec![1, 2, 3],

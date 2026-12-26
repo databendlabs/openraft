@@ -838,7 +838,7 @@ where
         // Snapshot building runs asynchronously. While it was building,
         // a newer snapshot may have been installed from the leader,
         // advancing the snapshot progress. Only update if still behind.
-        if let Some(last_log_id) = meta.last_log_id.clone() {
+        if let Some(last_log_id) = meta.last_log_id().cloned() {
             self.state.io_state_mut().snapshot.try_update_all(last_log_id);
         }
 

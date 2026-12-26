@@ -310,7 +310,7 @@ fn test_install_snapshot_metadata() {
             let snapshot = source.build_snapshot().await.unwrap();
             target.install_snapshot(&snapshot.meta, snapshot.snapshot.clone()).await.unwrap();
             assert_eq!(
-                (snapshot.meta.last_log_id, snapshot.meta.last_membership.clone()),
+                (snapshot.meta.last_log_id().cloned(), snapshot.meta.stored_membership()),
                 target.applied_state().await.unwrap()
             );
             assert_eq!("old", target.state_machine.borrow().data["key"]);
@@ -322,17 +322,17 @@ fn test_install_snapshot_metadata() {
             *source.state_machine.borrow_mut() = state_at(2, 2, "new");
             source.build_snapshot().await.unwrap()
         };
-        let wrong_log_id = SnapshotMeta {
-            last_log_id: previous.meta.last_log_id,
-            ..incoming.meta.clone()
-        };
-        let wrong_membership = SnapshotMeta {
-            last_membership: StoredMembership::new(
-                incoming.meta.last_log_id,
-                previous.meta.last_membership.membership().clone(),
+        let wrong_log_id =
+            SnapshotMeta::from_applied_state(previous.meta.last_log_id().cloned(), incoming.meta.stored_membership())
+                .unwrap();
+        let wrong_membership = SnapshotMeta::from_applied_state(
+            incoming.meta.last_log_id().cloned(),
+            StoredMembership::new(
+                incoming.meta.last_log_id().cloned(),
+                previous.meta.stored_membership().membership().clone(),
             ),
-            ..incoming.meta.clone()
-        };
+        )
+        .unwrap();
 
         for (field, meta) in [("last_log_id", wrong_log_id), ("last_membership", wrong_membership)] {
             tracing::info!(field, "--- reject the mismatch without changing state or snapshot");
@@ -344,7 +344,7 @@ fn test_install_snapshot_metadata() {
                     "mismatched {field}"
                 );
                 assert_eq!(
-                    (previous.meta.last_log_id, previous.meta.last_membership.clone()),
+                    (previous.meta.last_log_id().cloned(), previous.meta.stored_membership()),
                     target.applied_state().await.unwrap()
                 );
                 assert_eq!("old", target.state_machine.borrow().data["key"]);

@@ -27,6 +27,7 @@ use crate::vote::RaftCommittedLeaderId;
 /// format without the count, such as bincode, cannot.
 ///
 /// [`NoTimestamp`]: crate::impls::NoTimestamp
+#[since(version = "0.10.3", change = "implements `Eq` when the payload does")]
 #[since(version = "0.10.3", change = "`P` need not implement `RaftPayload`")]
 #[since(version = "0.10.3", change = "removed `AsRef<Entry>`")]
 #[since(
@@ -103,6 +104,14 @@ where
     fn eq(&self, other: &Self) -> bool {
         self.log_id == other.log_id && self.timestamp == other.timestamp && self.payload == other.payload
     }
+}
+
+impl<CLID, P, T> Eq for Entry<CLID, P, T>
+where
+    CLID: RaftCommittedLeaderId,
+    P: Eq,
+    T: RaftTimestamp,
+{
 }
 
 /// Shows the timestamp only when it is not the default, so an entry without one displays as

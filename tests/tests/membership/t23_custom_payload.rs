@@ -251,11 +251,8 @@ impl RaftSnapshotBuilder<TestConfig> for TestStateMachine {
     async fn build_snapshot(&mut self) -> Result<SnapshotOf<TestConfig, Self::SnapshotData>, io::Error> {
         let mut inner = self.0.lock().unwrap();
         let data = bincode::serialize(&inner.state).map_err(invalid_data)?;
-        let meta = SnapshotMetaOf::<TestConfig> {
-            last_log_id: inner.state.last_applied,
-            last_membership: inner.state.membership.clone(),
-            last_timestamp: Default::default(),
-        };
+        let meta =
+            SnapshotMetaOf::<TestConfig>::from_applied_state(inner.state.last_applied, inner.state.membership.clone())?;
 
         inner.snapshot = Some(StoredSnapshot {
             meta: meta.clone(),
@@ -299,8 +296,8 @@ impl RaftStateMachine<TestConfig> for TestStateMachine {
     ) -> Result<(), io::Error> {
         let data = snapshot.into_inner();
         let mut state: AppliedState = bincode::deserialize(&data).map_err(invalid_data)?;
-        state.last_applied = meta.last_log_id;
-        state.membership = meta.last_membership.clone();
+        state.last_applied = meta.last_log_id().cloned();
+        state.membership = meta.stored_membership();
 
         let mut inner = self.0.lock().unwrap();
         inner.state = state;

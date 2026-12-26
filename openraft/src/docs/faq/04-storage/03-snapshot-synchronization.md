@@ -158,8 +158,8 @@ async fn distribute_snapshot(
     let Some(snapshot) = leader.get_snapshot().await? else {
         return Err("the state machine returned no snapshot".into());
     };
-    if snapshot.meta.last_log_id < required {
-        let msg = format!("snapshot ends at {:?}, before {:?}", snapshot.meta.last_log_id, required);
+    if snapshot.meta.last_log_id() < required.as_ref() {
+        let msg = format!("snapshot ends at {:?}, before {:?}", snapshot.meta.last_log_id(), required);
         return Err(msg.into());
     }
 

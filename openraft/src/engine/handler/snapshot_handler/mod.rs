@@ -72,11 +72,11 @@ where
     pub(crate) fn update_snapshot(&mut self, meta: SnapshotMetaOf<C>) -> bool {
         tracing::info!("update_snapshot: {:?}", meta);
 
-        if meta.last_log_id.as_ref() <= self.state.snapshot_last_log_id() {
+        if meta.last_log_id() <= self.state.snapshot_last_log_id() {
             tracing::info!(
                 "No need to install a smaller snapshot: current snapshot last_log_id({}), new snapshot last_log_id({})",
                 self.state.snapshot_last_log_id().display(),
-                meta.last_log_id.display()
+                meta.last_log_id().display()
             );
             return false;
         }

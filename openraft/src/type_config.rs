@@ -155,7 +155,7 @@ pub trait RaftTypeConfig:
 
     /// The timestamp type that log entries carry, in [`Entry::timestamp`].
     ///
-    /// [`SnapshotMeta::last_timestamp`] records the greatest timestamp of the entries a snapshot
+    /// [`SnapshotMeta::last_timestamp()`] records the greatest timestamp of the entries a snapshot
     /// includes. [`declare_raft_types!`](crate::declare_raft_types) defaults it to
     /// [`NoTimestamp`](crate::impls::NoTimestamp), which holds no time. To stamp entries, set it to
     /// a timestamp type, such as `u64` milliseconds, and install a source of that type with
@@ -167,8 +167,8 @@ pub trait RaftTypeConfig:
     /// each other:
     ///
     /// - log entries, which gain the timestamp;
-    /// - [`SnapshotMeta`], which gains a fourth field, `last_timestamp`, wherever the state machine
-    ///   stores it and the network sends it, the chunked v1 protocol of `openraft-legacy` included.
+    /// - [`SnapshotMeta`], which writes `last_timestamp` and `last_membership_timestamp` in storage
+    ///   and on the wire, including the chunked v1 protocol of `openraft-legacy`.
     ///
     /// Openraft does not convert between the two forms: while nodes of both kinds run, the
     /// application's codecs must read what the other kind writes. A format that names its fields,
@@ -188,7 +188,7 @@ pub trait RaftTypeConfig:
     /// [`SnapshotMeta`]: crate::storage::SnapshotMeta
     /// [Entry timestamps]: crate::docs::data::entry_timestamp
     /// [`TimestampSource`]: crate::timestamp::TimestampSource
-    /// [`SnapshotMeta::last_timestamp`]: crate::storage::SnapshotMeta::last_timestamp
+    /// [`SnapshotMeta::last_timestamp()`]: crate::storage::SnapshotMeta::last_timestamp
     /// [`Entry::timestamp`]: crate::impls::Entry::timestamp
     /// [`UnstartedRaft::with_timestamp_source()`]: crate::UnstartedRaft::with_timestamp_source
     #[since(version = "0.10.3")]

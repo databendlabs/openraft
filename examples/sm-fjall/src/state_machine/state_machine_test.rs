@@ -70,7 +70,10 @@ fn builder_captures_state_at_creation() {
         apply(&mut state_machine, [(2, Request::set("key", "new"))]).await;
         let snapshot = builder.build_snapshot().await.unwrap();
 
-        assert_eq!(Some(log_id::<TypeConfig>(1, 1, 1)), snapshot.meta.last_log_id);
+        assert_eq!(
+            Some(log_id::<TypeConfig>(1, 1, 1)),
+            snapshot.meta.last_log_id().cloned()
+        );
         let data: BTreeMap<String, VersionedValue> = deserialize(snapshot.snapshot.get_ref()).unwrap();
         assert_eq!(BTreeMap::from([("key".to_string(), versioned("old", 1))]), data);
 
@@ -100,7 +103,7 @@ fn install_replaces_all_data() {
         assert_eq!(None, follower.get("c").unwrap());
 
         let (last_applied, _) = follower.applied_state().await.unwrap();
-        assert_eq!(snapshot.meta.last_log_id, last_applied);
+        assert_eq!(snapshot.meta.last_log_id().cloned(), last_applied);
     });
 }
 
@@ -122,7 +125,7 @@ fn built_snapshot_does_not_replace_newer_installed_one() {
         state_machine.install_snapshot(&installed.meta, installed.snapshot).await.unwrap();
 
         let built = builder.build_snapshot().await.unwrap();
-        assert_eq!(Some(log_id::<TypeConfig>(1, 1, 1)), built.meta.last_log_id);
+        assert_eq!(Some(log_id::<TypeConfig>(1, 1, 1)), built.meta.last_log_id().cloned());
         let data: BTreeMap<String, VersionedValue> = deserialize(built.snapshot.get_ref()).unwrap();
         assert_eq!(BTreeMap::from([("key".to_string(), versioned("A", 1))]), data);
 

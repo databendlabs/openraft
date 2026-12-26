@@ -1680,9 +1680,9 @@ where
             let mut b = sm.try_create_snapshot_builder(true).await.unwrap();
             let snap = b.build_snapshot().await?;
             let meta = snap.meta;
-            assert_eq!(Some(log_id_0::<C>(0, 0)), meta.last_log_id);
-            assert_eq!(&Some(log_id_0::<C>(0, 0)), meta.last_membership.log_id());
-            assert_eq!(&voters::<C>(btreeset! {1,2}), meta.last_membership.membership());
+            assert_eq!(Some(log_id_0::<C>(0, 0)), meta.last_log_id().cloned());
+            assert_eq!(&Some(log_id_0::<C>(0, 0)), meta.stored_membership().log_id());
+            assert_eq!(&voters::<C>(btreeset! {1,2}), meta.stored_membership().membership());
         }
 
         tracing::info!("--- one app log, one membership log");
@@ -1696,9 +1696,9 @@ where
             let mut b = sm.try_create_snapshot_builder(true).await.unwrap();
             let snap = b.build_snapshot().await?;
             let meta = snap.meta;
-            assert_eq!(Some(log_id_0::<C>(2, 2)), meta.last_log_id);
-            assert_eq!(&Some(log_id_0::<C>(2, 2)), meta.last_membership.log_id());
-            assert_eq!(&voters::<C>(btreeset! {3,4}), meta.last_membership.membership());
+            assert_eq!(Some(log_id_0::<C>(2, 2)), meta.last_log_id().cloned());
+            assert_eq!(&Some(log_id_0::<C>(2, 2)), meta.stored_membership().log_id());
+            assert_eq!(&voters::<C>(btreeset! {3,4}), meta.stored_membership().membership());
         }
 
         Ok(())
@@ -1781,11 +1781,13 @@ where
         tracing::info!("--- build and get snapshot on leader state machine");
         let ss1 = sm_l.try_create_snapshot_builder(true).await.unwrap().build_snapshot().await?;
         assert_eq!(
-            ss1.meta.last_log_id, snapshot_last_log_id,
+            ss1.meta.last_log_id().cloned(),
+            snapshot_last_log_id,
             "built snapshot has wrong last log id"
         );
         assert_eq!(
-            ss1.meta.last_membership, snapshot_last_membership,
+            ss1.meta.stored_membership(),
+            snapshot_last_membership,
             "built snapshot has wrong last membership"
         );
         let ss1_cur = sm_l.get_current_snapshot().await?.expect("uninitialized snapshot");

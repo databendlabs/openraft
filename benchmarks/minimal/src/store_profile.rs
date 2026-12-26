@@ -540,8 +540,8 @@ mod budget_tests {
         let next = source.build_snapshot().await?;
         let retained: serde_json::Value = serde_json::from_slice(old.snapshot.get_ref())?;
         assert_eq!(old_state, retained);
-        assert_eq!(Some(first), old.meta.last_log_id);
-        assert_eq!(Some(second), next.meta.last_log_id);
+        assert_eq!(Some(first), old.meta.last_log_id().cloned());
+        assert_eq!(Some(second), next.meta.last_log_id().cloned());
         let expected = source.profile_state().await;
         let expected = serde_json::to_value(expected)?;
         let mut outgoing = source.get_current_snapshot().await?.unwrap();
@@ -560,7 +560,7 @@ mod budget_tests {
         let intact_pointer = intact.snapshot.get_ref().as_ptr();
         let shared = std::ptr::eq(installed_pointer, intact_pointer);
         assert!(shared);
-        assert_eq!(Some(second), installed.meta.last_log_id);
+        assert_eq!(Some(second), installed.meta.last_log_id().cloned());
         Ok(())
     }
 }

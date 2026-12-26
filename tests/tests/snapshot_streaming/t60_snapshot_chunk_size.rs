@@ -66,7 +66,7 @@ async fn transfer_snapshot_in_chunks(chunk_size: usize) -> Result<()> {
         assert_eq!(last_applied, Some(log_id(1, 0, log_index)));
 
         let snap = sm.get_current_snapshot().await?.unwrap();
-        assert_eq!(snap.meta.last_log_id, Some(log_id(1, 0, log_index)));
+        assert_eq!(snap.meta.last_log_id().cloned(), Some(log_id(1, 0, log_index)));
 
         let n0 = router.get_raft_handle(&0)?;
         n0.trigger().purge_log(log_index).await?;
@@ -96,7 +96,7 @@ async fn transfer_snapshot_in_chunks(chunk_size: usize) -> Result<()> {
             assert_eq!(last_applied, Some(log_id(1, 0, log_index)));
 
             let snap = sm.get_current_snapshot().await?.unwrap();
-            assert_eq!(snap.meta.last_log_id, Some(log_id(1, 0, log_index - 1)));
+            assert_eq!(snap.meta.last_log_id().cloned(), Some(log_id(1, 0, log_index - 1)));
         }
 
         {
@@ -108,7 +108,7 @@ async fn transfer_snapshot_in_chunks(chunk_size: usize) -> Result<()> {
             assert_eq!(last_applied, Some(log_id(1, 0, log_index)));
 
             let snap = sm.get_current_snapshot().await?.unwrap();
-            assert_eq!(snap.meta.last_log_id, Some(log_id(1, 0, log_index - 1)));
+            assert_eq!(snap.meta.last_log_id().cloned(), Some(log_id(1, 0, log_index - 1)));
         }
     }
 

@@ -41,11 +41,18 @@ Commit messages start with a keyword indicating the type of change:
   cluster changes the serialized form of entries, in the log store's WAL and on the wire, and of
   `SnapshotMeta`; [entry timestamps](crate::docs::data::entry_timestamp) describes what that
   affects and how to switch.
-- `SnapshotMeta` has a new field, `last_timestamp`, the greatest timestamp of the entries a
-  snapshot includes, and so does `openraft_legacy::network_v1::SnapshotMeta`. A struct literal of
-  either adds `last_timestamp: Default::default()`, or, in a config whose entries carry
-  timestamps, the greatest timestamp its state machine applied. With `NoTimestamp`, the serialized
-  form of both is unchanged.
+- Replace `SnapshotMeta` struct literals with `SnapshotMeta::from_applied_state(last_log_id,
+  last_membership)` if the state machine does not record timestamps. Otherwise use
+  `SnapshotMeta::new(last_log, last_membership)` with two optional `Entry` values or
+  `SnapshotMeta::from_parts(last_log_id, last_membership, log_time, membership_timestamp)`.
+  Both constructors that take `StoredMembership` reject a non-default membership without a
+  log ID. So does deserialization into the core `SnapshotMeta`.
+  `last_log_id()` borrows the ID, `stored_membership()` returns a `StoredMembership`, and
+  `last_membership()` borrows the timestamped membership entry if present.
+  For `openraft_legacy::network_v1::SnapshotMeta`, use `SnapshotMeta::new(meta, snapshot_id)`
+  or add both `last_timestamp` and `last_membership_timestamp` to its struct literal.
+  Its `into_meta()` returns a `Result` and applies the same validation.
+  With `NoTimestamp`, the serialized form of valid metadata is unchanged.
 - `SnapshotMeta` and `Snapshot` take the timestamp type as a new last type parameter, which
   defaults to `NoTimestamp`: `SnapshotMeta<CLID, Mem, T>` and `Snapshot<CLID, Mem, SD, T>`. Code
   that names them without it keeps compiling for a config without timestamps. A config with

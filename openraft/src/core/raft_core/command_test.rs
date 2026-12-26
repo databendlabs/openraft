@@ -303,11 +303,8 @@ async fn pending_snapshot(core: &mut Core) -> (OneshotReceiverOf<C, SnapshotResp
     core.handle_install_full_snapshot_request(InstallFullSnapshotRequest {
         vote,
         snapshot: SnapshotOf::<C, ()> {
-            meta: SnapshotMetaOf::<C> {
-                last_log_id: Some(log_id(1, 1, 1)),
-                last_membership: StoredMembershipOf::<C>::default(),
-                last_timestamp: Default::default(),
-            },
+            meta: SnapshotMetaOf::<C>::from_applied_state(Some(log_id(1, 1, 1)), StoredMembershipOf::<C>::default())
+                .unwrap(),
             snapshot: (),
         },
         tx,
@@ -468,10 +465,14 @@ fn observe_last_timestamp_reads_the_snapshot_and_the_last_entry() {
         let (mut core, _control) = core(1);
         // The test sets the log and the snapshot, but no committed log ID that includes them.
         core.engine.state.enable_validation(false);
-        let snapshot_meta = |last_log_id, last_timestamp| SnapshotMetaOf::<C> {
-            last_log_id: Some(last_log_id),
-            last_membership: StoredMembershipOf::<C>::default(),
-            last_timestamp,
+        let snapshot_meta = |last_log_id, last_timestamp| {
+            SnapshotMetaOf::<C>::from_parts(
+                Some(last_log_id),
+                StoredMembershipOf::<C>::default(),
+                last_timestamp,
+                Default::default(),
+            )
+            .unwrap()
         };
 
         tracing::info!("--- the log holds entries 0 to 2: entry 2, stamped 20, is newer than the snapshot");
