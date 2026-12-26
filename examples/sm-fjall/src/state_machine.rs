@@ -19,11 +19,12 @@ use futures::TryStreamExt;
 use openraft::EntryPayload;
 use openraft::OptionalSend;
 use openraft::RaftTypeConfig;
+use openraft::alias::EntryOf;
 use openraft::alias::EntryPayloadOf;
-use openraft::alias::LogIdOf;
 use openraft::alias::SnapshotMetaOf;
 use openraft::alias::SnapshotOf;
 use openraft::alias::StoredMembershipOf;
+use openraft::storage::AppliedState;
 use openraft::storage::EntryResponder;
 use openraft::storage::RaftStateMachine;
 use openraft::type_config::TypeConfigExt;
@@ -37,6 +38,9 @@ const LAST_APPLIED_LOG: &str = "last_applied_log";
 
 /// Key of the last applied membership in the `sm_meta` keyspace.
 const LAST_MEMBERSHIP: &str = "last_membership";
+
+const LAST_TIMESTAMP: &str = "last_timestamp";
+const LAST_MEMBERSHIP_TIMESTAMP: &str = "last_membership_timestamp";
 
 /// Key of the current snapshot's metadata in the `sm_snapshot` keyspace.
 const SNAPSHOT_META: &str = "meta";
@@ -116,8 +120,16 @@ where C: RaftTypeConfig
         Ok(SnapshotMetaOf::<C> {
             last_log_id,
             last_membership,
-            last_timestamp: Default::default(),
+            last_timestamp: self.read_timestamp(view, LAST_TIMESTAMP)?,
         })
+    }
+
+    fn read_timestamp<R>(&self, view: &R, key: &str) -> io::Result<C::Timestamp>
+    where R: Readable {
+        if std::any::TypeId::of::<C::Timestamp>() == std::any::TypeId::of::<openraft::impls::NoTimestamp>() {
+            return Ok(Default::default());
+        }
+        Ok(read(view, &self.meta, key)?.unwrap_or_default())
     }
 
     /// Encode the application data in `view` as snapshot data.
@@ -177,6 +189,15 @@ where C: RaftTypeConfig
             None => batch.remove(&self.meta, LAST_APPLIED_LOG),
         }
         batch.insert(&self.meta, LAST_MEMBERSHIP, serialize(&meta.last_membership)?);
+        if std::any::TypeId::of::<C::Timestamp>() != std::any::TypeId::of::<openraft::impls::NoTimestamp>() {
+            if meta.last_log_id.is_some() && meta.last_timestamp != C::Timestamp::default() {
+                batch.insert(&self.meta, LAST_TIMESTAMP, serialize(&meta.last_timestamp)?);
+            } else {
+                batch.remove(&self.meta, LAST_TIMESTAMP);
+            }
+            // The current snapshot format does not carry a membership timestamp.
+            batch.remove(&self.meta, LAST_MEMBERSHIP_TIMESTAMP);
+        }
 
         batch.insert(&self.snapshot, SNAPSHOT_META, serialize(meta)?);
         batch.insert(&self.snapshot, SNAPSHOT_DATA, data);
@@ -192,14 +213,22 @@ where C: RaftTypeConfig<D = types_kv::Request, R = types_kv::Response, Payload =
 
     type SnapshotBuilder = FjallSnapshotBuilder<C>;
 
-    async fn applied_state(&mut self) -> Result<(Option<LogIdOf<C>>, StoredMembershipOf<C>), io::Error> {
-        let applied = self.read_applied(&self.db.snapshot())?;
-        Ok((applied.last_log_id, applied.last_membership))
+    async fn applied_state(&mut self) -> Result<AppliedState<C>, io::Error> {
+        let view = self.db.snapshot();
+        let meta = self.read_applied(&view)?;
+        let last_applied = meta.last_log_id.map(|log_id| EntryOf::<C, ()> {
+            log_id,
+            payload: (),
+            timestamp: meta.last_timestamp,
+        });
+        let timestamp = self.read_timestamp(&view, LAST_MEMBERSHIP_TIMESTAMP)?;
+        Ok((last_applied, meta.last_membership.try_into_entry(timestamp)?))
     }
 
     async fn apply<Strm>(&mut self, mut entries: Strm) -> Result<(), io::Error>
     where Strm: Stream<Item = Result<EntryResponder<C>, io::Error>> + Unpin + OptionalSend {
         let mut last_applied_log = None;
+        let mut last_timestamp = self.read_timestamp(&self.db.snapshot(), LAST_TIMESTAMP)?;
         let mut last_membership = None;
 
         // Values set by the entries applied in this call. They reach the database only when the
@@ -212,6 +241,9 @@ where C: RaftTypeConfig<D = types_kv::Request, R = types_kv::Response, Payload =
 
             let log_id = entry.log_id();
             let version = log_id.index();
+            if last_timestamp < entry.timestamp {
+                last_timestamp = entry.timestamp.clone();
+            }
 
             let put = match entry.payload {
                 EntryPayload::Blank => None,
@@ -230,7 +262,8 @@ where C: RaftTypeConfig<D = types_kv::Request, R = types_kv::Response, Payload =
                     matches.then_some((key, value))
                 }
                 EntryPayload::Membership(membership) => {
-                    last_membership = Some(StoredMembershipOf::<C>::new(Some(log_id.clone()), membership));
+                    let membership = StoredMembershipOf::<C>::new(Some(log_id.clone()), membership);
+                    last_membership = Some((membership, entry.timestamp));
                     None
                 }
             };
@@ -262,8 +295,16 @@ where C: RaftTypeConfig<D = types_kv::Request, R = types_kv::Response, Payload =
             batch.insert(&self.data, key.as_str(), serialize(value)?);
         }
         batch.insert(&self.meta, LAST_APPLIED_LOG, serialize(&last_applied_log)?);
-        if let Some(membership) = &last_membership {
-            batch.insert(&self.meta, LAST_MEMBERSHIP, serialize(membership)?);
+        if last_timestamp != C::Timestamp::default() {
+            batch.insert(&self.meta, LAST_TIMESTAMP, serialize(&last_timestamp)?);
+        }
+        if let Some((membership, timestamp)) = last_membership {
+            batch.insert(&self.meta, LAST_MEMBERSHIP, serialize(&membership)?);
+            if timestamp != C::Timestamp::default() {
+                batch.insert(&self.meta, LAST_MEMBERSHIP_TIMESTAMP, serialize(&timestamp)?);
+            } else if std::any::TypeId::of::<C::Timestamp>() != std::any::TypeId::of::<openraft::impls::NoTimestamp>() {
+                batch.remove(&self.meta, LAST_MEMBERSHIP_TIMESTAMP);
+            }
         }
 
         C::spawn_blocking(move || batch.commit()).await?.map_err(io::Error::other)?;

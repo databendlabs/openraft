@@ -180,9 +180,9 @@ where
         })
     }
 
-    /// Shuts node `node_id` down, and starts it again on its log store and state machine, with
-    /// `source` as its timestamp source.
-    pub async fn restart_with_timestamp_source<S>(&self, node_id: u64, source: S) -> Result<()>
+    /// Restarts node `node_id` on its log store and state machine, with an optional timestamp
+    /// source.
+    pub async fn restart<S>(&self, node_id: u64, source: Option<S>) -> Result<()>
     where
         StorageError<C>: Send + Sync,
         Fatal<C>: Send + Sync,
@@ -198,7 +198,11 @@ where
         let log_store = self.log_stores[&node_id].clone();
         let state_machine = self.state_machines[&node_id].clone();
         let unstarted = Raft::build(node_id, self.config.clone(), network, log_store, state_machine).await?;
-        let raft = unstarted.with_timestamp_source(source).run();
+        let unstarted = match source {
+            Some(source) => unstarted.with_timestamp_source(source),
+            None => unstarted,
+        };
+        let raft = unstarted.run();
 
         let mut router = self.router.lock().unwrap();
         router.nodes.insert(node_id, raft);

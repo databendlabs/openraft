@@ -9,6 +9,7 @@ use openraft::Membership;
 use openraft::RaftLogReader;
 use openraft::ServerState;
 use openraft::Vote;
+use openraft::alias::EntryOf;
 use openraft::alias::StoredMembershipOf;
 use openraft::errors::InitializeError;
 use openraft::errors::NotAllowed;
@@ -150,10 +151,10 @@ async fn initialization() -> anyhow::Result<()> {
 
         let sm_mem = sm.applied_state().await?.1;
         assert_eq!(
-            StoredMembershipOf::<openraft_memstore::TypeConfig>::new(
-                Some(log_id(0, 0, 0)),
+            Some(EntryOf::<openraft_memstore::TypeConfig, _>::new(
+                log_id(0, 0, 0),
                 Membership::new_with_defaults(vec![btreeset! {0,1,2}], [])
-            ),
+            )),
             sm_mem,
             "node-{}: state machine membership",
             i

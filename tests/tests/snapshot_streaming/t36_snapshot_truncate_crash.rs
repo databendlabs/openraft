@@ -330,7 +330,10 @@ async fn startup_rejects_vote_behind_snapshot_or_applied_state() -> anyhow::Resu
                 assert!(error.to_string().contains("does not cover recovery log ID"), "{error}");
                 assert_eq!(saved_vote, store.read_vote().await?);
                 assert_eq!(before, store.get_log_state().await?);
-                assert_eq!((!snapshot_only).then_some(applied_log_id), sm.applied_state().await?.0);
+                assert_eq!(
+                    (!snapshot_only).then_some(applied_log_id),
+                    sm.applied_state().await?.0.map(|entry| entry.log_id)
+                );
             }
         }
     }

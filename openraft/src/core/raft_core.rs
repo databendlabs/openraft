@@ -450,12 +450,11 @@ where
         self.runtime_loop().await
     }
 
-    /// Raise the log clock's `last` to the greatest timestamp this node holds: that of its
-    /// snapshot, which covers entries that may be purged from the log, or that of its last log
-    /// entry.
+    /// Also observe the snapshot and the last log entry once the clock has been seeded with
+    /// the recovered applied watermark. The last entry may not have been applied yet.
     ///
-    /// It runs before `Engine::startup()`, which may make this node a leader that stamps its blank
-    /// entry at once. Without a timestamp source, it reads nothing.
+    /// This runs before `Engine::startup()`, which may stamp a blank entry at once. Without a
+    /// timestamp source, it reads nothing.
     async fn observe_last_timestamp(&mut self) -> Result<(), StorageError<C>> {
         let Some(log_clock) = self.engine.log_clock.as_mut() else {
             return Ok(());

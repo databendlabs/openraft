@@ -298,13 +298,14 @@ pub mod alias {
     pub type QuorumSetOf<C> = <MembershipOf<C> as RaftMembership>::QuorumSet;
     #[since(version = "0.10.0")]
     pub type PayloadOf<C> = <C as RaftTypeConfig>::Payload;
-    /// The log entry of `C`: an [`Entry`](crate::impls::Entry) of the configured payload and
-    /// timestamp type.
+    /// An [`Entry`](crate::impls::Entry) with the log ID and timestamp types of `C`.
+    /// Its payload defaults to the configured log payload.
+    #[since(version = "0.10.3", change = "added the optional payload type `P`")]
     #[since(
         version = "0.10.3",
         change = "name `Entry<CommittedLeaderIdOf<C>, PayloadOf<C>, TimestampOf<C>>`"
     )]
-    pub type EntryOf<C> = crate::impls::Entry<CommittedLeaderIdOf<C>, PayloadOf<C>, TimestampOf<C>>;
+    pub type EntryOf<C, P = PayloadOf<C>> = crate::impls::Entry<CommittedLeaderIdOf<C>, P, TimestampOf<C>>;
     /// The timestamp type of `C`, which the `timestamp` field of each entry holds.
     #[since(version = "0.10.3")]
     pub type TimestampOf<C> = <C as RaftTypeConfig>::Timestamp;
