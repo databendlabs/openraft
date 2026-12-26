@@ -8,7 +8,6 @@ use super::*;
 use crate::core::io_flush_tracking::IoProgressWatcher;
 use crate::core::sm::command_receiver::CommandReceiver;
 use crate::core::sm::worker::Worker;
-use crate::engine::LogClock;
 use crate::engine::LogIdList;
 use crate::engine::testing::UTConfig;
 use crate::engine::testing::log_id;
@@ -21,7 +20,6 @@ use crate::storage::IOCompletionSender;
 use crate::storage::LogState;
 use crate::storage::RaftStateMachine;
 use crate::testing::blank_ent;
-use crate::timestamp::TimestampSource;
 use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::OneshotReceiverOf;
 use crate::type_config::alias::OneshotSenderOf;
@@ -446,22 +444,8 @@ async fn check_blocked_send(fail_vote: bool) {
     }
 }
 
-/// A source whose `now()` returns `last`, so that a test reads the greatest timestamp the log
-/// clock was shown.
-struct EchoLast;
-
-impl TimestampSource<u64> for EchoLast {
-    fn now(&mut self, last: &u64) -> u64 {
-        *last
-    }
-
-    fn next(&mut self, prev: &u64) -> u64 {
-        prev + 1
-    }
-}
-
-/// Before startup, the core raises the log clock to the timestamps of its snapshot and of its last
-/// log entry, unless the log is purged up to that entry.
+/// Before startup, the core observes the snapshot and the last log entry without needing a
+/// timestamp source.
 #[test]
 fn observe_last_timestamp_reads_the_snapshot_and_the_last_entry() {
     run_paused(async {
@@ -476,31 +460,28 @@ fn observe_last_timestamp_reads_the_snapshot_and_the_last_entry() {
 
         tracing::info!("--- the log holds entries 0 to 2: entry 2, stamped 20, is newer than the snapshot");
         {
-            core.engine.log_clock = Some(LogClock::new(EchoLast));
             core.engine.state.snapshot_meta = snapshot_meta(log_id(1, 1, 1), 15);
             core.engine.state.log_ids = LogIdList::new(None, [log_id(1, 1, 0), log_id(1, 1, 2)]);
             core.observe_last_timestamp().await.unwrap();
 
-            assert_eq!(20, core.engine.log_clock.as_mut().unwrap().now());
+            assert_eq!(20, core.engine.state.last_seen_timestamp);
         }
 
         tracing::info!("--- the snapshot, stamped 25, is newer than entry 2");
         {
-            core.engine.log_clock = Some(LogClock::new(EchoLast));
             core.engine.state.snapshot_meta = snapshot_meta(log_id(1, 1, 1), 25);
             core.observe_last_timestamp().await.unwrap();
 
-            assert_eq!(25, core.engine.log_clock.as_mut().unwrap().now());
+            assert_eq!(25, core.engine.state.last_seen_timestamp);
         }
 
         tracing::info!("--- the log is purged up to its last entry, 3, which only the snapshot includes");
         {
-            core.engine.log_clock = Some(LogClock::new(EchoLast));
             core.engine.state.snapshot_meta = snapshot_meta(log_id(1, 1, 3), 35);
             core.engine.state.log_ids = LogIdList::new(Some(log_id(1, 1, 3)), []);
             core.observe_last_timestamp().await.unwrap();
 
-            assert_eq!(35, core.engine.log_clock.as_mut().unwrap().now());
+            assert_eq!(35, core.engine.state.last_seen_timestamp);
         }
     });
 }

@@ -80,9 +80,10 @@ where
     /// Return the timestamp of the first entry of the next batch, from the wall clock or another
     /// time oracle.
     ///
-    /// `last` is the greatest timestamp this node knows of in its log, or `T::default()` if it
-    /// knows none. It covers the timestamps this node stored, the timestamp of the last entry of
-    /// each batch it received, and, at startup, the timestamp of its last log entry.
+    /// `last` is the greatest timestamp this node has observed, or `T::default()` if it knows
+    /// none. It covers the timestamps of entries this node stamped or accepted and of snapshots
+    /// it recorded. At startup it observes the snapshot and the last log entry. Truncating an
+    /// entry does not lower `last`.
     ///
     /// Return a value not less than `last`, so that timestamps do not decrease in log order. A
     /// smaller value, or one that does not compare with `last`, panics in debug builds; release

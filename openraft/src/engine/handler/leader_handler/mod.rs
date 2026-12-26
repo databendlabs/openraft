@@ -115,7 +115,13 @@ where
                 // One reading of the clock stamps the batch: `now()` stamps its first entry, and
                 // `next()` of the previous timestamp each later one.
                 if let Some(log_clock) = self.log_clock.as_mut() {
-                    entry.timestamp = if i == 0 { log_clock.now() } else { log_clock.next() };
+                    let last = &mut self.state.last_seen_timestamp;
+                    entry.timestamp = if i == 0 {
+                        log_clock.now(last)
+                    } else {
+                        log_clock.next(last)
+                    };
+                    *last = entry.timestamp.clone();
                 }
                 if let Some(m) = entry.get_membership() {
                     debug_assert!(

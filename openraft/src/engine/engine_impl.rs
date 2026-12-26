@@ -113,8 +113,7 @@ where
     /// Output entry for the runtime.
     pub(crate) output: EngineOutput<C, SM>,
 
-    /// Gives out the timestamps of the entries this node appends as leader, and keeps the greatest
-    /// timestamp in its log. `None` without a timestamp source.
+    /// Stamps entries this node appends as leader. `None` without a timestamp source.
     pub(crate) log_clock: Option<LogClock<C>>,
 }
 
@@ -261,7 +260,7 @@ where
         let payload = C::Payload::membership(membership);
         let mut entry = EntryOf::<C>::new(log_id, payload);
         if let Some(log_clock) = self.log_clock.as_mut() {
-            entry.timestamp = log_clock.now();
+            entry.timestamp = log_clock.now(&self.state.last_seen_timestamp);
         }
         // Accept the append's I/O first: `RaftCore` responds once that I/O is flushed.
         self.following_handler().append_entries(None, vec![entry]);
@@ -1334,7 +1333,6 @@ where
             config: &mut self.config,
             state: &mut self.state,
             output: &mut self.output,
-            log_clock: &mut self.log_clock,
         }
     }
 

@@ -6,7 +6,7 @@ example to expire client sessions, where each replica's own clock would differ. 
 decrease in log order, also across leader changes, except in the cases that
 [Reading timestamps](#reading-timestamps) lists.
 
-Timestamps are off by default. A config without them pays nothing, and its formats do not change.
+Timestamps are off by default. Entries and snapshot metadata keep their existing formats.
 
 ## Enabling timestamps changes stored and sent formats
 
@@ -93,14 +93,16 @@ leader, the leader stamps the first entry with [`now(last)`][`TimestampSource::n
 later entry with [`next(prev)`][`TimestampSource::next()`]. A batch reads the clock once. The
 entry that [`Raft::initialize()`] appends is stamped the same way.
 
-`last` is the greatest timestamp the node knows of in its log: those it stamped, that of the last
-entry of each batch it received, the `last_timestamp` of each snapshot it installs, and, at
-startup, those of its snapshot and its last log entry. A follower that becomes leader therefore
-continues from the previous leader's time, even when its clock is behind.
+`last` is the greatest timestamp the node has observed. A node tracks timestamps even when it
+has no source of its own. It observes entries it stamps or accepts, the `last_timestamp` of each
+snapshot it builds or installs, and, at startup, those of its snapshot and its last log entry.
+A follower that becomes leader therefore continues from the previous leader's time, even when
+its clock is behind.
 
 - `now()` must not return less than `last`, and `next()` must return more than `prev`. Debug builds
   panic on a smaller value; release builds store `last` or `prev` in its place.
-- `last` may come from an entry that was later truncated, so it errs high.
+- `last` does not decrease while the node runs, even if an entry that raised it is truncated.
+  After a restart, the node reconstructs `last` from storage.
 - In debug builds, a follower checks that the timestamps of each batch it receives do not decrease,
   ignoring entries without one.
 
