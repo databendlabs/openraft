@@ -12,6 +12,7 @@ use openraft::Config;
 use openraft::NodeInfo;
 use openraft::SnapshotPolicy;
 use openraft::async_runtime::AsyncRuntime;
+use openraft::storage::AppliedState;
 use openraft::storage::RaftStateMachine;
 use openraft::type_config::alias::AsyncRuntimeOf;
 use raft_kv_rocksdb::Raft;
@@ -22,7 +23,6 @@ use raft_kv_rocksdb::example_config;
 use raft_kv_rocksdb::typ::ClientWriteResponse;
 use raft_kv_rocksdb::typ::LogId;
 use raft_kv_rocksdb::typ::Snapshot;
-use raft_kv_rocksdb::typ::StoredMembership;
 use tokio::sync::oneshot;
 
 use crate::util;
@@ -114,7 +114,7 @@ impl Node {
     /// Capture a checkpoint at the current applied index.
     pub async fn build_snapshot(&self) -> anyhow::Result<Snapshot> {
         let (last_applied, _) = self.applied_state().await?;
-        let last_applied = last_applied.context("node has applied logs")?;
+        let last_applied = last_applied.context("node has applied logs")?.log_id;
         let trigger = self.raft().trigger();
         trigger.snapshot().await?;
         let wait = self.raft().wait(Some(TIMEOUT));
@@ -154,7 +154,7 @@ impl Node {
     }
 
     /// Read the state machine's durable applied log and membership together.
-    pub async fn applied_state(&self) -> anyhow::Result<(Option<LogId>, StoredMembership)> {
+    pub async fn applied_state(&self) -> anyhow::Result<AppliedState<TypeConfig>> {
         let state = self
             .raft()
             .with_state_machine(|sm: &mut StateMachineStore| Box::pin(async move { sm.applied_state().await }))

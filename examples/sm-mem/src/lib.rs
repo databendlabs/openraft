@@ -16,12 +16,14 @@ use openraft::EntryPayload;
 use openraft::OptionalSend;
 use openraft::RaftSnapshotBuilder;
 use openraft::RaftTypeConfig;
+use openraft::alias::EntryOf;
 use openraft::alias::EntryPayloadOf;
-use openraft::alias::LogIdOf;
+use openraft::alias::MembershipOf;
 use openraft::alias::SnapshotMetaOf;
 use openraft::alias::SnapshotOf;
 use openraft::alias::StoredMembershipOf;
 use openraft::macros::since;
+use openraft::storage::AppliedState;
 use openraft::storage::EntryResponder;
 use openraft::storage::RaftStateMachine;
 use openraft_legacy::network_v1::SnapshotReceiverFactory;
@@ -150,11 +152,15 @@ impl StateMachineData {
 }
 
 /// Inner storage for the state machine.
+#[since(
+    version = "0.10.3",
+    change = "store applied progress and membership as timestamped entries"
+)]
 #[derive(Debug)]
 pub struct StateMachineStoreInner<C: RaftTypeConfig> {
-    pub last_applied_log: Option<LogIdOf<C>>,
+    pub last_applied_log: Option<EntryOf<C, ()>>,
 
-    pub last_membership: StoredMembershipOf<C>,
+    pub last_membership: Option<EntryOf<C, MembershipOf<C>>>,
 
     /// The Raft state machine.
     pub state_machine: StateMachineData,
@@ -167,7 +173,7 @@ impl<C: RaftTypeConfig> Default for StateMachineStoreInner<C> {
     fn default() -> Self {
         Self {
             last_applied_log: None,
-            last_membership: StoredMembershipOf::<C>::default(),
+            last_membership: None,
             state_machine: StateMachineData::default(),
             current_snapshot: None,
         }
@@ -212,9 +218,13 @@ where
             serde_json::to_vec(&inner.state_machine).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
         let meta = SnapshotMetaOf::<C> {
-            last_log_id: inner.last_applied_log.clone(),
-            last_membership: inner.last_membership.clone(),
-            last_timestamp: Default::default(),
+            last_log_id: inner.last_applied_log.as_ref().map(|entry| entry.log_id.clone()),
+            last_membership: inner
+                .last_membership
+                .as_ref()
+                .map(|entry| StoredMembershipOf::<C>::new(Some(entry.log_id.clone()), entry.payload.clone()))
+                .unwrap_or_default(),
+            last_timestamp: inner.last_applied_log.as_ref().map(|entry| entry.timestamp.clone()).unwrap_or_default(),
         };
 
         let snapshot = StoredSnapshot {
@@ -240,7 +250,7 @@ where
 
     type SnapshotBuilder = Self;
 
-    async fn applied_state(&mut self) -> Result<(Option<LogIdOf<C>>, StoredMembershipOf<C>), io::Error> {
+    async fn applied_state(&mut self) -> Result<AppliedState<C>, io::Error> {
         let inner = self.0.lock().await;
         Ok((inner.last_applied_log.clone(), inner.last_membership.clone()))
     }
@@ -254,13 +264,26 @@ where
             tracing::debug!(%entry.log_id, "replicate to sm");
 
             let version = entry.log_id.index();
-            inner.last_applied_log = Some(entry.log_id.clone());
+            let mut timestamp =
+                inner.last_applied_log.as_ref().map(|entry| entry.timestamp.clone()).unwrap_or_default();
+            if timestamp < entry.timestamp {
+                timestamp = entry.timestamp.clone();
+            }
+            inner.last_applied_log = Some(EntryOf::<C, ()> {
+                log_id: entry.log_id.clone(),
+                payload: (),
+                timestamp,
+            });
 
             let response = match &entry.payload {
                 EntryPayload::Blank => types_kv::Response::none(),
                 EntryPayload::Normal(command) => inner.state_machine.apply(command, version),
                 EntryPayload::Membership(mem) => {
-                    inner.last_membership = StoredMembershipOf::<C>::new(Some(entry.log_id.clone()), mem.clone());
+                    inner.last_membership = Some(EntryOf::<C, MembershipOf<C>> {
+                        log_id: entry.log_id,
+                        payload: mem.clone(),
+                        timestamp: entry.timestamp,
+                    });
                     types_kv::Response::none()
                 }
             };
@@ -289,10 +312,16 @@ where
         };
 
         let state_machine = StateMachineData::decode_snapshot(&new_snapshot.data)?;
+        let last_applied = meta.last_log_id.clone().map(|log_id| EntryOf::<C, ()> {
+            log_id,
+            payload: (),
+            timestamp: meta.last_timestamp.clone(),
+        });
+        let membership = meta.last_membership.clone().try_into_entry(Default::default())?;
 
         let mut inner = self.0.lock().await;
-        inner.last_applied_log = meta.last_log_id.clone();
-        inner.last_membership = meta.last_membership.clone();
+        inner.last_applied_log = last_applied;
+        inner.last_membership = membership;
         inner.state_machine = state_machine;
         inner.current_snapshot = Some(new_snapshot);
 
@@ -335,7 +364,6 @@ where
 #[cfg(test)]
 mod tests {
     use futures::executor::block_on;
-    use openraft::alias::EntryOf;
     use openraft::testing::log_id;
     use types_kv::DedupRequest;
     use types_kv::Request;

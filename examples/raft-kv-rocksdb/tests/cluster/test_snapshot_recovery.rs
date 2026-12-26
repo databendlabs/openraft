@@ -4,10 +4,10 @@ use std::collections::BTreeSet;
 use anyhow::Context;
 use openraft::Membership;
 use openraft::NodeInfo;
+use openraft::alias::EntryOf;
 use openraft::async_runtime::WatchReceiver;
 use openraft::type_config::TypeConfigExt;
 use raft_kv_rocksdb::TypeConfig;
-use raft_kv_rocksdb::typ::StoredMembership;
 
 use crate::node::Node;
 
@@ -58,8 +58,10 @@ fn test_snapshot_followed_by_logs() -> anyhow::Result<()> {
             let learner_node = NodeInfo::new(learner.raft_addr(), learner.api_addr());
             let nodes = BTreeMap::from([(1, leader_node), (2, learner_node)]);
             let members = Membership::new(vec![BTreeSet::from([1])], nodes)?;
-            let membership = StoredMembership::new(Some(response.log_id), members);
-            let expected_state = (Some(response.log_id), membership);
+            let expected_state = (
+                Some(EntryOf::<TypeConfig, ()>::new(response.log_id, ())),
+                Some(EntryOf::<TypeConfig, _>::new(response.log_id, members)),
+            );
             let actual_state = learner.applied_state().await?;
             assert_eq!(expected_state, actual_state);
         }
@@ -212,7 +214,7 @@ fn test_acknowledged_prefix_survives_state_machine_reopen() -> anyhow::Result<()
             let actual = node.data().await?;
             assert_eq!(expected, actual);
             let (applied, _) = node.applied_state().await?;
-            assert_eq!(Some(response.log_id), applied);
+            assert_eq!(Some(response.log_id), applied.map(|entry| entry.log_id));
         }
         tracing::info!("Purge the acknowledged prefix, reopen storage, and rebuild a usable snapshot");
         {

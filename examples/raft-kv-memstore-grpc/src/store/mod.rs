@@ -9,6 +9,8 @@ use futures::lock::Mutex;
 use openraft::EntryPayload;
 use openraft::OptionalSend;
 use openraft::RaftSnapshotBuilder;
+use openraft::alias::EntryOf;
+use openraft::storage::AppliedState;
 use openraft::storage::EntryResponder;
 use openraft::storage::RaftStateMachine;
 
@@ -109,10 +111,10 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
 
     type SnapshotBuilder = Self;
 
-    async fn applied_state(&mut self) -> Result<(Option<LogId>, StoredMembership), io::Error> {
+    async fn applied_state(&mut self) -> Result<AppliedState<TypeConfig>, io::Error> {
         let sm = self.state_machine.lock().await;
 
-        let last_applied = sm.last_applied.map(|x| x.into());
+        let last_applied = sm.last_applied.map(|log_id| EntryOf::<TypeConfig, ()>::new(log_id.into(), ()));
 
         let mem = StoredMembership::new(
             sm.last_membership_log_id.map(|x| x.into()),
@@ -120,7 +122,7 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?,
         );
 
-        Ok((last_applied, mem))
+        Ok((last_applied, mem.try_into_entry(Default::default())?))
     }
 
     #[tracing::instrument(level = "trace", skip(self, entries))]

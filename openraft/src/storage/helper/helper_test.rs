@@ -64,7 +64,10 @@ fn get_initial_state_installs_only_a_newer_snapshot() -> anyhow::Result<()> {
             let state = StorageHelper::new(&mut log, &mut sm).get_initial_state().await?;
 
             assert_eq!(Some(&log_id(1, 1, 3)), state.io_applied());
-            assert_eq!(Some(log_id(1, 1, 3)), sm.applied_state().await?.0);
+            assert_eq!(
+                Some(log_id(1, 1, 3)),
+                sm.applied_state().await?.0.map(|entry| entry.log_id)
+            );
             assert_eq!(1, sm.0.lock().unwrap().installs);
         }
 

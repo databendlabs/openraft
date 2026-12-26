@@ -970,7 +970,7 @@ where
             );
             assert_eq!(
                 Some(log_id_0::<C>(1, 4)),
-                sm.applied_state().await?.0,
+                sm.applied_state().await?.0.map(|entry| entry.log_id),
                 "last_applied is updated"
             );
             assert_eq!(Some(&log_id_0::<C>(1, 5)), initial.last_log_id());
@@ -997,7 +997,7 @@ where
             );
             assert_eq!(
                 Some(log_id_0::<C>(1, 75)),
-                sm.applied_state().await?.0,
+                sm.applied_state().await?.0.map(|entry| entry.log_id),
                 "every committed log is applied, and no other"
             );
             assert_eq!(Some(&log_id_0::<C>(1, 80)), initial.last_log_id());
@@ -1065,7 +1065,7 @@ where
             );
             assert_eq!(
                 Some(log_id_0::<C>(1, last)),
-                sm.applied_state().await?.0,
+                sm.applied_state().await?.0.map(|entry| entry.log_id),
                 "last_applied is updated"
             );
             assert_eq!(Some(&log_id_0::<C>(1, last)), initial.last_log_id());
@@ -1492,16 +1492,16 @@ where
     pub async fn last_applied_state(mut store: LS, mut sm: SM) -> Result<(), io::Error> {
         let (applied, mem) = sm.applied_state().await?;
         assert_eq!(None, applied);
-        assert_eq!(StoredMembershipOf::<C>::default(), mem);
+        assert_eq!(None, mem);
 
         tracing::info!("--- with last_applied and last_membership");
         {
             apply(&mut sm, [membership_ent_0::<C>(1, 3, btreeset! {1,2})]).await?;
 
             let (applied, mem) = sm.applied_state().await?;
-            assert_eq!(Some(log_id_0::<C>(1, 3)), applied);
+            assert_eq!(Some(EntryOf::<C, ()>::new(log_id_0::<C>(1, 3), ())), applied);
             assert_eq!(
-                StoredMembershipOf::<C>::new(Some(log_id_0::<C>(1, 3)), voters::<C>(btreeset! {1,2})),
+                Some(EntryOf::<C, _>::new(log_id_0::<C>(1, 3), voters::<C>(btreeset! {1,2}))),
                 mem
             );
         }
@@ -1511,9 +1511,9 @@ where
             apply(&mut sm, [blank_ent_0::<C>(1, 5)]).await?;
 
             let (applied, mem) = sm.applied_state().await?;
-            assert_eq!(Some(log_id_0::<C>(1, 5)), applied);
+            assert_eq!(Some(EntryOf::<C, ()>::new(log_id_0::<C>(1, 5), ())), applied);
             assert_eq!(
-                StoredMembershipOf::<C>::new(Some(log_id_0::<C>(1, 3)), voters::<C>(btreeset! {1,2})),
+                Some(EntryOf::<C, _>::new(log_id_0::<C>(1, 3), voters::<C>(btreeset! {1,2}))),
                 mem
             );
         }
@@ -1726,7 +1726,7 @@ where
             apply(&mut sm, [entry]).await?;
             let (last_applied, _) = sm.applied_state().await?;
 
-            assert_eq!(last_applied, Some(log_id_0::<C>(0, 0)),);
+            assert_eq!(last_applied.map(|entry| entry.log_id), Some(log_id_0::<C>(0, 0)));
         }
 
         tracing::info!("--- apply membership entry");
@@ -1736,8 +1736,8 @@ where
             apply(&mut sm, [entry]).await?;
             let (last_applied, mem) = sm.applied_state().await?;
 
-            assert_eq!(last_applied, Some(log_id_0::<C>(1, 1)),);
-            assert_eq!(mem.membership(), &voters::<C>(btreeset! {1,2}));
+            assert_eq!(last_applied.map(|entry| entry.log_id), Some(log_id_0::<C>(1, 1)));
+            assert_eq!(mem.unwrap().payload, voters::<C>(btreeset! {1,2}));
         }
 
         Ok(())
@@ -1752,8 +1752,8 @@ where
         apply(&mut sm, entries).await?;
 
         let (last_applied, mem) = sm.applied_state().await?;
-        assert_eq!(last_applied, Some(log_id_0::<C>(1, 1)),);
-        assert_eq!(mem.membership(), &voters::<C>(btreeset! {1,2}));
+        assert_eq!(last_applied.map(|entry| entry.log_id), Some(log_id_0::<C>(1, 1)));
+        assert_eq!(mem.unwrap().payload, voters::<C>(btreeset! {1,2}));
 
         Ok(())
     }
@@ -1776,7 +1776,10 @@ where
         let snapshot_last_log_id = Some(log_id_0::<C>(3, 3));
         let snapshot_last_membership =
             StoredMembershipOf::<C>::new(Some(log_id_0::<C>(1, 2)), voters::<C>(btreeset![1, 2, 3]));
-        let snapshot_applied_state = (snapshot_last_log_id.clone(), snapshot_last_membership.clone());
+        let snapshot_applied_state = (
+            snapshot_last_log_id.clone().map(|log_id| EntryOf::<C, ()>::new(log_id, ())),
+            snapshot_last_membership.clone().try_into_entry(Default::default())?,
+        );
 
         tracing::info!("--- build and get snapshot on leader state machine");
         let ss1 = sm_l.try_create_snapshot_builder(true).await.unwrap().build_snapshot().await?;
