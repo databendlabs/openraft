@@ -201,7 +201,11 @@ fn test_invalid_snapshot_keeps_installed_snapshot() {
                 assert_eq!(io::ErrorKind::InvalidData, err.kind(), "{desc}: {err}");
 
                 let applied = sm.applied_state().await.unwrap();
-                assert_eq!((meta_10.last_log_id, meta_10.last_membership.clone()), applied);
+                assert_eq!(meta_10.last_log_id, applied.last_applied.map(|entry| entry.log_id));
+                assert_eq!(
+                    meta_10.last_membership.clone().try_into_entry(Default::default()).unwrap(),
+                    applied.last_membership
+                );
                 assert_eq!(installed_10, *sm.state_machine.lock().await);
 
                 let current = sm.get_current_snapshot().await.unwrap().unwrap();
@@ -238,7 +242,11 @@ fn test_invalid_snapshot_keeps_installed_snapshot() {
             sm.install_snapshot(&meta_20, data_20.clone()).await.unwrap();
 
             let applied = sm.applied_state().await.unwrap();
-            assert_eq!((meta_20.last_log_id, meta_20.last_membership.clone()), applied);
+            assert_eq!(meta_20.last_log_id, applied.last_applied.map(|entry| entry.log_id));
+            assert_eq!(
+                meta_20.last_membership.clone().try_into_entry(Default::default()).unwrap(),
+                applied.last_membership
+            );
 
             let current = sm.get_current_snapshot().await.unwrap().unwrap();
             assert_eq!(meta_20, current.meta);

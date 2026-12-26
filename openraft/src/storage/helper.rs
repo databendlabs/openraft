@@ -17,6 +17,7 @@ use crate::base::shared_id_generator::SharedIdGenerator;
 use crate::engine::LogIdList;
 use crate::errors::StorageIOResult;
 use crate::raft_state::IOState;
+use crate::storage::AppliedState;
 use crate::storage::RaftLogStorage;
 use crate::storage::RaftStateMachine;
 use crate::storage::log_reader_ext::RaftLogReaderExt;
@@ -115,7 +116,8 @@ where
         let mut last_purged_log_id = st.last_purged_log_id;
         let mut last_log_id = st.last_log_id;
 
-        let (last_applied, _) = self.state_machine.applied_state().await.sto_read_sm()?;
+        let applied = self.state_machine.applied_state().await.sto_read_sm()?;
+        let last_applied = applied.last_applied.map(|entry| entry.log_id);
 
         tracing::info!(
             "get_initial_state: vote: {}, last_purged_log_id: {}, last_applied: {}, committed: {}, last_log_id: {}",
@@ -162,7 +164,8 @@ where
 
         // For transient state machines: install persistent snapshot to restore state efficiently.
         self.restore_from_snapshot(snapshot, last_applied.as_ref()).await?;
-        let (mut last_applied, _) = self.state_machine.applied_state().await.sto_read_sm()?;
+        let applied = self.state_machine.applied_state().await.sto_read_sm()?;
+        let mut last_applied = applied.last_applied.map(|entry| entry.log_id);
 
         // The state machine must have applied every purged log: this node keeps no other copy of
         // them, so neither re-applying logs nor rebuilding the snapshot can bring them back.
@@ -219,7 +222,9 @@ where
             last_applied = committed.clone();
         }
 
-        let mem_state = self.get_membership().await?;
+        let applied = self.state_machine.applied_state().await.sto_read_sm()?;
+        let mem_state = self.membership_from_applied(&applied).await?;
+        let applied_timestamp = applied.last_applied.map(|entry| entry.timestamp).unwrap_or_default();
 
         tracing::info!(
             "load key log ids from ({},{}]",
@@ -263,7 +268,7 @@ where
             snapshot_meta,
 
             // -- volatile fields: they are not persisted.
-            last_seen_timestamp: Default::default(),
+            last_seen_timestamp: applied_timestamp,
             last_leader_contact: None,
             last_inflight_id: 0,
             server_state: Default::default(),
@@ -502,9 +507,21 @@ where
     ///
     /// Thus, a raft node will only need to store at most two recent membership logs.
     pub async fn get_membership(&mut self) -> Result<MembershipStateOf<C>, StorageError<C>> {
-        let (last_applied, sm_mem) = self.state_machine.applied_state().await.sto_read_sm()?;
+        let applied = self.state_machine.applied_state().await.sto_read_sm()?;
+        self.membership_from_applied(&applied).await
+    }
 
-        // The state machine holds the membership of the entries up to `last_applied`.
+    async fn membership_from_applied(
+        &mut self,
+        applied: &AppliedState<C>,
+    ) -> Result<MembershipStateOf<C>, StorageError<C>> {
+        let last_applied = applied.last_applied.as_ref().map(|entry| &entry.log_id);
+        let sm_mem = applied
+            .last_membership
+            .as_ref()
+            .map(|entry| StoredMembershipOf::<C>::new(Some(entry.log_id.clone()), entry.payload.clone()))
+            .unwrap_or_default();
+
         let (prev, last) = self.last_two_memberships_in_log(last_applied.next_index()).await?;
         tracing::debug!(
             "{}: membership_in_sm={:?}, membership_in_log={:?}, {:?}",

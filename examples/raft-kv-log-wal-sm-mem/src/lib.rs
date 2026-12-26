@@ -188,8 +188,8 @@ mod tests {
                 .await
                 .unwrap();
 
-            let (last_applied, _) = state_machine.applied_state().await.unwrap();
-            assert_eq!(Some(committed_log_id), last_applied);
+            let last_applied = state_machine.applied_state().await.unwrap().last_applied;
+            assert_eq!(Some(committed_log_id), last_applied.map(|entry| entry.log_id));
 
             let value = state_machine.get("foo").await;
             let expected = Some(types_kv::VersionedValue {

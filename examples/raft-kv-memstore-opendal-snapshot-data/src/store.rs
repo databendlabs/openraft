@@ -9,6 +9,8 @@ use futures::lock::Mutex;
 use opendal::Operator;
 use openraft::OptionalSend;
 use openraft::RaftSnapshotBuilder;
+use openraft::alias::EntryOf;
+use openraft::storage::AppliedState;
 use openraft::storage::EntryResponder;
 use openraft::storage::RaftStateMachine;
 use serde::Deserialize;
@@ -130,9 +132,14 @@ impl RaftStateMachine<TypeConfig> for Arc<StateMachineStore> {
 
     type SnapshotBuilder = Self;
 
-    async fn applied_state(&mut self) -> Result<(Option<LogId>, StoredMembership), io::Error> {
+    async fn applied_state(&mut self) -> Result<AppliedState<TypeConfig>, io::Error> {
         let state_machine = self.state_machine.lock().await;
-        Ok((state_machine.last_applied, state_machine.last_membership.clone()))
+        let last_applied = state_machine.last_applied.map(|log_id| EntryOf::<TypeConfig, ()>::new(log_id, ()));
+        let last_membership = state_machine.last_membership.clone().try_into_entry(Default::default())?;
+        Ok(AppliedState {
+            last_applied,
+            last_membership,
+        })
     }
 
     #[tracing::instrument(level = "trace", skip(self, entries))]
@@ -370,7 +377,11 @@ mod tests {
                     assert!(err.to_string().contains(path), "{desc}: {err}");
 
                     let applied = sm.applied_state().await.unwrap();
-                    assert_eq!((meta_10.last_log_id, meta_10.last_membership.clone()), applied);
+                    assert_eq!(meta_10.last_log_id, applied.last_applied.map(|entry| entry.log_id));
+                    assert_eq!(
+                        meta_10.last_membership.clone().try_into_entry(Default::default()).unwrap(),
+                        applied.last_membership
+                    );
                     assert_eq!(installed_10, sm.state_machine.lock().await.data);
 
                     let current = sm.get_current_snapshot().await.unwrap().unwrap();
@@ -384,7 +395,11 @@ mod tests {
                 sm.install_snapshot(&meta_20, "at-20".to_string()).await.unwrap();
 
                 let applied = sm.applied_state().await.unwrap();
-                assert_eq!((meta_20.last_log_id, meta_20.last_membership.clone()), applied);
+                assert_eq!(meta_20.last_log_id, applied.last_applied.map(|entry| entry.log_id));
+                assert_eq!(
+                    meta_20.last_membership.clone().try_into_entry(Default::default()).unwrap(),
+                    applied.last_membership
+                );
 
                 let current = sm.get_current_snapshot().await.unwrap().unwrap();
                 assert_eq!(meta_20, current.meta);

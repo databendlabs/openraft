@@ -330,7 +330,10 @@ async fn startup_rejects_vote_behind_snapshot_or_applied_state() -> anyhow::Resu
                 assert!(error.to_string().contains("does not cover recovery log ID"), "{error}");
                 assert_eq!(saved_vote, store.read_vote().await?);
                 assert_eq!(before, store.get_log_state().await?);
-                assert_eq!((!snapshot_only).then_some(applied_log_id), sm.applied_state().await?.0);
+                assert_eq!(
+                    (!snapshot_only).then_some(applied_log_id),
+                    sm.applied_state().await?.last_applied.map(|entry| entry.log_id)
+                );
             }
         }
     }
@@ -357,7 +360,7 @@ async fn startup_rejects_vote_behind_replay_endpoint() -> anyhow::Result<()> {
     {
         let error = StorageHelper::new(&mut store, &mut sm).with_id(0).get_initial_state().await.unwrap_err();
         assert!(error.to_string().contains("does not cover recovery log ID"), "{error}");
-        assert_eq!(None, sm.applied_state().await?.0);
+        assert_eq!(None, sm.applied_state().await?.last_applied);
         assert_eq!(Some(saved_vote), store.read_vote().await?);
     }
     Ok(())

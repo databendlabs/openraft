@@ -25,6 +25,8 @@
 //! [State Machine Component](crate::docs::components::state_machine) documentation
 //! for implementation details and examples.
 
+mod applied_state;
+mod at_log_position;
 mod callback;
 mod helper;
 mod io_completion_kind;
@@ -40,6 +42,8 @@ pub(crate) mod v2;
 #[cfg(test)]
 pub(crate) mod testing;
 
+pub use self::applied_state::AppliedState;
+pub use self::at_log_position::AtLogPosition;
 pub use self::callback::IOFlushed;
 pub use self::callback::LogApplied;
 #[allow(deprecated)]
