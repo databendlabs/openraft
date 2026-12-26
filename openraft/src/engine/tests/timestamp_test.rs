@@ -149,6 +149,7 @@ fn test_leader_reads_the_clock_once_per_batch() -> anyhow::Result<()> {
 
         let want = vec![vec![1_000, 1_001, 1_002]];
         assert_eq!(want, take_appended_timestamps(&mut eng));
+        assert_eq!(1_002, eng.state.last_seen_timestamp);
         assert_eq!(vec![0], clock.lasts(), "one reading of the clock per batch");
     }
 
@@ -281,6 +282,7 @@ fn test_initial_entry_and_blank_entry_of_a_new_leader_are_stamped() -> anyhow::R
         eng.initialize(m1())?;
 
         assert_eq!(vec![vec![500]], take_appended_timestamps(&mut eng));
+        assert_eq!(500, eng.state.last_seen_timestamp);
         assert_eq!(vec![0], clock.lasts());
     }
 
@@ -307,53 +309,48 @@ fn test_initial_entry_and_blank_entry_of_a_new_leader_are_stamped() -> anyhow::R
 }
 
 #[test]
-fn test_follower_raises_last_from_received_entries() -> anyhow::Result<()> {
-    // Each phase reads `last` from the next `now()` call, as the first entry of a batch does. The
-    // clock is set to the expected `last` first, because `LogClock::now()` asserts that `now()`
-    // returns at least `last`.
-    let clock = Clock::at(30);
+fn test_follower_keeps_observed_timestamps_across_truncation() -> anyhow::Result<()> {
     let mut eng = follower_eng();
-    clock.install(&mut eng);
-    let read_last = |eng: &mut Engine<TsConfig>| {
-        eng.log_clock.as_mut().unwrap().now();
-    };
+    assert!(eng.log_clock.is_none());
 
-    tracing::info!("--- re-sent entries that the follower already holds raise last to their last entry");
+    tracing::info!(
+        index = 3,
+        "--- re-sent entries raise the watermark without a timestamp source"
+    );
     {
         let entries = vec![stamped(log_id(1, 1, 2), 20), stamped(log_id(2, 1, 3), 30)];
         eng.append_entries(
             &Vote::new_committed(2, 1),
             LogSegment::new(Some(log_id(1, 1, 1)), entries),
         )?;
-
-        read_last(&mut eng);
-        assert_eq!(vec![30], clock.lasts());
+        assert_eq!(30, eng.state.last_seen_timestamp);
     }
 
-    tracing::info!("--- a new leader replaces entry 3 with a smaller timestamp; last does not decrease");
+    tracing::info!(
+        index = 5,
+        "--- accept a stamped entry followed by an unstamped entry in the same batch"
+    );
     {
-        let entries = vec![stamped(log_id(3, 1, 3), 25)];
+        let entries = vec![
+            stamped(log_id(2, 1, 4), 40),
+            EntryOf::<TsConfig>::new_blank(log_id(2, 1, 5)),
+        ];
         eng.append_entries(
-            &Vote::new_committed(3, 1),
-            LogSegment::new(Some(log_id(1, 1, 2)), entries),
+            &Vote::new_committed(2, 1),
+            LogSegment::new(Some(log_id(2, 1, 3)), entries),
         )?;
-        assert_eq!(Some(&log_id(3, 1, 3)), eng.state.last_log_id(), "entry 3 is replaced");
-
-        read_last(&mut eng);
-        assert_eq!(vec![30, 30], clock.lasts());
+        assert_eq!(40, eng.state.last_seen_timestamp);
     }
 
-    tracing::info!("--- a later batch raises last to the timestamp of its last entry");
+    tracing::info!(index = 4, "--- a new leader replaces the suffix with a lower timestamp");
     {
-        let entries = vec![stamped(log_id(3, 1, 4), 35), stamped(log_id(3, 1, 5), 40)];
+        let entries = vec![stamped(log_id(3, 1, 4), 35)];
         eng.append_entries(
             &Vote::new_committed(3, 1),
-            LogSegment::new(Some(log_id(3, 1, 3)), entries),
+            LogSegment::new(Some(log_id(2, 1, 3)), entries),
         )?;
-
-        clock.set(40);
-        read_last(&mut eng);
-        assert_eq!(vec![30, 30, 40], clock.lasts());
+        assert_eq!(Some(&log_id(3, 1, 4)), eng.state.last_log_id());
+        assert_eq!(40, eng.state.last_seen_timestamp);
     }
 
     Ok(())
@@ -362,52 +359,13 @@ fn test_follower_raises_last_from_received_entries() -> anyhow::Result<()> {
 #[test]
 fn test_without_a_source_entries_carry_no_timestamp() -> anyhow::Result<()> {
     let mut eng = leader_eng();
+    eng.state.observe_timestamp(&500);
 
     eng.try_leader_handler()?.leader_append_entries([EntryPayload::Normal(1), EntryPayload::Blank]);
 
     assert_eq!(vec![vec![0, 0]], take_appended_timestamps(&mut eng));
+    assert_eq!(500, eng.state.last_seen_timestamp);
     Ok(())
-}
-
-/// A source that reads a clock that stays at `time`, and returns at least `last`, as a correct
-/// wall-clock source does. It records the `last` of each `now()` call.
-#[derive(Clone, Default)]
-struct MaxClock {
-    time: u64,
-    lasts: Arc<Mutex<Vec<u64>>>,
-}
-
-impl MaxClock {
-    fn at(time: u64) -> Self {
-        Self {
-            time,
-            lasts: Arc::default(),
-        }
-    }
-
-    fn lasts(&self) -> Vec<u64> {
-        self.lasts.lock().unwrap().clone()
-    }
-
-    fn install(&self, eng: &mut Engine<TsConfig>) {
-        eng.log_clock = Some(LogClock::new(self.clone()));
-    }
-}
-
-impl TimestampSource<u64> for MaxClock {
-    fn now(&mut self, last: &u64) -> u64 {
-        self.lasts.lock().unwrap().push(*last);
-        self.time.max(*last)
-    }
-
-    fn next(&mut self, prev: &u64) -> u64 {
-        prev + 1
-    }
-}
-
-/// Return the timestamp of the first entry of a batch, as a leader stamps it.
-fn stamp_one(eng: &mut Engine<TsConfig>) -> u64 {
-    eng.log_clock.as_mut().unwrap().now()
 }
 
 /// The metadata of a snapshot that includes the log up to `last_log_id`.
@@ -427,39 +385,36 @@ fn install_snapshot(eng: &mut Engine<TsConfig>, meta: SnapshotMetaOf<TsConfig>) 
 }
 
 #[test]
-fn test_installing_a_snapshot_raises_last() -> anyhow::Result<()> {
-    let clock = MaxClock::at(1_000);
+fn test_installing_a_snapshot_raises_last() {
     let mut eng = follower_eng();
-    clock.install(&mut eng);
 
-    tracing::info!("--- a snapshot that includes index 3 at 5,000 raises last, though the clock is at 1,000");
+    tracing::info!(
+        index = 3,
+        "--- a snapshot raises the watermark without a timestamp source"
+    );
     {
         install_snapshot(&mut eng, snapshot_meta(log_id(2, 1, 3), 5_000));
         assert_eq!(Some(&log_id(2, 1, 3)), eng.state.snapshot_last_log_id(), "installed");
-
-        assert_eq!(5_000, stamp_one(&mut eng));
+        assert_eq!(5_000, eng.state.last_seen_timestamp);
     }
 
-    tracing::info!("--- later snapshots without a timestamp, or with a lower one, leave last as it is");
+    tracing::info!(
+        index = 7,
+        "--- later snapshots without a timestamp or with a lower one leave the watermark unchanged"
+    );
     {
         install_snapshot(&mut eng, snapshot_meta(log_id(2, 1, 5), 0));
         install_snapshot(&mut eng, snapshot_meta(log_id(2, 1, 7), 4_000));
         assert_eq!(Some(&log_id(2, 1, 7)), eng.state.snapshot_last_log_id(), "installed");
-
-        assert_eq!(5_000, stamp_one(&mut eng));
+        assert_eq!(5_000, eng.state.last_seen_timestamp);
     }
-
-    assert_eq!(vec![5_000, 5_000], clock.lasts());
-    Ok(())
 }
 
 #[test]
 #[cfg(debug_assertions)]
 #[should_panic(expected = "has timestamp 40, less than 50 of the entry before it")]
 fn test_a_received_batch_whose_timestamps_decrease_panics_in_debug_builds() {
-    let clock = Clock::at(0);
     let mut eng = follower_eng();
-    clock.install(&mut eng);
 
     let entries = vec![stamped(log_id(2, 1, 4), 50), stamped(log_id(2, 1, 5), 40)];
     let segment = LogSegment::new(Some(log_id(2, 1, 3)), entries);
@@ -469,9 +424,7 @@ fn test_a_received_batch_whose_timestamps_decrease_panics_in_debug_builds() {
 #[test]
 #[cfg(not(debug_assertions))]
 fn test_a_received_batch_whose_timestamps_decrease_is_accepted_in_release_builds() -> anyhow::Result<()> {
-    let clock = Clock::at(0);
     let mut eng = follower_eng();
-    clock.install(&mut eng);
 
     let entries = vec![stamped(log_id(2, 1, 4), 50), stamped(log_id(2, 1, 5), 40)];
     eng.append_entries(
@@ -485,9 +438,7 @@ fn test_a_received_batch_whose_timestamps_decrease_is_accepted_in_release_builds
 
 #[test]
 fn test_an_entry_without_a_timestamp_ends_the_order_check() -> anyhow::Result<()> {
-    let clock = Clock::at(0);
     let mut eng = follower_eng();
-    clock.install(&mut eng);
 
     tracing::info!("--- entry 5 has no timestamp, so entry 6 below entry 4 is accepted in every build");
     {
@@ -502,17 +453,8 @@ fn test_an_entry_without_a_timestamp_ends_the_order_check() -> anyhow::Result<()
         )?;
 
         assert_eq!(Some(&log_id(3, 1, 6)), eng.state.last_log_id());
+        assert_eq!(50, eng.state.last_seen_timestamp);
     }
 
     Ok(())
-}
-
-/// `Debug` of a log clock shows the last timestamp it gave out.
-#[test]
-fn test_log_clock_debug_shows_the_last_timestamp() {
-    let mut clock = LogClock::<TsConfig>::new(Clock::at(5));
-    assert_eq!("LogClock { last: 0, .. }", format!("{:?}", clock));
-
-    clock.now();
-    assert_eq!("LogClock { last: 5, .. }", format!("{:?}", clock));
 }

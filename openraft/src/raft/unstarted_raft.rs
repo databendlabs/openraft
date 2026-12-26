@@ -86,8 +86,8 @@ where
     /// and [`TimestampSource::next()`] of the previous timestamp for each later entry: client
     /// writes, membership changes and the blank entry of a new leader. It stores each result in
     /// [`Entry::timestamp`](crate::impls::Entry::timestamp). `now()` receives the greatest timestamp
-    /// this node knows of in its log and must not return less, so a new leader whose clock is
-    /// behind continues from the time of the previous leader.
+    /// this node has observed and must not return less, so a new leader whose clock is behind
+    /// continues from the time of the previous leader.
     ///
     /// A second call replaces the source. A node that [`Raft::new()`] starts has no source, and
     /// its entries carry no timestamp. To start stamping on a running cluster, whose log store,

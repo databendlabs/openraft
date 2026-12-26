@@ -81,6 +81,7 @@ where
             return false;
         }
 
+        self.state.observe_timestamp(&meta.last_timestamp);
         self.state.snapshot_meta = meta;
 
         true

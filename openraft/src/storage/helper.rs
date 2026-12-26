@@ -263,6 +263,7 @@ where
             snapshot_meta,
 
             // -- volatile fields: they are not persisted.
+            last_seen_timestamp: Default::default(),
             last_leader_contact: None,
             last_inflight_id: 0,
             server_state: Default::default(),

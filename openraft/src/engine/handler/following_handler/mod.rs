@@ -11,7 +11,6 @@ use crate::engine::Command;
 use crate::engine::Condition;
 use crate::engine::EngineConfig;
 use crate::engine::EngineOutput;
-use crate::engine::LogClock;
 use crate::engine::handler::log_handler::LogHandler;
 use crate::engine::handler::server_state_handler::ServerStateHandler;
 use crate::engine::handler::snapshot_handler::SnapshotHandler;
@@ -28,6 +27,8 @@ use crate::type_config::alias::EntryOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::SmSnapshotOf;
 use crate::type_config::alias::StoredMembershipOf;
+#[cfg(debug_assertions)]
+use crate::type_config::alias::TimestampOf;
 use crate::vote::raft_vote::RaftVoteExt;
 
 #[cfg(test)]
@@ -58,7 +59,6 @@ where
     pub(crate) config: &'x mut EngineConfig<C>,
     pub(crate) state: &'x mut RaftState<C>,
     pub(crate) output: &'x mut EngineOutput<C, SM>,
-    pub(crate) log_clock: &'x mut Option<LogClock<C>>,
 }
 
 impl<C, SM> FollowingHandler<'_, C, SM>
@@ -83,15 +83,13 @@ where
             debug_assert!(first_ent.index() == prev_log_id.next_index());
         }
 
-        if let Some(log_clock) = self.log_clock.as_mut() {
-            LogClock::<C>::assert_ascending(&entries);
+        #[cfg(debug_assertions)]
+        Self::assert_ascending_timestamps(&entries);
 
-            // Timestamps do not decrease in log order, so the last entry carries the newest.
-            // `observe()` keeps the greater of it and `last`, so a batch this node already holds
-            // lowers nothing.
-            if let Some(last_entry) = entries.last() {
-                log_clock.observe(&last_entry.timestamp);
-            }
+        // The last entry may be unstamped. Observe the whole batch, including entries this node
+        // already holds.
+        for entry in &entries {
+            self.state.observe_timestamp(&entry.timestamp);
         }
 
         let last_log_id = entries.last().map(|ent| ent.log_id());
@@ -127,6 +125,24 @@ where
                 when: condition,
                 io_id: to_submit,
             });
+        }
+    }
+
+    /// Reject decreasing timestamps between adjacent stamped entries in debug builds.
+    #[cfg(debug_assertions)]
+    fn assert_ascending_timestamps(entries: &[EntryOf<C>]) {
+        let unset = TimestampOf::<C>::default();
+        for pair in entries.windows(2) {
+            let prev = &pair[0].timestamp;
+            let timestamp = &pair[1].timestamp;
+            if *prev == unset || *timestamp == unset {
+                continue;
+            }
+            assert!(
+                timestamp >= prev,
+                "received entry {} has timestamp {timestamp}, less than {prev} of the entry before it",
+                pair[1].log_id()
+            );
         }
     }
 
@@ -344,11 +360,6 @@ where
         let updated = snap_handler.update_snapshot(meta.clone());
         if !updated {
             return None;
-        }
-
-        // The snapshot covers entries that this node may never have received.
-        if let Some(log_clock) = self.log_clock.as_mut() {
-            log_clock.observe(&meta.last_timestamp);
         }
 
         let local = self.state.get_log_id(snap_last_log_id.index());

@@ -1,3 +1,4 @@
+use std::any::TypeId;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fmt;
@@ -82,6 +83,7 @@ use crate::errors::PreconditionFailed;
 use crate::errors::StorageIOResult;
 use crate::errors::Timeout;
 use crate::errors::UncommittedLeaderLog;
+use crate::impls::NoTimestamp;
 use crate::impls::ProgressResponder;
 use crate::log_id::option_raft_log_id_ext::OptionRaftLogIdExt;
 use crate::membership::RaftMembershipExt;
@@ -450,17 +452,15 @@ where
         self.runtime_loop().await
     }
 
-    /// Raise the log clock's `last` to the greatest timestamp this node holds: that of its
-    /// snapshot, which covers entries that may be purged from the log, or that of its last log
-    /// entry.
-    ///
-    /// It runs before `Engine::startup()`, which may make this node a leader that stamps its blank
-    /// entry at once. Without a timestamp source, it reads nothing.
+    /// Raise the watermark from the snapshot and the last log entry before startup can stamp an
+    /// entry. Configs without timestamps skip the log read.
     async fn observe_last_timestamp(&mut self) -> Result<(), StorageError<C>> {
-        let Some(log_clock) = self.engine.log_clock.as_mut() else {
+        if TypeId::of::<C::Timestamp>() == TypeId::of::<NoTimestamp>() {
             return Ok(());
-        };
-        log_clock.observe(&self.engine.state.snapshot_meta.last_timestamp);
+        }
+
+        let snapshot_timestamp = self.engine.state.snapshot_meta.last_timestamp.clone();
+        self.engine.state.observe_timestamp(&snapshot_timestamp);
 
         let Some(last_log_id) = self.engine.state.last_log_id() else {
             return Ok(());
@@ -470,7 +470,7 @@ where
         // A log purged up to its last entry holds no entry at `index`; the snapshot includes it.
         let mut log_reader = self.log_store.get_log_reader().await;
         if let Some(entry) = log_reader.try_get_log_entry(index).await? {
-            log_clock.observe(&entry.timestamp);
+            self.engine.state.observe_timestamp(&entry.timestamp);
         }
         Ok(())
     }

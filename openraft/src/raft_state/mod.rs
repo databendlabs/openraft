@@ -38,12 +38,14 @@ use crate::type_config::alias::InstantOf;
 use crate::type_config::alias::LogIdOf;
 use crate::type_config::alias::MembershipStateOf;
 use crate::type_config::alias::TermOf;
+use crate::type_config::alias::TimestampOf;
 use crate::type_config::alias::VoteOf;
 use crate::vote::RaftLeaderId;
 use crate::vote::RaftVote;
 use crate::vote::raft_vote::RaftVoteExt;
 
 /// A struct used to represent the raft state which a Raft node needs.
+#[since(version = "0.10.3", change = "keeps the greatest observed log timestamp")]
 #[derive(Clone, Debug)]
 #[derive(PartialEq, Eq)]
 pub struct RaftState<C>
@@ -64,6 +66,9 @@ where C: RaftTypeConfig
     // --
     // -- volatile fields: they are not persisted.
     // --
+    /// The greatest timestamp this node has observed, even if it later truncates the entry.
+    pub(crate) last_seen_timestamp: TimestampOf<C>,
+
     pub(crate) last_leader_contact: Option<InstantOf<C>>,
 
     pub(crate) last_inflight_id: u64,
@@ -167,12 +172,20 @@ where C: RaftTypeConfig
             log_ids: LogIdList::default(),
             membership_state: MembershipState::default(),
             snapshot_meta: SnapshotMetaOf::<C>::default(),
+            last_seen_timestamp: TimestampOf::<C>::default(),
             last_leader_contact: None,
             last_inflight_id: 0,
             server_state: ServerState::default(),
             io_state: Valid::new(IOState::default()),
             purge_upto: None,
             progress_id_gen: Default::default(),
+        }
+    }
+
+    /// Raise the watermark without forgetting timestamps from a truncated log suffix.
+    pub(crate) fn observe_timestamp(&mut self, timestamp: &TimestampOf<C>) {
+        if *timestamp > self.last_seen_timestamp {
+            self.last_seen_timestamp = timestamp.clone();
         }
     }
 
