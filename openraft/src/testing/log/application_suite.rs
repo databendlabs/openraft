@@ -10,14 +10,13 @@ use crate::RaftTypeConfig;
 use crate::impls::ProgressResponder;
 use crate::raft::ClientWriteResult;
 use crate::raft::responder::core_responder::CoreResponder;
+use crate::storage::AppliedState;
 use crate::storage::RaftLogStorage;
 use crate::storage::RaftStateMachine;
 use crate::storage::v2::entry_responder::EntryResponderBuilder;
 use crate::testing::log::ApplicationStoreBuilder;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::EntryOf;
-use crate::type_config::alias::LogIdOf;
-use crate::type_config::alias::StoredMembershipOf;
 
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -116,17 +115,28 @@ fn split_uneven<E>(entries: Vec<E>) -> Vec<Vec<E>> {
     batches
 }
 
-fn expected_applied<C>(entries: &[EntryOf<C>]) -> (Option<LogIdOf<C>>, StoredMembershipOf<C>)
+fn expected_applied<C>(entries: &[EntryOf<C>]) -> AppliedState<C>
 where C: RaftTypeConfig {
-    let mut membership = StoredMembershipOf::<C>::default();
+    let mut timestamp = C::Timestamp::default();
+    let mut membership = None;
     for entry in entries {
-        let Some(value) = entry.get_membership() else {
-            continue;
-        };
-        membership = StoredMembershipOf::<C>::new(Some(entry.log_id()), value);
+        if timestamp < entry.timestamp {
+            timestamp = entry.timestamp.clone();
+        }
+        if let Some(payload) = entry.get_membership() {
+            membership = Some(EntryOf::<C, _> {
+                log_id: entry.log_id(),
+                payload,
+                timestamp: entry.timestamp.clone(),
+            });
+        }
     }
-    let last_log_id = entries.last().map(EntryOf::<C>::log_id);
-    (last_log_id, membership)
+    let last_applied = entries.last().map(|entry| EntryOf::<C, ()> {
+        log_id: entry.log_id(),
+        payload: (),
+        timestamp,
+    });
+    (last_applied, membership)
 }
 
 fn storage_error<C>(error: crate::StorageError<C>) -> io::Error

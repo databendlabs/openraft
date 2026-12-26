@@ -207,7 +207,7 @@ The "Return value" column shows the value a method returns on success. Each meth
 
 | Kind       | [`RaftStateMachine`] method       | Return value                               | Description                                          |
 |------------|-----------------------------------|--------------------------------------------|------------------------------------------------------|
-| SM:        | [`applied_state()`]               | `Option<`[`LogId`]`>`, [`StoredMembership`] | get last applied log id, `None` if nothing applied, and last applied membership |
+| SM:        | [`applied_state()`]               | [`AppliedState`]                          | get the applied log position and watermark, and the last membership with its own timestamp |
 | SM:        | [`apply()`]                       | ()                                         | apply logs, send their responses                     |
 | Snapshot:  | [`install_snapshot()`]            | ()                                         | install snapshot                                     |
 | Snapshot:  | [`get_current_snapshot()`]        | `Option<`[`Snapshot`]`>`                   | get current snapshot, `None` if there is none        |
@@ -846,7 +846,7 @@ library suite does not verify application storage or network adapters.
 
 [`LogId`]:                              `crate::LogId`
 [`Membership`]:                         `crate::Membership`
-[`StoredMembership`]:                   `crate::StoredMembership`
+[`AppliedState`]:                       `crate::storage::AppliedState`
 [`ChangeMembers`]:                      `crate::impls::ChangeMembers`
 [`openraft-membership docs`]:           https://github.com/databendlabs/openraft/blob/main/membership/src/docs.md
 [`raft-kv-memstore-weighted-membership`]: https://github.com/databendlabs/openraft/tree/main/examples/raft-kv-memstore-weighted-membership

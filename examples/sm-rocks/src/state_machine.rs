@@ -15,11 +15,12 @@ use futures::TryStreamExt;
 use openraft::EntryPayload;
 use openraft::OptionalSend;
 use openraft::RaftTypeConfig;
+use openraft::alias::EntryOf;
 use openraft::alias::EntryPayloadOf;
-use openraft::alias::LogIdOf;
 use openraft::alias::SnapshotMetaOf;
 use openraft::alias::SnapshotOf;
 use openraft::alias::StoredMembershipOf;
+use openraft::storage::AppliedState;
 use openraft::storage::EntryResponder;
 use openraft::storage::RaftStateMachine;
 use openraft::type_config::TypeConfigExt;
@@ -135,9 +136,15 @@ where C: RaftTypeConfig<D = types_kv::Request, R = types_kv::Response, Payload =
 
     type SnapshotBuilder = RocksSnapshotBuilder<C>;
 
-    async fn applied_state(&mut self) -> Result<(Option<LogIdOf<C>>, StoredMembershipOf<C>), io::Error> {
+    async fn applied_state(&mut self) -> Result<AppliedState<C>, io::Error> {
         let meta = self.get_meta()?;
-        Ok((meta.last_log_id, meta.last_membership))
+        let last_applied = meta.last_log_id.map(|log_id| EntryOf::<C, ()> {
+            log_id,
+            payload: (),
+            timestamp: meta.last_timestamp,
+        });
+        let timestamp = read_timestamp::<C>(self.active.db(), "last_membership_timestamp")?;
+        Ok((last_applied, meta.last_membership.try_into_entry(timestamp)?))
     }
 
     async fn apply<Strm>(&mut self, mut entries: Strm) -> Result<(), io::Error>
@@ -146,7 +153,8 @@ where C: RaftTypeConfig<D = types_kv::Request, R = types_kv::Response, Payload =
         let db = self.active.db();
         let mut batch = rocksdb::WriteBatch::default();
         let mut last_applied_log = None;
-        let mut last_membership: Option<StoredMembershipOf<C>> = None;
+        let mut last_timestamp = read_timestamp::<C>(db, "last_timestamp")?;
+        let mut last_membership = None;
         let mut pending_values = BTreeMap::<String, types_kv::VersionedValue>::new();
         let mut responses = Vec::new();
 
@@ -158,6 +166,9 @@ where C: RaftTypeConfig<D = types_kv::Request, R = types_kv::Response, Payload =
             let cf_data = column_family(db, "sm_data")?;
             let version = entry.log_id().index();
             last_applied_log = Some(entry.log_id());
+            if last_timestamp < entry.timestamp {
+                last_timestamp = entry.timestamp.clone();
+            }
 
             let put = match entry.payload {
                 EntryPayload::Blank => None,
@@ -182,7 +193,8 @@ where C: RaftTypeConfig<D = types_kv::Request, R = types_kv::Response, Payload =
                     }
                 },
                 EntryPayload::Membership(ref mem) => {
-                    last_membership = Some(StoredMembershipOf::<C>::new(Some(entry.log_id), mem.clone()));
+                    let membership = StoredMembershipOf::<C>::new(Some(entry.log_id), mem.clone());
+                    last_membership = Some((membership, entry.timestamp));
                     None
                 }
             };
@@ -208,13 +220,20 @@ where C: RaftTypeConfig<D = types_kv::Request, R = types_kv::Response, Payload =
 
         let cf_meta = column_family(db, "sm_meta")?;
 
-        // Add metadata writes to the batch for atomic commit
         if let Some(ref log_id) = last_applied_log {
             batch.put_cf(cf_meta, "last_applied_log", serialize(log_id)?);
+            if last_timestamp != C::Timestamp::default() {
+                batch.put_cf(cf_meta, "last_timestamp", serialize(&last_timestamp)?);
+            }
         }
 
-        if let Some(ref membership) = last_membership {
-            batch.put_cf(cf_meta, "last_membership", serialize(membership)?);
+        if let Some((membership, timestamp)) = last_membership {
+            batch.put_cf(cf_meta, "last_membership", serialize(&membership)?);
+            if timestamp != C::Timestamp::default() {
+                batch.put_cf(cf_meta, "last_membership_timestamp", serialize(&timestamp)?);
+            } else if std::any::TypeId::of::<C::Timestamp>() != std::any::TypeId::of::<openraft::impls::NoTimestamp>() {
+                batch.delete_cf(cf_meta, "last_membership_timestamp");
+            }
         }
 
         // Persist data and metadata atomically before acknowledging the applied entries.
@@ -347,8 +366,18 @@ where C: RaftTypeConfig {
     Ok(SnapshotMetaOf::<C> {
         last_log_id,
         last_membership,
-        last_timestamp: Default::default(),
+        last_timestamp: read_timestamp::<C>(db, "last_timestamp")?,
     })
+}
+
+fn read_timestamp<C>(db: &DB, key: &str) -> io::Result<C::Timestamp>
+where C: RaftTypeConfig {
+    if std::any::TypeId::of::<C::Timestamp>() == std::any::TypeId::of::<openraft::impls::NoTimestamp>() {
+        return Ok(Default::default());
+    }
+    let cf = column_family(db, "sm_meta")?;
+    let bytes = db.get_cf(cf, key).map_err(io::Error::other)?;
+    Ok(bytes.as_deref().map(deserialize).transpose()?.unwrap_or_default())
 }
 
 fn serialize<T>(value: &T) -> io::Result<Vec<u8>>

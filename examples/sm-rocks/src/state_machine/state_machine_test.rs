@@ -10,6 +10,7 @@ use dir_transfer::DirWriter;
 use dir_transfer::recv_dir;
 use dir_transfer::send_dir;
 use futures::stream;
+use openraft::Membership;
 use openraft::RaftSnapshotBuilder;
 use openraft::storage::RaftStateMachine;
 use openraft::type_config::TypeConfigExt;
@@ -288,20 +289,59 @@ fn relative_path_preserves_active_database_for_snapshot() {
 
 #[test]
 fn restart_opens_generation_named_by_current() {
-    TypeConfig::run(async {
+    openraft::declare_raft_types!(Timestamped: D = types_kv::Request, R = types_kv::Response, Timestamp = u64);
+    Timestamped::run(async {
         let base_dir = TempDir::new().unwrap();
-        let mut state_machine = RocksStateMachine::<TypeConfig>::open(base_dir.path()).unwrap();
-        apply_set(&mut state_machine, 1, "key", "value").await;
-        let expected_data = state_data(&state_machine);
-        let expected_meta = state_machine.get_meta().unwrap();
-        let expected_path = active_path(&state_machine);
-        drop(state_machine);
+        let membership = Membership::new_with_defaults(vec![[1].into()], []);
+        let log = |index| openraft::testing::log_id::<Timestamped>(1, 1, index);
 
-        let mut reopened = RocksStateMachine::<TypeConfig>::open(base_dir.path()).unwrap();
-        assert_eq!(expected_path, active_path(&reopened));
-        assert_eq!(expected_data, state_data(&reopened));
-        assert_eq!(expected_meta, reopened.get_meta().unwrap());
-        assert!(reopened.get_current_snapshot().await.unwrap().is_none());
+        tracing::info!(
+            index = 3,
+            "Persist data and membership timestamps followed by an unstamped entry"
+        );
+        let (expected_path, expected_data) = {
+            let mut state_machine = RocksStateMachine::<Timestamped>::open(base_dir.path()).unwrap();
+            let mut config = EntryOf::<Timestamped>::new_membership(log(1), membership.clone());
+            config.timestamp = 10;
+            let mut write = EntryOf::<Timestamped>::new_normal(log(2), types_kv::Request::set("key", "value"));
+            write.timestamp = 20;
+            state_machine.apply(stream::iter([Ok((config, None)), Ok((write, None))])).await.unwrap();
+
+            let tail = EntryOf::<Timestamped>::new_blank(log(3));
+            state_machine.apply(stream::iter([Ok((tail, None))])).await.unwrap();
+            (
+                state_machine.active.db_path().to_path_buf(),
+                state_machine.data().unwrap(),
+            )
+        };
+
+        tracing::info!(
+            index = 3,
+            "Reopen CURRENT and read both timestamps from the durable generation"
+        );
+        {
+            let mut reopened = RocksStateMachine::<Timestamped>::open(base_dir.path()).unwrap();
+            assert_eq!(expected_path, reopened.active.db_path());
+            assert_eq!(expected_data, reopened.data().unwrap());
+            let (applied, last_membership) = reopened.applied_state().await.unwrap();
+            assert_eq!(
+                Some(EntryOf::<Timestamped, ()> {
+                    log_id: log(3),
+                    payload: (),
+                    timestamp: 20
+                }),
+                applied
+            );
+            assert_eq!(
+                Some(EntryOf::<Timestamped, _> {
+                    log_id: log(1),
+                    payload: membership,
+                    timestamp: 10
+                }),
+                last_membership
+            );
+            assert!(reopened.get_current_snapshot().await.unwrap().is_none());
+        }
     });
 }
 

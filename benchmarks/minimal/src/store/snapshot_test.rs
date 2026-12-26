@@ -133,8 +133,12 @@ async fn mismatched_metadata_keeps_the_installed_snapshot() -> anyhow::Result<()
         let err = res.unwrap_err();
         assert_eq!(io::ErrorKind::InvalidData, err.kind(), "{err}");
 
-        let applied = machine.applied_state().await?;
-        assert_eq!((meta_10.last_log_id, meta_10.last_membership.clone()), applied);
+        let (applied, membership) = machine.applied_state().await?;
+        assert_eq!(meta_10.last_log_id, applied.map(|entry| entry.log_id));
+        assert_eq!(
+            meta_10.last_membership.clone().try_into_entry(Default::default())?,
+            membership
+        );
         let current = machine.get_current_snapshot().await?.unwrap();
         assert_eq!(meta_10, current.meta);
         assert_eq!(&data_10, current.snapshot.get_ref());
@@ -153,8 +157,12 @@ async fn mismatched_metadata_keeps_the_installed_snapshot() -> anyhow::Result<()
         let err = res.unwrap_err();
         assert_eq!(io::ErrorKind::InvalidData, err.kind(), "{err}");
 
-        let applied = machine.applied_state().await?;
-        assert_eq!((meta_10.last_log_id, meta_10.last_membership.clone()), applied);
+        let (applied, membership) = machine.applied_state().await?;
+        assert_eq!(meta_10.last_log_id, applied.map(|entry| entry.log_id));
+        assert_eq!(
+            meta_10.last_membership.clone().try_into_entry(Default::default())?,
+            membership
+        );
         let current = machine.get_current_snapshot().await?.unwrap();
         assert_eq!(meta_10, current.meta);
         assert_eq!(&data_10, current.snapshot.get_ref());

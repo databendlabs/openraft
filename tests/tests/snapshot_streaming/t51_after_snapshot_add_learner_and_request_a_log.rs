@@ -44,7 +44,7 @@ async fn after_snapshot_add_learner_and_request_a_log() -> Result<()> {
         assert_eq!(sto.read_vote().await?, Some(Vote::new_committed(1, 0)));
 
         let (last_applied, _) = sm.applied_state().await?;
-        assert_eq!(last_applied, Some(log_id(1, 0, log_index)));
+        assert_eq!(last_applied.map(|entry| entry.log_id), Some(log_id(1, 0, log_index)));
 
         let snap = sm.get_current_snapshot().await?.unwrap();
         assert_eq!(snap.meta.last_log_id, Some(log_id(1, 0, log_index)));
@@ -77,7 +77,7 @@ async fn after_snapshot_add_learner_and_request_a_log() -> Result<()> {
             assert_eq!(sto.read_vote().await?, Some(Vote::new_committed(1, 0)));
 
             let (last_applied, _) = sm.applied_state().await?;
-            assert_eq!(last_applied, Some(log_id(1, 0, log_index)));
+            assert_eq!(last_applied.map(|entry| entry.log_id), Some(log_id(1, 0, log_index)));
 
             let snap = sm.get_current_snapshot().await?.unwrap();
             assert_eq!(snap.meta.last_log_id, Some(log_id(1, 0, snapshot_index)));

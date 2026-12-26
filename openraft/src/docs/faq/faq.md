@@ -587,12 +587,11 @@ use openraft::metrics::Metric;
 # use futures_util::Stream;
 # use openraft::OptionalSend;
 # use openraft::RaftSnapshotBuilder;
+# use openraft::storage::AppliedState;
 # use openraft::storage::EntryResponder;
 # use openraft::storage::RaftStateMachine;
-# use openraft::type_config::alias::LogIdOf;
 # use openraft::type_config::alias::SnapshotMetaOf;
 # use openraft::type_config::alias::SnapshotOf;
-# use openraft::type_config::alias::StoredMembershipOf;
 #
 # openraft::declare_raft_types!(TypeConfig);
 #
@@ -610,9 +609,7 @@ use openraft::metrics::Metric;
 #     type SnapshotData = Cursor<Vec<u8>>;
 #     type SnapshotBuilder = MySnapshotBuilder;
 #
-#     async fn applied_state(
-#         &mut self,
-#     ) -> Result<(Option<LogIdOf<TypeConfig>>, StoredMembershipOf<TypeConfig>), io::Error> {
+#     async fn applied_state(&mut self) -> Result<AppliedState<TypeConfig>, io::Error> {
 #         unimplemented!()
 #     }
 #

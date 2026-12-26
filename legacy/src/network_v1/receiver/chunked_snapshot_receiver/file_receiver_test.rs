@@ -23,6 +23,7 @@ use openraft::raft::AppendResult;
 use openraft::raft::SnapshotResponse;
 use openraft::raft::VoteRequest;
 use openraft::raft::VoteResponse;
+use openraft::storage::AppliedState;
 use openraft::storage::EntryResponder;
 use openraft::storage::IOFlushed;
 use openraft::storage::RaftLogStorage;
@@ -66,12 +67,17 @@ impl RaftStateMachine<C> for FileStateMachine {
     type SnapshotData = File;
     type SnapshotBuilder = Self;
 
-    async fn applied_state(&mut self) -> io::Result<(Option<LogIdOf<C>>, StoredMembershipOf<C>)> {
+    async fn applied_state(&mut self) -> io::Result<AppliedState<C>> {
         let meta = match &self.installed {
             Some((meta, _)) => meta.clone(),
             None => SnapshotMetaOf::<C>::default(),
         };
-        Ok((meta.last_log_id, meta.last_membership))
+        let last_applied = meta.last_log_id.map(|log_id| EntryOf::<C, ()> {
+            log_id,
+            payload: (),
+            timestamp: meta.last_timestamp,
+        });
+        Ok((last_applied, meta.last_membership.try_into_entry(Default::default())?))
     }
 
     async fn apply<S>(&mut self, _entries: S) -> io::Result<()>

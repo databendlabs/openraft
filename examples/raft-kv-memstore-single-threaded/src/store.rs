@@ -13,6 +13,8 @@ use futures::TryStreamExt;
 use openraft::OptionalSend;
 use openraft::RaftLogReader;
 use openraft::RaftSnapshotBuilder;
+use openraft::alias::EntryOf;
+use openraft::storage::AppliedState;
 use openraft::storage::EntryResponder;
 use openraft::storage::RaftLogStorage;
 use openraft::storage::RaftStateMachine;
@@ -162,9 +164,11 @@ impl RaftStateMachine<TypeConfig> for Rc<StateMachineStore> {
 
     type SnapshotBuilder = Self;
 
-    async fn applied_state(&mut self) -> Result<(Option<LogId>, StoredMembership), io::Error> {
+    async fn applied_state(&mut self) -> Result<AppliedState<TypeConfig>, io::Error> {
         let state_machine = self.state_machine.borrow();
-        Ok((state_machine.last_applied, state_machine.last_membership.clone()))
+        let last_applied = state_machine.last_applied.map(|log_id| EntryOf::<TypeConfig, ()>::new(log_id, ()));
+        let membership = state_machine.last_membership.clone().try_into_entry(Default::default())?;
+        Ok((last_applied, membership))
     }
 
     #[tracing::instrument(level = "trace", skip(self, entries))]

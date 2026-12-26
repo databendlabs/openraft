@@ -156,7 +156,7 @@ async fn restarted_leader_continues_from_its_last_entry() -> Result<()> {
     tracing::info!("--- node 0 restarts with a clock at 1 ms, restores its leadership, and stamps its blank entry");
     {
         let clock = Clock::at(1);
-        cluster.restart_with_timestamp_source(0, clock.clone()).await?;
+        cluster.restart(0, Some(clock.clone())).await?;
         cluster.raft(0).wait(timeout()).applied_index(Some(3), "apply the blank entry").await?;
 
         let first_last = clock.lasts().first().cloned();
@@ -166,6 +166,51 @@ async fn restarted_leader_continues_from_its_last_entry() -> Result<()> {
             "the timestamp of entry 2 is the first last"
         );
         assert_eq!(Some(1_000_000), applied_timestamps(&cluster, 0).last().cloned());
+    }
+
+    Ok(())
+}
+
+/// A persisted applied watermark survives an unstamped tail and a restart.
+#[tracing::instrument]
+#[test_harness::test(harness = ut_harness)]
+async fn restarted_leader_recovers_the_applied_watermark() -> Result<()> {
+    let membership = Membership::new_with_defaults(vec![btreeset! {0}], []);
+    let config = Config {
+        enable_leader_restore: Some(true),
+        ..cluster_config(SnapshotPolicy::Never)
+    };
+    let sources = btreemap! {0 => Clock::at(1_000_000)};
+    let cluster = TestCluster::<TypeConfig>::start_with_timestamp_sources(config, membership, sources).await?;
+
+    tracing::info!(index = 1, "--- elect node 0 and apply its stamped blank entry");
+    {
+        let raft = cluster.raft(0);
+        raft.trigger().elect(false).await?;
+        raft.wait(timeout()).applied_index(Some(1), "apply stamped blank").await?;
+        assert_eq!(Some(&1_000_000), applied_timestamps(&cluster, 0).last());
+    }
+
+    tracing::info!(
+        index = 2,
+        "--- restart without a source so the last applied entry is unstamped"
+    );
+    {
+        cluster.restart::<Clock>(0, None).await?;
+        cluster.raft(0).wait(timeout()).applied_index(Some(2), "apply unstamped blank").await?;
+        assert_eq!(Some(&0), applied_timestamps(&cluster, 0).last());
+    }
+
+    tracing::info!(
+        index = 3,
+        "--- restart with a behind clock and recover the applied prefix time"
+    );
+    {
+        let clock = Clock::at(1);
+        cluster.restart(0, Some(clock.clone())).await?;
+        cluster.raft(0).wait(timeout()).applied_index(Some(3), "apply recovered blank").await?;
+        assert_eq!(Some(&1_000_000), clock.lasts().first());
+        assert_eq!(Some(&1_000_000), applied_timestamps(&cluster, 0).last());
     }
 
     Ok(())

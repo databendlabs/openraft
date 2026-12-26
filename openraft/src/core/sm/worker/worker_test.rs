@@ -36,6 +36,7 @@ use crate::engine::testing::run_paused;
 use crate::impls::OneshotResponder;
 use crate::raft::ClientWriteResult;
 use crate::raft::responder::core_responder::CoreResponder;
+use crate::storage::AppliedState;
 use crate::storage::EntryResponder;
 use crate::storage::IOCompletionReceiver;
 use crate::storage::IOCompletionSender;
@@ -49,7 +50,6 @@ use crate::type_config::alias::OneshotReceiverOf;
 use crate::type_config::alias::OneshotSenderOf;
 use crate::type_config::alias::SnapshotMetaOf;
 use crate::type_config::alias::SnapshotOf;
-use crate::type_config::alias::StoredMembershipOf;
 
 type Events = Arc<Mutex<Vec<String>>>;
 
@@ -125,8 +125,8 @@ impl RaftStateMachine<UTConfig> for RecordingStateMachine {
     type SnapshotData = ();
     type SnapshotBuilder = ();
 
-    async fn applied_state(&mut self) -> Result<(Option<LogIdOf<UTConfig>>, StoredMembershipOf<UTConfig>), io::Error> {
-        Ok((None, StoredMembershipOf::<UTConfig>::default()))
+    async fn applied_state(&mut self) -> Result<AppliedState<UTConfig>, io::Error> {
+        Ok((None, None))
     }
 
     async fn apply<Strm>(&mut self, mut entries: Strm) -> Result<(), io::Error>
@@ -1525,8 +1525,8 @@ impl RaftStateMachine<UTConfig> for EarlyReturnStateMachine {
     type SnapshotData = ();
     type SnapshotBuilder = ();
 
-    async fn applied_state(&mut self) -> Result<(Option<LogIdOf<UTConfig>>, StoredMembershipOf<UTConfig>), io::Error> {
-        Ok((None, StoredMembershipOf::<UTConfig>::default()))
+    async fn applied_state(&mut self) -> Result<AppliedState<UTConfig>, io::Error> {
+        Ok((None, None))
     }
 
     async fn apply<Strm>(&mut self, mut entries: Strm) -> Result<(), io::Error>

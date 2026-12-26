@@ -309,9 +309,11 @@ fn test_install_snapshot_metadata() {
             *source.state_machine.borrow_mut() = state_at(1, 1, "old");
             let snapshot = source.build_snapshot().await.unwrap();
             target.install_snapshot(&snapshot.meta, snapshot.snapshot.clone()).await.unwrap();
+            let (last_applied, membership) = target.applied_state().await.unwrap();
+            assert_eq!(snapshot.meta.last_log_id, last_applied.map(|entry| entry.log_id));
             assert_eq!(
-                (snapshot.meta.last_log_id, snapshot.meta.last_membership.clone()),
-                target.applied_state().await.unwrap()
+                snapshot.meta.last_membership.clone().try_into_entry(Default::default()).unwrap(),
+                membership
             );
             assert_eq!("old", target.state_machine.borrow().data["key"]);
             snapshot
@@ -343,9 +345,11 @@ fn test_install_snapshot_metadata() {
                     result.expect_err(field).kind(),
                     "mismatched {field}"
                 );
+                let (last_applied, membership) = target.applied_state().await.unwrap();
+                assert_eq!(previous.meta.last_log_id, last_applied.map(|entry| entry.log_id));
                 assert_eq!(
-                    (previous.meta.last_log_id, previous.meta.last_membership.clone()),
-                    target.applied_state().await.unwrap()
+                    previous.meta.last_membership.clone().try_into_entry(Default::default()).unwrap(),
+                    membership
                 );
                 assert_eq!("old", target.state_machine.borrow().data["key"]);
                 let current = target.get_current_snapshot().await.unwrap().unwrap();

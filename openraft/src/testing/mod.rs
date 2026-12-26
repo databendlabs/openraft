@@ -30,6 +30,7 @@
 //! # use openraft::OptionalSend;
 //! # use openraft::RaftLogReader;
 //! # use openraft::RaftSnapshotBuilder;
+//! # use openraft::storage::AppliedState;
 //! # use openraft::storage::EntryResponder;
 //! # use openraft::storage::IOFlushed;
 //! # use openraft::storage::LogState;
@@ -39,7 +40,6 @@
 //! # use openraft::type_config::alias::LogIdOf;
 //! # use openraft::type_config::alias::SnapshotMetaOf;
 //! # use openraft::type_config::alias::SnapshotOf;
-//! # use openraft::type_config::alias::StoredMembershipOf;
 //! # use openraft::type_config::alias::VoteOf;
 //! #
 //! # openraft::declare_raft_types!(pub TypeConfig);
@@ -97,9 +97,7 @@
 //! #     type SnapshotData = ();
 //! #     type SnapshotBuilder = Self;
 //! #
-//! #     async fn applied_state(
-//! #         &mut self,
-//! #     ) -> Result<(Option<LogIdOf<TypeConfig>>, StoredMembershipOf<TypeConfig>), io::Error> {
+//! #     async fn applied_state(&mut self) -> Result<AppliedState<TypeConfig>, io::Error> {
 //! #         unimplemented!()
 //! #     }
 //! #
