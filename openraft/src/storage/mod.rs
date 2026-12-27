@@ -19,7 +19,8 @@
 //!
 //! Applications implement [`RaftLogStorage`] and [`RaftStateMachine`] to provide
 //! persistence for Raft. These implementations are passed to [`Raft::new()`](crate::Raft::new)
-//! to create a Raft node.
+//! to create a Raft node. A log store can use [`LogTailCache`](crate::impls::LogTailCache) to
+//! serve recent decoded entries without reading them back from storage.
 //!
 //! See the [Getting Started Guide](crate::docs::getting_started) and
 //! [State Machine Component](crate::docs::components::state_machine) documentation

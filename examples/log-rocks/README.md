@@ -17,6 +17,13 @@ This implementation is useful as a durable example, but it does not provide opti
 performance. Benchmark the workload and consider a dedicated append-only storage engine for
 production deployments where log throughput or latency matters.
 
+`RocksLogStore::open_with_tail_cache(path, entries)` opts into `openraft::impls::LogTailCache`,
+a count-bounded cache of decoded entries. Replication and apply use it. A hit clones the
+appended entries, so the entry codec must preserve them across a round trip. Any range the
+cache cannot serve in full goes to RocksDB. `open()` leaves the cache off, and the cache starts
+empty on restart.
+See the [three-node benchmark](../../benchmarks/reports/2026-12-27-rocks-hot-tail-cache/report-full.md).
+
 `RocksLogStore` overrides `entries_stream()` for applications that read the log with it: it
 streams the entries from a RocksDB iterator bounded to the requested range, without collecting
 the range first. Openraft itself reads the entries to apply with `try_get_log_entries()`, one
