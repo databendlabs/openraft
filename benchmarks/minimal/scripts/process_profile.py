@@ -388,6 +388,9 @@ class Cluster:
                    "--benchmark-control-addr", options["control_addr"]]
         if self.args.backend == "rocks" and (self.args.snapshot_logs or self.args.scenario == "snapshot"):
             command += ["--snapshot-logs", str(self.args.snapshot_logs or 16), "--snapshot-keep", "0"]
+        cache_entries = getattr(self.args, "rocks_tail_cache_entries", None)
+        if cache_entries is not None:
+            command += ["--rocks-tail-cache-entries", str(cache_entries)]
         apply_delay = getattr(self.args, "apply_delay_us", 0)
         if apply_delay:
             command += ["--apply-delay-us", str(apply_delay)]
@@ -582,6 +585,12 @@ class Cluster:
             return
         if self.args.scenario == "snapshot":
             self.prepare_snapshot(target, index, event)
+        if self.args.scenario == "restart" and getattr(self.args, "rocks_tail_cache_entries", None) is not None:
+            leader = self.wait(lambda: self.leading(exclude=target), "log replay source")
+            metrics = self.api(leader, "/metrics")
+            event["log_replay"] = {"source": leader, "follower_last_log_before_stop": before["last_log_index"],
+                                   "leader_last_log_before_restart": metrics["last_log_index"],
+                                   "leader_purged_before_restart": (metrics.get("purged") or {}).get("index")}
         self.start(target)
         self.wait(lambda: self.leading(), "leadership after restart")
         if self.args.scenario == "snapshot":
@@ -1243,6 +1252,8 @@ def process_arguments(parser):
     parser.add_argument("--fault-after", type=float, default=1)
     parser.add_argument("--fault-seconds", type=float, default=1)
     parser.add_argument("--snapshot-logs", type=int)
+    parser.add_argument("--rocks-tail-cache-entries", type=int,
+                        help="decoded entries to retain per owned RocksDB node; pass 0 to measure uncached nodes")
     parser.add_argument("--apply-delay-us", type=int, default=0,
                         help="delay every apply() call of each owned WAL node's state machine [default: 0]")
     parser.add_argument("--wal-flush-batch-wait-us", type=int,
@@ -1318,6 +1329,9 @@ def validate_process(args, parser):
         parser.error("snapshot-logs must be in 1..65536")
     if args.scenario == "snapshot" and args.backend != "rocks":
         parser.error("snapshot recovery requires the persistent RocksDB profile")
+    cache_entries = args.rocks_tail_cache_entries
+    if cache_entries is not None and (args.attach or args.backend != "rocks" or cache_entries < 0):
+        parser.error("rocks-tail-cache-entries requires owned RocksDB nodes and a nonnegative value")
     if args.apply_delay_us < 0:
         parser.error("apply-delay-us must be nonnegative")
     if args.apply_delay_us and (args.attach or args.backend != "wal"):
@@ -1528,6 +1542,10 @@ def server_metadata(cluster, report):
         apply_delay = getattr(cluster.args, "apply_delay_us", 0)
         if any(item.get("apply_delay_us", 0) != apply_delay for item in storage.values()):
             raise ValueError("node apply delay differs from --apply-delay-us")
+        cache_entries = getattr(cluster.args, "rocks_tail_cache_entries", None)
+        if cache_entries is not None and any(item.get("rocks_tail_cache_entries") != cache_entries
+                                             for item in storage.values()):
+            raise ValueError("node cache capacity differs from --rocks-tail-cache-entries")
         executable = Path(cluster.commands[1][0])
         report["executable_sha256"] = hashlib.sha256(executable.read_bytes()).hexdigest()
         report["data_dirs"] = {node: data_dir_report(cluster.data_dir(node)) for node in cluster.nodes}
@@ -1567,6 +1585,8 @@ def execute_cluster(cluster, report):
         raise ValueError("read-on-follower must name a configured node")
     server_metadata(cluster, report)
     report["workload"] = workload(cluster)
+    if getattr(cluster.args, "rocks_tail_cache_entries", None) is not None:
+        report["log_cache"] = cluster.read_reports("/benchmark/log_cache")
     runtime_stats(cluster, report)
     write_traces(cluster, report)
     report["application_http"] = cluster.read_reports("/benchmark/stats")

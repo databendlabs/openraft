@@ -2,7 +2,7 @@
 
 ## Summary
 
-- [#2605](https://github.com/databendlabs/openraft/issues/2605) proposes a `HotTailCache` wrapper
+- [#2605](https://github.com/databendlabs/openraft/issues/2605) proposes a log tail cache wrapper
   for `RaftLogStorage` that serves reads of the newest entries from memory, because on a leader
   each entry is read once per follower for replication and once more to apply it. This report
   measures what such a cache saves when every log read costs time, with the cache model that
