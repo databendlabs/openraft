@@ -13,7 +13,6 @@ mod test;
 use std::error::Error;
 use std::fmt::Debug;
 use std::io;
-use std::marker::PhantomData;
 use std::ops::Bound;
 use std::ops::RangeBounds;
 use std::path::Path;
@@ -32,6 +31,9 @@ use openraft::RaftTypeConfig;
 use openraft::alias::EntryOf;
 use openraft::alias::LogIdOf;
 use openraft::alias::VoteOf;
+use openraft::impls::LogTailCache;
+use openraft::impls::LogTailCacheStats;
+use openraft::macros::since;
 use openraft::storage::IOFlushed;
 use openraft::storage::RaftLogStorage;
 use openraft::type_config::TypeConfigExt;
@@ -48,7 +50,7 @@ pub struct RocksLogStore<C>
 where C: RaftTypeConfig
 {
     db: Arc<DB>,
-    _p: PhantomData<C>,
+    tail: Option<Arc<LogTailCache<C>>>,
 }
 
 impl<C> RocksLogStore<C>
@@ -66,6 +68,28 @@ where C: RaftTypeConfig
         Self::new(Arc::new(db))
     }
 
+    /// Open a standalone store and keep up to `entries` newly appended, decoded entries in memory.
+    ///
+    /// Zero disables the cache. The cache starts empty, is shared by all readers, and does not
+    /// change when an append is flushed. Hits still clone each returned entry. The limit counts
+    /// entries, not bytes.
+    #[since(version = "0.10.3")]
+    pub fn open_with_tail_cache<P>(db_path: P, entries: usize) -> Result<Self, io::Error>
+    where
+        P: AsRef<Path>,
+        EntryOf<C>: Clone,
+    {
+        let mut store = Self::open(db_path)?;
+        store.tail = (entries > 0).then(|| Arc::new(LogTailCache::new(entries)));
+        Ok(store)
+    }
+
+    /// Read the cache counters, or `None` when the cache is disabled.
+    #[since(version = "0.10.3")]
+    pub fn tail_cache_stats(&self) -> Option<LogTailCacheStats> {
+        self.tail.as_ref().map(|tail| tail.stats())
+    }
+
     /// Creates a log store on `db`, which must have the `meta` and `logs` column families.
     ///
     /// Earlier versions of `purge()` recorded the purge point and deleted the purged entries in
@@ -75,10 +99,7 @@ where C: RaftTypeConfig
         db.cf_handle("meta").expect("column family `meta` not found");
         db.cf_handle("logs").expect("column family `logs` not found");
 
-        let store = Self {
-            db,
-            _p: Default::default(),
-        };
+        let store = Self { db, tail: None };
         store.delete_purged_entries()?;
         Ok(store)
     }
@@ -149,6 +170,32 @@ where C: RaftTypeConfig
         Ok(())
     }
 
+    fn write_log_batch(&self, batch: WriteBatch) -> io::Result<()> {
+        self.db.write(batch).map_err(|e| io::Error::other(e.to_string()))
+    }
+
+    /// Make the entries readable, without flushing. Move the decoded suffix into the cache when
+    /// enabled so that append does not have to clone it.
+    fn write_entries<I>(&self, entries: I) -> io::Result<()>
+    where I: IntoIterator<Item = EntryOf<C>> {
+        let mut batch = WriteBatch::default();
+        let mut staged = self.tail.as_deref().map(|tail| (tail, tail.stage_append()));
+        for entry in entries {
+            let id = id_to_bin(entry.index());
+            let value = serde_json::to_vec(&entry).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            batch.put_cf(self.cf_logs(), id, value);
+            if let Some((_, staged)) = &mut staged {
+                staged.push(entry);
+            }
+        }
+
+        let write = || self.write_log_batch(batch);
+        match staged {
+            Some((tail, staged)) => tail.append(staged, write),
+            None => write(),
+        }
+    }
+
     /// Reads the entries of `range` lazily, in index order.
     fn range_entries<RB>(&self, range: RB) -> RangeEntries<'_, C, RB>
     where RB: RangeBounds<u64> {
@@ -184,7 +231,17 @@ where C: RaftTypeConfig
         &mut self,
         range: RB,
     ) -> Result<Vec<EntryOf<C>>, io::Error> {
+        if let Some(entries) = self.tail.as_ref().and_then(|tail| tail.try_get(&range)) {
+            return Ok(entries);
+        }
         self.range_entries(range).collect()
+    }
+
+    async fn limited_get_log_entries(&mut self, start: u64, end: u64) -> io::Result<Vec<EntryOf<C>>> {
+        if let Some(entries) = self.tail.as_ref().and_then(|tail| tail.limited_get(start, end)) {
+            return Ok(entries);
+        }
+        self.range_entries(start..end).collect()
     }
 
     /// Streams the entries straight from a RocksDB iterator.
@@ -254,13 +311,7 @@ where C: RaftTypeConfig
 
     async fn append<I>(&mut self, entries: I, callback: IOFlushed<C>) -> Result<(), io::Error>
     where I: IntoIterator<Item = EntryOf<C>> + Send {
-        let mut batch = WriteBatch::default();
-        for entry in entries {
-            let id = id_to_bin(entry.index());
-            let value = serde_json::to_vec(&entry).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            batch.put_cf(self.cf_logs(), id, value);
-        }
-        self.db.write(batch).map_err(|e| io::Error::other(e.to_string()))?;
+        self.write_entries(entries)?;
 
         // Make sure the logs are persisted to disk before invoking the callback.
         //
@@ -297,10 +348,13 @@ where C: RaftTypeConfig
         let mut batch = WriteBatch::default();
         batch.delete_range_cf(self.cf_logs(), id_to_bin(start_index), id_to_bin(u64::MAX));
         batch.delete_cf(self.cf_logs(), id_to_bin(u64::MAX));
-        self.db.write(batch).map_err(|e| io::Error::other(e.to_string()))?;
 
         // Truncating does not need to be persisted.
-        Ok(())
+        let write = || self.write_log_batch(batch);
+        match &self.tail {
+            Some(tail) => tail.truncate_from(start_index, write),
+            None => write(),
+        }
     }
 
     async fn purge(&mut self, log_id: LogIdOf<C>) -> Result<(), io::Error> {
@@ -317,11 +371,14 @@ where C: RaftTypeConfig
         batch.put_cf(self.cf_meta(), <meta::LastPurged as StoreMeta<C>>::KEY, purged);
         batch.delete_range_cf(self.cf_logs(), id_to_bin(0), id_to_bin(index));
         batch.delete_cf(self.cf_logs(), id_to_bin(index));
-        self.db.write(batch).map_err(|e| io::Error::other(e.to_string()))?;
 
         // Purging does not need to be persistent: a crash that loses the batch brings back the
         // entries together with the previous purge point, and Openraft purges them again later.
-        Ok(())
+        let write = || self.write_log_batch(batch);
+        match &self.tail {
+            Some(tail) => tail.purge_through(index, write),
+            None => write(),
+        }
     }
 }
 

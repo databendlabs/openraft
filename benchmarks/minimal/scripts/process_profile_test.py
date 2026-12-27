@@ -455,6 +455,25 @@ class AppendMaxInFlightTest(unittest.TestCase):
                 self.assertIn(message, self.error)
 
 
+class RocksTailCacheTest(unittest.TestCase):
+    parse = NodeDataDirTest.parse
+    node_command = WriteTraceCapacityTest.node_command
+
+    def test_baseline_and_cached_nodes_receive_explicit_capacities(self):
+        for capacity in ("0", "256"):
+            with self.subTest(capacity), tempfile.TemporaryDirectory() as directory:
+                command = self.node_command(Path(directory), "--backend", "rocks", "--rocks-tail-cache-entries", capacity)
+                at = command.index("--rocks-tail-cache-entries")
+                self.assertEqual(capacity, command[at + 1])
+
+    def test_negative_and_non_rocks_capacities_are_rejected(self):
+        for backend, capacity in (("rocks", "-1"), ("wal", "0")):
+            with self.subTest(backend, capacity=capacity), tempfile.TemporaryDirectory() as directory:
+                with self.assertRaises(SystemExit):
+                    self.parse(Path(directory), "--backend", backend, "--rocks-tail-cache-entries", capacity)
+                self.assertIn("requires owned RocksDB nodes and a nonnegative value", self.error)
+
+
 class RustLoadGeneratorTest(unittest.TestCase):
     parse = NodeDataDirTest.parse
 

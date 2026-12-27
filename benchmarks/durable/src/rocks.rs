@@ -9,9 +9,9 @@ use crate::network::Factory;
 
 pub(crate) async fn run(options: &Options, faults: Arc<Faults>) -> std::io::Result<()> {
     let directory = options.data_dir.join("sm");
-    let app = app(options, faults).await?;
+    let (app, log) = app(options, faults).await?;
     let rpc = rocks::network::Server::new(app.raft.clone(), directory).run(options.raft_addr.clone());
-    let http = http(app).run(options.api_addr.clone());
+    let http = http(app, log, options.rocks_tail_cache_entries.unwrap_or_default()).run(options.api_addr.clone());
     tokio::try_join!(http, rpc)?;
     Ok(())
 }
@@ -27,13 +27,16 @@ fn config(options: &Options) -> std::io::Result<openraft::Config> {
     config.validate().map_err(std::io::Error::other)
 }
 
-async fn app(options: &Options, faults: Arc<Faults>) -> std::io::Result<Arc<rocks::app::App>> {
+async fn app(options: &Options, faults: Arc<Faults>) -> std::io::Result<(Arc<rocks::app::App>, rocks::LogStore)> {
     let config = config(options)?;
-    let log = rocks::LogStore::open(options.data_dir.join("log"))?;
+    let log = rocks::LogStore::open_with_tail_cache(
+        options.data_dir.join("log"),
+        options.rocks_tail_cache_entries.unwrap_or_default(),
+    )?;
     let directory = options.data_dir.join("sm");
     let machine = rocks::StateMachineStore::open(&directory)?;
     let network = Factory::new(rocks::network::NetworkFactory::new(), faults);
-    let raft = rocks::Raft::new(options.id, Arc::new(config), network, log, machine)
+    let raft = rocks::Raft::new(options.id, Arc::new(config), network, log.clone(), machine)
         .await
         .map_err(std::io::Error::other)?;
     let app = rocks::app::App::new(
@@ -43,18 +46,42 @@ async fn app(options: &Options, faults: Arc<Faults>) -> std::io::Result<Arc<rock
         raft,
         (),
     );
-    Ok(Arc::new(app))
+    Ok((Arc::new(app), log))
 }
 
-fn http(app: Arc<rocks::app::App>) -> Server<rocks::app::App> {
+fn http(app: Arc<rocks::app::App>, log: rocks::LogStore, cache_entries: usize) -> Server<rocks::app::App> {
     Server::new(app)
         .add_openraft_routes()
         .benchmark_routes(serde_json::json!({"backend":"rocks",
             "durability":"sync_RocksDB_log_and_state_machine_batches", "state_machine":"persistent_RocksDB",
-            "snapshots":"checkpoint", "apply_delay_us":0}))
+            "snapshots":"checkpoint", "apply_delay_us":0, "rocks_tail_cache_entries":cache_entries}))
+        .get("/benchmark/log_cache", move |_| {
+            let reads = log.tail_cache_stats();
+            async move { Ok::<_, String>(serde_json::json!({"reads":reads,"peak_rss_bytes":peak_rss_bytes()})) }
+        })
         .post_fallible("/read", rocks::http_api::read)
         .post_fallible("/linearizable_read", rocks::http_api::linearizable_read)
         .post_fallible("/follower_read", follower_read)
+}
+
+/// The process high-water mark since startup, including RocksDB's own memory.
+fn peak_rss_bytes() -> Option<u64> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+        // SAFETY: `getrusage` initializes `usage` on success.
+        let result = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
+        if result != 0 {
+            return None;
+        }
+        // SAFETY: The call returned success.
+        let rss = unsafe { usage.assume_init() }.ru_maxrss as u64;
+        Some(if cfg!(target_os = "macos") { rss } else { rss * 1024 })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        None
+    }
 }
 
 /// Read `key` as `/read` does, once this node may serve follower reads. A node that is not ready

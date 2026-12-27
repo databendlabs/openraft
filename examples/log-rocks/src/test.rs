@@ -35,8 +35,12 @@ use crate::RocksLogStore;
 use crate::id_to_bin;
 use crate::meta;
 
+mod tail_cache_test;
+
 /// Builds a `RocksLogStore` in a fresh temporary directory, which lives as long as the test.
-struct RocksStoreBuilder {}
+struct RocksStoreBuilder {
+    cache_entries: usize,
+}
 
 impl StoreBuilder<TypeConfig, RocksLogStore<TypeConfig>, Arc<MemStateMachine>, TempDir> for RocksStoreBuilder {
     async fn build(
@@ -44,8 +48,8 @@ impl StoreBuilder<TypeConfig, RocksLogStore<TypeConfig>, Arc<MemStateMachine>, T
     ) -> Result<(TempDir, RocksLogStore<TypeConfig>, Arc<MemStateMachine>), StorageError<TypeConfig>> {
         let temp_dir = TempDir::new().map_err(|e| StorageError::write(TypeConfig::err_from_error(&e)))?;
 
-        let log_store =
-            RocksLogStore::open(temp_dir.path()).map_err(|e| StorageError::write(TypeConfig::err_from_error(&e)))?;
+        let log_store = RocksLogStore::open_with_tail_cache(temp_dir.path(), self.cache_entries)
+            .map_err(|e| StorageError::write(TypeConfig::err_from_error(&e)))?;
 
         let sm = Arc::new(MemStateMachine::new(BlockConfig::default()));
 
@@ -60,14 +64,15 @@ impl StoreBuilder<TypeConfig, RocksLogStore<TypeConfig>, Arc<MemStateMachine>, T
         log_store: RocksLogStore<TypeConfig>,
     ) -> Result<RocksLogStore<TypeConfig>, StorageError<TypeConfig>> {
         drop(log_store);
-        RocksLogStore::open(temp_dir.path()).map_err(|e| StorageError::read(TypeConfig::err_from_error(&e)))
+        RocksLogStore::open_with_tail_cache(temp_dir.path(), self.cache_entries)
+            .map_err(|e| StorageError::read(TypeConfig::err_from_error(&e)))
     }
 }
 
 #[test]
 fn test_rocks_log_store() {
     TypeConfig::run(async {
-        Suite::test_all(RocksStoreBuilder {}).await.unwrap();
+        Suite::test_all(RocksStoreBuilder { cache_entries: 0 }).await.unwrap();
     });
 }
 
