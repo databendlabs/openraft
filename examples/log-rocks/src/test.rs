@@ -35,6 +35,8 @@ use crate::RocksLogStore;
 use crate::id_to_bin;
 use crate::meta;
 
+mod tail_cache_test;
+
 /// Builds a `RocksLogStore` in a fresh temporary directory, which lives as long as the test.
 struct RocksStoreBuilder {}
 

@@ -777,6 +777,14 @@ The WAL profile syncs its log and rebuilds its volatile state machine from retai
 restart. Its snapshots are disabled. RocksDB uses durable logs and persistent state-machine
 transactions; its snapshot scenario installs and restarts from a checkpoint.
 
+With `--backend rocks`, `--rocks-tail-cache-entries` sets the capacity of the `LogTailCache`
+wrapper. Compare 0 with a positive capacity on fresh clusters using the same binary.
+`log_cache` reports the per-process peak RSS and, when
+caching is on, cumulative range hits and misses for `try_get_log_entries()` (apply and other
+reads) and `limited_get_log_entries()` (replication). `--scenario restart` also records the leader
+and follower log indexes around the restart, to check that the follower fell outside the cache.
+A restarted process's counters and peak RSS start over.
+
 The durable node builds with the `runtime-stats` feature by default, and the driver builds it
 with that feature. After the workload, the report's `runtime_stats` holds each node's role, its
 per-entry stage latencies in µs over its last 1,024 log ranges (`Config::log_stage_capacity`),

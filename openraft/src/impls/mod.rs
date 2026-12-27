@@ -10,6 +10,7 @@
 //! - [`Membership`] - Membership with majority quorums
 //! - [`ChangeMembers`] - Default membership edit implementation
 //! - [`LogId`] - Default log identifier
+//! - [`LogTailCache`] - Opt-in log store wrapper that caches decoded entries
 //! - [`Vote`] - Default vote implementation
 //! - [`BasicNode`] - Simple node information with address
 //! - [`NodeInfo`] - Simple node information with Raft address and user-defined data
@@ -31,8 +32,12 @@
 //! Most applications can use these implementations directly without customization.
 
 mod boxed_error_source;
+mod log_tail_cache;
 
 pub use boxed_error_source::BoxedErrorSource;
+pub use log_tail_cache::LogTailCache;
+pub use log_tail_cache::LogTailCacheReader;
+pub use log_tail_cache::LogTailCacheStats;
 use openraft_macros::since;
 #[cfg(feature = "tokio-rt")]
 #[deprecated(since = "0.10.0", note = "use `openraft_rt_tokio::TokioRuntime` directly")]
