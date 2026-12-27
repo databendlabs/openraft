@@ -21,7 +21,6 @@ use raft_kv_rocksdb::StateMachineStore;
 use raft_kv_rocksdb::TypeConfig;
 use raft_kv_rocksdb::example_config;
 use raft_kv_rocksdb::typ::ClientWriteResponse;
-use raft_kv_rocksdb::typ::LogId;
 use raft_kv_rocksdb::typ::Snapshot;
 use tokio::sync::oneshot;
 
