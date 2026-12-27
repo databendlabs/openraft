@@ -19,7 +19,8 @@
 //!
 //! Applications implement [`RaftLogStorage`] and [`RaftStateMachine`] to provide
 //! persistence for Raft. These implementations are passed to [`Raft::new()`](crate::Raft::new)
-//! to create a Raft node.
+//! to create a Raft node. Wrap a log store in [`HotTailCache`] to serve recent decoded entries
+//! without reading them back from storage.
 //!
 //! See the [Getting Started Guide](crate::docs::getting_started) and
 //! [State Machine Component](crate::docs::components::state_machine) documentation
@@ -41,6 +42,8 @@ pub(crate) mod v2;
 
 #[cfg(test)]
 pub(crate) mod testing;
+
+use openraft_macros::since;
 
 pub use self::applied_state::AppliedState;
 pub use self::at_log_position::AtLogPosition;
@@ -67,3 +70,5 @@ pub use self::v2::RaftLogStorage;
 pub use self::v2::RaftLogStorageExt;
 pub use self::v2::RaftSnapshotBuilder;
 pub use self::v2::RaftStateMachine;
+#[since(version = "0.10.3")]
+pub use crate::impls::HotTailCache;

@@ -17,6 +17,17 @@ This implementation is useful as a durable example, but it does not provide opti
 performance. Benchmark the workload and consider a dedicated append-only storage engine for
 production deployments where log throughput or latency matters.
 
+To cache decoded log entries, wrap the store before passing it to `Raft::new`:
+
+```rust,ignore
+let store = RocksLogStore::<TypeConfig>::open(path)?;
+let log = openraft::impls::HotTailCache::new(store, 256);
+```
+
+The cache starts empty and falls back to RocksDB for any range it cannot serve in full.
+Use `RocksLogStore` directly to leave caching off.
+See the [three-node benchmark](../../benchmarks/reports/2026-12-27-rocks-hot-tail-cache/report-full.md).
+
 `RocksLogStore` overrides `entries_stream()` for applications that read the log with it: it
 streams the entries from a RocksDB iterator bounded to the requested range, without collecting
 the range first. Openraft itself reads the entries to apply with `try_get_log_entries()`, one
