@@ -5,7 +5,7 @@ use crate::OptionalSend;
 /// A `Batch` is a collection that can be created from an iterator,
 /// extended with new elements, iterated over, and viewed as a slice.
 /// The default implementation is [`InlineBatch`](`super::InlineBatch`),
-/// backed by `SmallVec<[T; 1]>`.
+/// backed by `SmallVec<T, 1>`.
 ///
 /// # Sequence contract
 ///
