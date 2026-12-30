@@ -396,9 +396,24 @@ where
                 self.log_store.purge(applied.clone()).await.sto_write_logs()?;
                 *last_log_id = Some(applied.clone());
                 *last_purged_log_id = Some(applied.clone());
+            } else {
+                // Shorter log ends with a higher-term uncommitted entry (`last_log_id >= applied`
+                // at a smaller index). Truncate conflicting uncommitted entries and purge through
+                // `applied` so the log store and RaftState remain consistent with `last_applied`.
+                tracing::warn!(
+                    "Recovering shorter incompatible log tail at startup: last_purged_log_id: {}, \
+                     last_log_id: {}, last_applied: {}; truncating after {} and purging through {}",
+                    last_purged_log_id.display(),
+                    last_log_id.display(),
+                    applied,
+                    last_purged_log_id.display(),
+                    applied,
+                );
+                self.log_store.truncate_after(last_purged_log_id.clone()).await.sto_write_logs()?;
+                self.log_store.purge(applied.clone()).await.sto_write_logs()?;
+                *last_purged_log_id = Some(applied.clone());
+                *last_log_id = Some(applied.clone());
             }
-            // Otherwise `last_log_id >= last_applied` at a smaller index; nothing at
-            // `applied.index()` in the log to inspect.
             Ok(())
         } else {
             // `applied.index()` lies inside `(last_purged_log_id, last_log_id]`. Check whether

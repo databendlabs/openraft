@@ -55,9 +55,12 @@ Delete all non-committed logs then install snapshot.
 
 4) Snapshot last log id is after local last log id:
 
-Nothing is truncated before installing snapshot, because there is no local log
-at the snapshot's last index to conflict with; case 3 truncates first. The
-snapshot is installed, then logs are purged up to [`snapshot_meta.last_log_id`].
+There is no local entry at the snapshot's last index. If the local log ends
+with a greater log ID, a shorter uncommitted tail from a higher term, truncate
+all non-committed logs before installing: its log ID outranks the snapshot even
+though its index is smaller. Otherwise nothing is truncated before installing
+snapshot. The snapshot is installed, then logs are purged up to
+[`snapshot_meta.last_log_id`].
 The purge deletes every local log, including the non-committed ones. It waits
 until the snapshot is installed, and the log writes after it wait for the
 purge, so that no hole is left in the log, as section 3 explains.
@@ -76,8 +79,10 @@ To summarize the above four cases:
   installing snapshot.
 - If the local log at the snapshot's last index conflicts: delete all
   non-committed logs, then install snapshot.
-- If there is no local log at the snapshot's last index: install snapshot. The
-  purge that follows the installation deletes all local logs.
+- If there is no local log at the snapshot's last index: install snapshot. If
+  the local log ends with a greater log ID, a shorter higher-term uncommitted
+  tail, truncate all non-committed logs first. The purge that follows the
+  installation deletes all local logs.
 
 In every case, the logs up to [`snapshot_meta.last_log_id`] are purged once the
 snapshot is installed.
@@ -166,13 +171,18 @@ This step is necessary because:
 If this node crashes after installing a snapshot (or persisting state machine
 progress) and before flushing log deletes, [`get_initial_state()`] reconciles
 the log store with `last_applied` at startup similarly to snapshot installation:
-- If the log is shorter than `last_applied`, it purges through `last_applied`.
+- If the log ends before `last_applied.index()` and its last log ID is less
+  than `last_applied`, it purges through `last_applied`.
+- If the log ends before `last_applied.index()` with a greater log ID, a
+  higher-term uncommitted tail, startup truncates after `last_purged_log_id`
+  and purges through `last_applied`.
 - If the log covers `last_applied.index()` and the entry there matches
   `last_applied`, the log is kept.
 - If the entry at `last_applied.index()` is missing or has a different log ID,
   startup truncates after `last_purged_log_id` and purges through `last_applied`
-  before membership discovery. A newer leader can send a snapshot whose last
-  log ID predates entries in the follower's uncommitted tail.
+  before membership discovery. A newer leader can send a snapshot that ends
+  past a shorter local log, whether its uncommitted tail is from an earlier or
+  a later term.
 
 If no persistent snapshot covers the purged `last_applied`, startup rebuilds one
 from the state machine.
