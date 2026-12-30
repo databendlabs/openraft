@@ -5,6 +5,7 @@ mod buffered_receiver;
 mod coalesce;
 mod peekable_receiver;
 mod send_error;
+mod tokio_mpsc;
 mod try_recv_error;
 
 use std::future::Future;
