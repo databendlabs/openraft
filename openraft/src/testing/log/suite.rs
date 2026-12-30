@@ -565,12 +565,18 @@ where
 
         apply(&mut sm, [blank_ent_0::<C>(1, 1), blank_ent_0::<C>(1, 2)]).await?;
 
+        tracing::info!("--- a shorter higher-term log tail is truncated and purged through the applied log");
         let initial = StorageHelper::new(&mut store, &mut sm).with_id(NODE_ID.into()).get_initial_state().await?;
 
         assert_eq!(
-            Some(&log_id_0::<C>(2, 1)),
+            Some(&log_id_0::<C>(1, 2)),
             initial.last_log_id(),
-            "state machine has higher log"
+            "the state machine is ahead by index"
+        );
+        assert_eq!(
+            initial.last_purged_log_id().cloned(),
+            Some(log_id_0::<C>(1, 2)),
+            "the state machine is ahead by index"
         );
         Ok(())
     }

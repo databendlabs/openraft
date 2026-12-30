@@ -294,6 +294,147 @@ async fn snapshot_recovers_newer_uncommitted_tail() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A snapshot can end past a shorter, higher-term uncommitted tail; startup recovers when the
+/// truncation and purge are lost in a crash.
+#[tracing::instrument]
+#[test_harness::test(harness = ut_harness)]
+async fn snapshot_recovers_shorter_higher_term_tail() -> anyhow::Result<()> {
+    let config = Arc::new(
+        Config {
+            enable_tick: false,
+            enable_elect: false,
+            enable_heartbeat: false,
+            ..Default::default()
+        }
+        .validate()?,
+    );
+    let mut router = RaftRouter::new(config.as_ref().clone())?;
+    let (live, mut sm) = router.new_store();
+    let (mut disk, mut source_sm) = router.new_store();
+    let store = UnflushedDeletes {
+        live,
+        disk: disk.clone(),
+        fail_truncate: false,
+    };
+    let raft = MemRaft::new(0, config.clone(), router.clone(), store, sm.clone()).await?;
+
+    let snapshot_log_id = log_id(2, 1, 6);
+    let installing_vote = Vote::new_committed(4, 1);
+
+    tracing::info!("--- append a committed term-1 prefix and a shorter uncommitted term-3 membership tail");
+    {
+        let result = raft
+            .append_entries(AppendEntriesRequest {
+                vote: Vote::new_committed(1, 1),
+                prev_log_id: None,
+                entries: vec![
+                    membership_ent::<TypeConfig>(1, 1, 0, vec![btreeset! {0,1,2}]),
+                    membership_ent::<TypeConfig>(1, 1, 1, vec![btreeset! {0,1,2,3,4}]),
+                ],
+                leader_commit: Some(log_id(1, 1, 1)),
+            })
+            .await?;
+        assert_eq!(Ok(Some(log_id(1, 1, 1))), result);
+        raft.wait(None).applied_index(Some(1), "committed prefix applied").await?;
+
+        let result = raft
+            .append_entries(AppendEntriesRequest {
+                vote: Vote::new_committed(3, 1),
+                prev_log_id: Some(log_id(1, 1, 1)),
+                entries: vec![membership_ent::<TypeConfig>(3, 1, 2, vec![btreeset! {1,2,3,4}])],
+                leader_commit: Some(log_id(1, 1, 1)),
+            })
+            .await?;
+        assert_eq!(Ok(Some(log_id(3, 1, 2))), result);
+    }
+
+    tracing::info!(
+        %snapshot_log_id,
+        %installing_vote,
+        "--- install a snapshot ending past the shorter higher-term tail"
+    );
+    {
+        let entries = [
+            membership_ent::<TypeConfig>(1, 1, 0, vec![btreeset! {0,1,2}]),
+            membership_ent::<TypeConfig>(1, 1, 1, vec![btreeset! {0,1,2,3,4}]),
+            blank_ent::<TypeConfig>(2, 1, 2),
+            blank_ent::<TypeConfig>(2, 1, 3),
+            blank_ent::<TypeConfig>(2, 1, 4),
+            blank_ent::<TypeConfig>(2, 1, 5),
+            blank_ent::<TypeConfig>(2, 1, 6),
+        ];
+        source_sm.apply(stream::iter(entries.map(|e| Ok((e, None))))).await?;
+        let snapshot = source_sm.get_snapshot_builder().await.build_snapshot().await?;
+        assert_eq!(Some(snapshot_log_id), snapshot.meta.last_log_id().cloned());
+        raft.install_full_snapshot(installing_vote, snapshot).await?;
+        raft.shutdown().await?;
+    }
+
+    tracing::info!("--- power failure loses the truncation and purge, keeping the stale tail");
+    {
+        let disk_state = disk.get_log_state().await?;
+        assert_eq!(None, disk_state.last_purged_log_id);
+        assert_eq!(Some(log_id(3, 1, 2)), disk_state.last_log_id);
+        assert_eq!(Some(installing_vote), disk.read_vote().await?);
+        assert_eq!(
+            Some(snapshot_log_id),
+            sm.applied_state().await?.last_applied.map(|entry| entry.log_id)
+        );
+    }
+
+    tracing::info!("--- restart from the surviving snapshot and stale log tail");
+    {
+        let (mut recovery_live, _) = router.new_store();
+        recovery_live.blocking_append(disk.try_get_log_entries(..).await?).await?;
+        recovery_live.save_vote(&installing_vote).await?;
+        let recovered = MemRaft::new(
+            0,
+            config,
+            router.clone(),
+            UnflushedDeletes {
+                live: recovery_live.clone(),
+                disk: disk.clone(),
+                fail_truncate: false,
+            },
+            sm.clone(),
+        )
+        .await;
+        assert!(
+            recovered.is_ok(),
+            "startup must recover a snapshot past a shorter higher-term tail: {recovered:?}"
+        );
+        let recovered = recovered?;
+
+        let live_state = recovery_live.get_log_state().await?;
+        assert_eq!(Some(snapshot_log_id), live_state.last_purged_log_id);
+        assert_eq!(Some(snapshot_log_id), live_state.last_log_id);
+        assert!(recovery_live.try_get_log_entries(..).await?.is_empty());
+
+        recovered.wait(None).applied_index(Some(6), "snapshot applied after restart").await?;
+        let metrics = recovered.metrics().borrow_watched().clone();
+        assert_eq!(Some(snapshot_log_id), metrics.last_applied);
+        assert_eq!(
+            btreeset! {0,1,2,3,4},
+            metrics.membership.last.as_ref().unwrap().payload.voter_ids().collect()
+        );
+
+        tracing::info!("--- accept a new leader entry after the snapshot boundary");
+        let result = recovered
+            .append_entries(AppendEntriesRequest {
+                vote: installing_vote,
+                prev_log_id: Some(snapshot_log_id),
+                entries: vec![blank_ent::<TypeConfig>(4, 1, 7)],
+                leader_commit: Some(log_id(4, 1, 7)),
+            })
+            .await?;
+        assert_eq!(Ok(Some(log_id(4, 1, 7))), result);
+        recovered.wait(None).applied_index(Some(7), "new entry applied after recovery").await?;
+        recovered.shutdown().await?;
+    }
+
+    Ok(())
+}
+
 /// A missing or stale vote must stop recovery before it rewrites either store.
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]

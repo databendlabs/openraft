@@ -678,3 +678,41 @@ fn test_install_snapshot_conflict_at_committed_index() {
         snapshot: (),
     });
 }
+
+#[test]
+fn test_install_snapshot_truncates_shorter_higher_term_uncommitted_log() {
+    // Follower has a shorter uncommitted log ending in a higher term (3, 1, 2) than the
+    // snapshot's last_log_id (2, 1, 6), installed by a newer leader in term 4.
+    let mut eng = Engine::<UTConfig>::testing_default(0);
+    eng.state.enable_validation(false);
+    eng.state.vote.update(
+        UTConfig::<()>::now(),
+        Duration::from_millis(500),
+        Vote::new_committed(4, 1),
+    );
+    eng.state.log_ids = LogIdList::new(None, vec![log_id(1, 1, 0), log_id(1, 1, 1), log_id(3, 1, 2)]);
+    eng.state.apply_progress_mut().accept(log_id(1, 1, 1));
+    eng.state.membership_state = MembershipState::new(
+        Some(Arc::new(AtLogPosition::new(log_id(1, 1, 1), m12()))),
+        Some(Arc::new(AtLogPosition::new(log_id(3, 1, 2), m1234()))),
+    );
+    eng.output.take_commands();
+
+    let snap_id = log_id(2, 1, 6);
+    let cond = eng.following_handler().install_full_snapshot(SnapshotOf::<UTConfig, ()> {
+        meta: snapshot_meta(snap_id, m1234()),
+        snapshot: (),
+    });
+
+    assert_eq!(Some(Condition::Snapshot::<UTConfig> { log_id: snap_id }), cond);
+    assert_eq!(Some(&snap_id), eng.state.last_purged_log_id());
+    assert_eq!(Some(&snap_id), eng.state.last_log_id());
+    assert_eq!(
+        Some(&AtLogPosition::new(log_id(1, 1, 1), m1234())),
+        eng.state.membership_state.committed()
+    );
+    assert_eq!(
+        Some(&AtLogPosition::new(log_id(1, 1, 1), m1234())),
+        eng.state.membership_state.effective()
+    );
+}
