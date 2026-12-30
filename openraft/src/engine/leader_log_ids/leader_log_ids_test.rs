@@ -7,23 +7,6 @@ fn committed_leader_id(term: u64, node_id: u64) -> UtClid {
 }
 
 #[test]
-fn test_single_element() {
-    // [5, 5] is a single element range
-    let range = LeaderLogIds::<UtClid>::new(committed_leader_id(1, 2), 5, 5);
-    assert_eq!(range.len(), 1);
-    assert_eq!(range.get(5), log_id(1, 2, 5));
-}
-
-#[test]
-fn test_multiple_elements() {
-    // [10, 14] is 5 elements
-    let range = LeaderLogIds::<UtClid>::new(committed_leader_id(2, 3), 10, 14);
-    assert_eq!(range.len(), 5);
-    assert_eq!(range.get(10), log_id(2, 3, 10));
-    assert_eq!(range.get(14), log_id(2, 3, 14));
-}
-
-#[test]
 fn test_iterator() {
     // [5, 7] is 3 elements: 5, 6, 7
     let range = LeaderLogIds::<UtClid>::new(committed_leader_id(1, 2), 5, 7);
@@ -96,19 +79,8 @@ fn test_last_ref() {
 }
 
 #[test]
-fn test_ref_at() {
-    let range = LeaderLogIds::<UtClid>::new(committed_leader_id(1, 2), 5, 10);
-
-    assert_eq!(range.ref_at(5).into_log_id(), log_id(1, 2, 5));
-    assert_eq!(range.ref_at(7).into_log_id(), log_id(1, 2, 7));
-    assert_eq!(range.ref_at(10).into_log_id(), log_id(1, 2, 10));
-}
-
-#[test]
 fn test_zero_based_iterator_in_both_directions() {
     let range = LeaderLogIds::<UtClid>::new(committed_leader_id(1, 2), 0, 2);
-    assert_eq!(range.len(), 3);
-
     let ids: Vec<_> = range.clone().into_iter().collect();
     assert_eq!(ids, vec![log_id(1, 2, 0), log_id(1, 2, 1), log_id(1, 2, 2)]);
 
@@ -120,8 +92,6 @@ fn test_zero_based_iterator_in_both_directions() {
 #[test]
 fn test_range_ending_below_u64_max() {
     let range = LeaderLogIds::<UtClid>::new(committed_leader_id(1, 2), u64::MAX - 2, u64::MAX - 1);
-    assert_eq!(range.len(), 2);
-
     let ids: Vec<_> = range.clone().into_iter().collect();
     assert_eq!(ids, vec![log_id(1, 2, u64::MAX - 2), log_id(1, 2, u64::MAX - 1)]);
 
@@ -130,21 +100,8 @@ fn test_range_ending_below_u64_max() {
 }
 
 #[test]
-fn test_range_ending_at_u64_max_has_a_length() {
-    let range = LeaderLogIds::<UtClid>::new(committed_leader_id(1, 2), u64::MAX - 1, u64::MAX);
-    assert_eq!(range.len(), 2);
-}
-
-#[test]
 #[should_panic(expected = "its last index has no successor")]
 fn test_range_ending_at_u64_max_can_not_be_iterated() {
     let range = LeaderLogIds::<UtClid>::new(committed_leader_id(1, 2), u64::MAX - 1, u64::MAX);
     let _ = range.into_iter();
-}
-
-#[test]
-#[should_panic(expected = "does not fit in usize")]
-fn test_length_of_the_whole_index_space_does_not_fit() {
-    let range = LeaderLogIds::<UtClid>::new(committed_leader_id(1, 2), 0, u64::MAX);
-    let _ = range.len();
 }

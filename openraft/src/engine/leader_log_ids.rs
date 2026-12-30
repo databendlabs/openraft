@@ -2,14 +2,14 @@ use std::fmt;
 
 use crate::LogId;
 use crate::engine::leader_log_ids_iter::LeaderLogIdsIter;
+#[cfg(any(feature = "runtime-stats", test))]
 use crate::log_id::ref_log_id::RefLogId;
 use crate::vote::RaftCommittedLeaderId;
 
 /// A non-empty range of log IDs belonging to a Leader.
 ///
-/// This struct represents a contiguous range of log IDs that share the same
-/// committed leader ID. It provides efficient access to the first and last
-/// log IDs, and can be iterated over to produce all log IDs in the range.
+/// This struct stores one committed leader ID for the whole range and
+/// produces individual log IDs when iterated.
 ///
 /// The range is `[first, last]` (both inclusive).
 /// This struct always represents a non-empty range; use `Option<LeaderLogIds>`
@@ -52,65 +52,9 @@ where CLID: RaftCommittedLeaderId
     }
 
     /// Returns a reference to the last log ID in the range.
-    #[cfg_attr(not(feature = "runtime-stats"), allow(dead_code))]
+    #[cfg(any(feature = "runtime-stats", test))]
     pub(crate) fn last_ref(&self) -> RefLogId<'_, CLID> {
         RefLogId::new(&self.committed_leader_id, self.last)
-    }
-
-    /// Returns the log ID at the specified index.
-    ///
-    /// The caller must pass an `index` in `[first, last]`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `index` is out of range, but only in a build with debug assertions. Other builds
-    /// do not check it, and return a log ID at `index` even outside the range.
-    #[allow(dead_code)]
-    pub(crate) fn get(&self, index: u64) -> LogId<CLID> {
-        debug_assert!(
-            index >= self.first && index <= self.last,
-            "index {} out of range [{}, {}]",
-            index,
-            self.first,
-            self.last
-        );
-        LogId::<CLID>::new(self.committed_leader_id.clone(), index)
-    }
-
-    /// Returns a reference to the log ID at the specified index.
-    ///
-    /// The caller must pass an `index` in `[first, last]`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `index` is out of range, but only in a build with debug assertions. Other builds
-    /// do not check it, and return a log ID at `index` even outside the range.
-    #[allow(dead_code)]
-    pub(crate) fn ref_at(&self, index: u64) -> RefLogId<'_, CLID> {
-        debug_assert!(
-            index >= self.first && index <= self.last,
-            "index {} out of range [{}, {}]",
-            index,
-            self.first,
-            self.last
-        );
-        RefLogId::new(&self.committed_leader_id, index)
-    }
-
-    /// Returns the number of log IDs in the range.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the count does not fit in `usize`: for `[0, u64::MAX]`, or on a 32-bit target for
-    /// a range of more than `u32::MAX` log IDs.
-    #[allow(dead_code)]
-    pub(crate) fn len(&self) -> usize {
-        if self.first > self.last {
-            0
-        } else {
-            let len = (self.last - self.first).checked_add(1).and_then(|n| usize::try_from(n).ok());
-            len.unwrap_or_else(|| panic!("the number of log ids in {} does not fit in usize", self))
-        }
     }
 }
 

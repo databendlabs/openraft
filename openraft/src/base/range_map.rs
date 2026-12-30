@@ -19,8 +19,6 @@ impl<T> RangeMapValue for T where T: Copy + fmt::Debug {}
 /// record, so a map that records nothing takes no heap memory. When full, the
 /// oldest entry is evicted on append and its boundary is returned. A non-monotonic right boundary
 /// rewrites the tail in place — see [`RangeMap::record`].
-///
-/// Lookup is O(log n) via binary search.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RangeMap<Bound, V>
 where
@@ -133,29 +131,9 @@ where
         }
     }
 
-    /// Look up the value for the range containing `query`.
-    ///
-    /// Finds the smallest right boundary greater than `query`.
-    /// Returns `None` if empty or `query` is past the last entry.
-    ///
-    /// O(log n) via binary search.
-    #[allow(dead_code)]
-    pub(crate) fn lookup(&self, query: &Bound) -> Option<&V> {
-        let pos = self.entries.partition_point(|(k, _)| *k <= *query);
-        self.entries.get(pos).map(|(_, v)| v)
-    }
-
     /// The exclusive upper bound of the last range, or `None` if empty.
     pub(crate) fn end(&self) -> Option<Bound> {
         self.entries.back().map(|(k, _)| *k)
-    }
-
-    /// Iterate over entries as `(right_boundary, value)` pairs.
-    ///
-    /// Each entry `(k, v)` represents the range `[prev_key, k)` with value `v`.
-    #[allow(dead_code)]
-    pub(crate) fn entries(&self) -> vec_deque::Iter<'_, (Bound, V)> {
-        self.entries.iter()
     }
 
     /// Iterate over entries whose right boundary is greater than `begin`.
@@ -171,6 +149,20 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl<Bound, V> RangeMap<Bound, V>
+    where
+        Bound: RangeMapBound,
+        V: RangeMapValue,
+    {
+        fn lookup(&self, query: &Bound) -> Option<&V> {
+            self.entries_after(*query).next().map(|(_, v)| v)
+        }
+
+        fn entries(&self) -> vec_deque::Iter<'_, (Bound, V)> {
+            self.entries.iter()
+        }
+    }
 
     #[test]
     fn test_slots_are_allocated_on_the_first_record() {

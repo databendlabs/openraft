@@ -11,9 +11,7 @@ use std::collections::VecDeque;
 /// # Performance
 ///
 /// - `push()`: O(1) amortized
-/// - `extend()`: O(k) where k = items added
 /// - `drain_upto()`, `drain_from()`: O(log n + k) where n = total responders, k = drained count
-/// - `first_index()`, `len()`, `is_empty()`: O(1)
 pub(crate) struct ClientResponderQueue<T> {
     /// Responders stored as (log_index, responder) pairs in sorted order
     responders: VecDeque<(u64, T)>,
@@ -51,8 +49,8 @@ impl<T> ClientResponderQueue<T> {
     /// # Panics
     ///
     /// In debug builds, panics if indices are not monotonically increasing.
-    #[allow(dead_code)]
-    pub(crate) fn extend(&mut self, iter: impl IntoIterator<Item = (u64, T)>) {
+    #[cfg(test)]
+    fn extend(&mut self, iter: impl IntoIterator<Item = (u64, T)>) {
         for (index, responder) in iter {
             self.push(index, responder);
         }
@@ -79,20 +77,18 @@ impl<T> ClientResponderQueue<T> {
     }
 
     /// Returns the first (smallest) log index in the queue, if any.
-    #[allow(dead_code)]
+    #[cfg(any(debug_assertions, test))]
     pub(crate) fn first_index(&self) -> Option<u64> {
         self.responders.front().map(|(index, _)| *index)
     }
 
-    /// Returns the number of responders in the queue.
-    #[allow(dead_code)]
-    pub(crate) fn len(&self) -> usize {
+    #[cfg(test)]
+    fn len(&self) -> usize {
         self.responders.len()
     }
 
-    /// Returns true if the queue is empty.
-    #[allow(dead_code)]
-    pub(crate) fn is_empty(&self) -> bool {
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
         self.responders.is_empty()
     }
 }
