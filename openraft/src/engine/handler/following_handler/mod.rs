@@ -365,9 +365,11 @@ where
         }
 
         let local = self.state.get_log_id(snap_last_log_id.index());
-        if let Some(local) = local
-            && local != snap_last_log_id
-        {
+        let has_conflict = match local {
+            Some(local) => local != snap_last_log_id,
+            None => self.state.last_log_id() > Some(&snap_last_log_id),
+        };
+        if has_conflict {
             // Conflict: delete every log that is not known to be committed.
             //
             // The committed membership entry can lie after the local committed log ID. A leader

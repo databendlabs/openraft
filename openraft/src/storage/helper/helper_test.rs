@@ -127,6 +127,28 @@ fn get_initial_state_removes_a_later_term_at_the_applied_index() -> anyhow::Resu
     })
 }
 
+/// A shorter uncommitted log ending in a later term than `last_applied` conflicts with the
+/// applied snapshot and must be truncated and purged through `last_applied` at startup.
+#[test]
+fn get_initial_state_removes_a_shorter_later_term_log() -> anyhow::Result<()> {
+    C::run(async {
+        let mut log = MemLog::default();
+        log.save_vote(&Vote::new_committed(3, 1)).await?;
+        log.blocking_append([blank(1, 1), blank(2, 2)]).await?;
+
+        let mut sm = MemStateMachine::default();
+        sm.0.lock().unwrap().data = applied_through(log_id(1, 1, 5));
+
+        let state = StorageHelper::new(&mut log, &mut sm).get_initial_state().await?;
+
+        assert_eq!(Some(&log_id(1, 1, 5)), state.last_log_id());
+        assert_eq!(Some(&log_id(1, 1, 5)), state.last_purged_log_id());
+        assert!(log.0.lock().unwrap().entries.is_empty());
+
+        anyhow::Ok(())
+    })
+}
+
 /// Re-applying reports the index of the first entry it misses.
 #[test]
 fn reapply_committed_reports_the_missing_index() -> anyhow::Result<()> {
