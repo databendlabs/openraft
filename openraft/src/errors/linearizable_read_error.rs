@@ -3,6 +3,10 @@ use crate::TryAsRef;
 use crate::errors::ForwardToLeader;
 use crate::errors::QuorumNotEnough;
 
+/// For backward compatibility, use [`LinearizableReadError`] instead.
+#[deprecated(since = "0.10.0", note = "use `LinearizableReadError` instead")]
+pub type CheckIsLeaderError<C> = LinearizableReadError<C>;
+
 /// An error that keeps a node from serving a linearizable read.
 ///
 /// [`Raft::ensure_linearizable()`], [`Raft::get_read_log_id()`], [`Raft::get_read_linearizer()`]
