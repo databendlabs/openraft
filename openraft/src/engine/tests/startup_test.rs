@@ -58,7 +58,7 @@ fn test_startup_as_leader_without_logs() -> anyhow::Result<()> {
         Vote::new_committed(2, 2),
     );
 
-    eng.startup();
+    eng.startup(false);
 
     assert_eq!(ServerState::Candidate, eng.state.server_state);
     let has_leader = eng.leader_ref().is_some();
@@ -91,7 +91,7 @@ fn test_startup_as_leader_with_proposed_logs() -> anyhow::Result<()> {
         Vote::new_committed(1, 2),
     );
 
-    eng.startup();
+    eng.startup(false);
 
     assert_eq!(ServerState::Candidate, eng.state.server_state);
     let has_leader = eng.leader_ref().is_some();
@@ -122,7 +122,7 @@ fn test_startup_as_leader_not_voter_issue_920() -> anyhow::Result<()> {
         Vote::new_committed(1, 2),
     );
 
-    eng.startup();
+    eng.startup(true);
 
     assert_eq!(ServerState::Learner, eng.state.server_state);
     assert_eq!(eng.output.take_commands(), vec![]);
@@ -138,7 +138,7 @@ fn test_startup_candidate_becomes_follower() -> anyhow::Result<()> {
     // Non-committed vote makes it a candidate at startup.
     eng.state.vote = Leased::new(UTConfig::<()>::now(), Duration::from_millis(500), Vote::new(1, 2));
 
-    eng.startup();
+    eng.startup(true);
 
     assert_eq!(ServerState::Follower, eng.state.server_state);
     assert_eq!(0, eng.output.take_commands().len());
@@ -151,7 +151,7 @@ fn test_startup_as_follower() -> anyhow::Result<()> {
     // self.id==2 is a voter:
     eng.state.membership_state.set_effective(AtLogPosition::new(log_id(2, 1, 3), m23()));
 
-    eng.startup();
+    eng.startup(true);
 
     assert_eq!(ServerState::Follower, eng.state.server_state);
     assert_eq!(0, eng.output.take_commands().len());
@@ -181,7 +181,7 @@ fn test_startup_as_follower_renews_leader_lease() -> anyhow::Result<()> {
     eng.state.vote = Leased::new(restored_at, Duration::ZERO, Vote::new_committed(1, 3));
 
     let started_at = UTConfig::<()>::now();
-    eng.startup();
+    eng.startup(true);
 
     assert_eq!(ServerState::Follower, eng.state.server_state);
     assert_eq!(0, eng.output.take_commands().len());
@@ -215,7 +215,14 @@ fn test_startup_as_follower_renews_leader_lease() -> anyhow::Result<()> {
 
     tracing::info!("--- within the lease, leader 3 campaigning in term 2 gets the vote");
     {
-        let resp = eng.handle_vote_req(VoteRequest::new(Vote::new(2, 3), Some(log_id(1, 1, 3))));
+        let req = VoteRequest::new(Vote::new(2, 3), Some(log_id(1, 1, 3)));
+        let before = eng.state.vote.clone();
+        let pre_vote = eng.handle_pre_vote_req(req.clone());
+        assert!(pre_vote.vote_granted);
+        assert_eq!(before, eng.state.vote);
+        assert!(eng.output.take_commands().is_empty());
+
+        let resp = eng.handle_vote_req(req);
 
         assert_eq!(VoteResponse::new(Vote::new(2, 3), Some(log_id(1, 1, 3)), true), resp);
         assert_eq!(&Vote::new(2, 3), eng.state.vote_ref());
@@ -230,7 +237,7 @@ fn test_startup_as_learner() -> anyhow::Result<()> {
     // self.id==2 is not a voter:
     eng.state.membership_state.set_effective(AtLogPosition::new(log_id(2, 1, 3), m34()));
 
-    eng.startup();
+    eng.startup(true);
 
     assert_eq!(ServerState::Learner, eng.state.server_state);
     assert_eq!(0, eng.output.take_commands().len());
@@ -253,7 +260,7 @@ fn test_startup_as_leader_leader_restore_disabled() -> anyhow::Result<()> {
         Vote::new_committed(2, 2),
     );
 
-    eng.startup();
+    eng.startup(true);
 
     // It does not re-elect itself; as a voter it becomes a Follower.
     assert_eq!(ServerState::Follower, eng.state.server_state);
@@ -298,7 +305,7 @@ fn test_startup_leader_removed_from_effective_membership() {
             );
             eng.state.update_local_committed(&Some(log_id(1, 3, committed_index)));
 
-            eng.startup();
+            eng.startup(false);
 
             assert_eq!(expected_state, eng.state.server_state);
             let actual_vote = eng.state.vote_ref();

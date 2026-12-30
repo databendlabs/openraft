@@ -700,8 +700,9 @@ pub struct Config {
     /// Whether a follower runs a Pre-Vote round before incrementing its term and starting a real
     /// election.
     ///
-    /// When enabled (`Some(true)`), a follower whose election timer fires first asks peers whether
-    /// they *would* grant it a vote at `term + 1`, without persisting any vote or bumping its term.
+    /// When enabled (`Some(true)`), a follower whose election timer fires or a former leader
+    /// campaigning at startup first asks peers whether they *would* grant it a vote at `term + 1`,
+    /// without persisting any vote or bumping its term.
     /// Only after a quorum would grant does it run the real election. This prevents a node that
     /// cannot currently win — e.g. one that was partitioned, restarted, or has a stale log — from
     /// inflating its term and disrupting a healthy leader once it reconnects.
@@ -719,6 +720,7 @@ pub struct Config {
     /// ([`RaftNetworkV2::pre_vote`](crate::network::v2::RaftNetworkV2::pre_vote)). A peer whose
     /// network does not implement it is counted as granting the Pre-Vote, so a cluster mid-upgrade
     /// stays live.
+    #[since(version = "0.10.3", change = "also applies to a former leader's startup campaign")]
     #[since(version = "0.10.0")]
     // clap 4 requires `num_args = 0..=1`, or it complains about missing arg error
     // https://github.com/clap-rs/clap/discussions/4374
@@ -825,7 +827,8 @@ pub struct Config {
     /// Enabled by default. A node whose saved vote identifies it as the former leader starts an
     /// election in a higher term if its membership permits campaigning. It becomes leader only
     /// after winning the election quorum. The campaign follows the usual log-freshness and
-    /// leader-lease checks, so voters may reject it.
+    /// leader-lease checks, so voters may reject it. With [`enable_pre_vote`](Self::enable_pre_vote)
+    /// enabled, the campaign starts with a Pre-Vote round.
     ///
     /// This startup campaign runs independently of [`enable_tick`](Self::enable_tick) and
     /// [`enable_elect`](Self::enable_elect), without waiting for an election timeout. When disabled

@@ -27,7 +27,8 @@ higher term to disrupt the leader with on reconnect.
 
 ## How it works
 
-When the election timer fires and Pre-Vote is enabled, a multi-voter node sends
+With Pre-Vote enabled, both a timeout election and a former leader's startup
+campaign begin with a Pre-Vote round. A multi-voter node sends
 a Pre-Vote request to its peers asking: *"would you grant me a vote at
 `term + 1`?"* The request carries a hypothetical next-term vote and the
 candidate's last log id.
@@ -42,12 +43,13 @@ makes a manually triggered election
 A peer answers with the same rules it uses for a real vote request:
 
 - If it has a committed vote whose [leader lease](`crate::docs::protocol::replication::leader_lease`)
-  has not expired, it would not grant — there is a live leader.
+  has not expired, it rejects other candidates. The lease does not block the
+  leader it follows from campaigning again after a restart.
 - If it is itself a leader that a quorum keeps acking, it would not grant. A
   leader never renews the lease on its own vote — heartbeat replies renew that
   lease only on followers — so it consults its quorum-ack lease instead.
 - If the candidate's last log id is behind its own, it would not grant.
-- Otherwise it would grant.
+- Otherwise it would grant if the requested vote is at least its own vote.
 
 The crucial difference from a real vote: handling a Pre-Vote request **persists
 nothing and changes nothing** — no term bump, no saved vote, no lease update. It

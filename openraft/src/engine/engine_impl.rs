@@ -179,7 +179,7 @@ where
     }
 
     #[tracing::instrument(level = "debug", skip_all)]
-    pub(crate) fn startup(&mut self) {
+    pub(crate) fn startup(&mut self, enable_pre_vote: bool) {
         tracing::info!(
             "startup begin: state: {:?}, is_leader: {}, is_campaigner: {}",
             self.state,
@@ -216,7 +216,11 @@ where
         let restore_leader = was_leader && self.config.enable_leader_restore;
         let may_campaign = self.state.membership_state.is_campaigner_in_effective_or_committed(&self.config.id);
         if restore_leader && may_campaign {
-            self.elect();
+            if enable_pre_vote {
+                self.pre_elect();
+            } else {
+                self.elect();
+            }
         }
 
         tracing::info!(
@@ -492,8 +496,7 @@ where
     /// Report whether this node *would* grant a vote for `req.vote`, judged by the leader-lease
     /// and last-log-id rules, but **without persisting any vote or changing the term**: the local
     /// state is left untouched and no command is emitted. Unlike
-    /// [`handle_vote_req`](Self::handle_vote_req), a Pre-Vote is never a leadership transfer, so
-    /// the leader lease is always honored.
+    /// [`handle_vote_req`](Self::handle_vote_req), a Pre-Vote is never a leadership transfer.
     #[tracing::instrument(level = "debug", skip_all)]
     pub(crate) fn handle_pre_vote_req(&mut self, req: VoteRequest<C>) -> VoteResponse<C> {
         let now = C::now();
@@ -507,9 +510,12 @@ where
             local_leased_vote.display_lease_info(now)
         );
 
-        // Respect the leader lease: while an established Leader's lease has not expired, this node
-        // would not grant a vote, so it would not grant a Pre-Vote either.
-        if local_leased_vote.is_committed() && !local_leased_vote.is_expired(now, Duration::from_millis(0)) {
+        // As in `handle_vote_req`, a follower's lease does not delay its own Leader's restart.
+        let from_leased_leader = req.vote.leader_node_id() == self.state.vote_ref().leader_node_id();
+        if local_leased_vote.is_committed()
+            && !from_leased_leader
+            && !local_leased_vote.is_expired(now, Duration::from_millis(0))
+        {
             tracing::info!("reject pre-vote-request: leader lease has not yet expired");
             return VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);
         }
