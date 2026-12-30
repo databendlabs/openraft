@@ -442,7 +442,8 @@ where
         tracing::debug!("raft node is initializing");
 
         self.observe_last_timestamp().await?;
-        self.engine.startup();
+        let enable_pre_vote = self.runtime_config.enable_pre_vote.load(Ordering::Relaxed);
+        self.engine.startup(enable_pre_vote);
         // It may not finish running all the commands, if there is a command waiting for a callback.
         self.run_engine_commands().await?;
 

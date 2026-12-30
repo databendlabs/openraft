@@ -44,11 +44,8 @@ pub struct VoteRequest<C: RaftTypeConfig> {
     /// authorized by an older Leader could elect its target while a newer Leader holds a valid
     /// lease, and a lease read on that newer Leader could miss writes.
     ///
-    /// Pre-Vote ignores this field: [`Raft::pre_vote()`] applies the leader lease to every
-    /// request. The target of a leadership transfer campaigns without a Pre-Vote round, so a
-    /// Pre-Vote request from Openraft holds `None`.
-    ///
-    /// [`Raft::pre_vote()`]: crate::Raft::pre_vote
+    /// Pre-Vote ignores this field. The target of a leadership transfer campaigns without a
+    /// Pre-Vote round, so a Pre-Vote request from Openraft holds `None`.
     #[since(
         version = "0.10.0",
         change = "replaced `leadership_transfer: bool` with the authorizing Leader's vote"

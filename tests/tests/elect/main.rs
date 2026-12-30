@@ -17,3 +17,4 @@ mod t20_elections_without_internal_ticker;
 mod t21_election_due_during_blocked_sm_send;
 mod t60_quorum_loss_probe_interval;
 mod t90_issue_2117_stale_higher_term_rejoin;
+mod t90_issue_2884_startup_pre_vote;
