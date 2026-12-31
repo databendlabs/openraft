@@ -97,8 +97,7 @@ fn test_handle_vote_resp() -> anyhow::Result<()> {
         );
     }
 
-    // TODO: when seeing a higher vote, keep trying until a majority of higher votes are seen.
-    tracing::info!("--- seen a higher vote. revert to follower");
+    tracing::info!("--- a higher vote ends this campaign without granting leadership");
     {
         let mut eng = eng();
         eng.config.id = 1;

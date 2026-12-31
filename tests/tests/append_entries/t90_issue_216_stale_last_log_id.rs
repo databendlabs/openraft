@@ -10,16 +10,13 @@ use openraft_memstore::TypeConfig;
 use crate::fixtures::RaftRouter;
 use crate::fixtures::ut_harness;
 
-/// Ensures the stale value of ReplicationCore.last_log_id won't affect replication.
-/// If `ReplicationCore.last_log_id` is used, the end position of log for loading may underflow the
-/// start.
+/// Historical workload for [#216]: a replication read must not end before it starts.
+/// `stream_state::test_non_reversed_log_id_range` now covers that bound directly.
 ///
-/// TODO(xp): `max_applied_log_to_keep` to be 0 makes it very easy to enter snapshot replication and
-/// it will keeps           replicating every log by snapshot and get timeout.
-///           Thus it is disabled until we find another way to test it.
+/// [#216]: https://github.com/databendlabs/openraft/issues/216
 #[tracing::instrument]
 #[test_harness::test(harness = ut_harness)]
-#[ignore]
+#[ignore = "with no retained logs, repeated snapshot catch-up can time out"]
 async fn stale_last_log_id() -> Result<()> {
     // Setup test dependencies.
     let config = Config {

@@ -2343,11 +2343,10 @@ where
             ExternalCommand::Tick => {
                 self.handle_tick("external-tick");
 
-                // Elections have their own deadline notifier, so a manual tick need not check
-                // them. The check is kept for backward compatibility: `Trigger::tick()` has always
-                // started a due election, within the same call.
-                // TODO: remove this call in a later release and leave elections to the deadline
-                // notifier.
+                // Keep the due-election check in the same command as the heartbeat check for
+                // `Trigger::tick()` compatibility. Automatic elections use a deadline notifier:
+                // https://github.com/databendlabs/openraft/commit/312e8500d92a8a43ab5002f4c63c5d28a76779b0
+                // TODO: Remove this check only when the manual tick contract changes.
                 self.elect_if_due();
             }
         }
@@ -2663,6 +2662,10 @@ where
                     let applied_end = st.apply_progress.flushed().cloned().next_index();
                     self.runtime_stats.exclude_log_stages(applied_end..last.index() + 1);
 
+                    // Successful installation advances the applied and snapshot positions. The
+                    // optional persisted commit marker bounds log replay, not snapshot recovery.
+                    // Whether an adapter needs it advanced here is tracked in
+                    // https://github.com/databendlabs/openraft/issues/2918.
                     st.apply_progress.try_flush(last.clone());
                     st.snapshot.try_flush(last.clone());
                 }

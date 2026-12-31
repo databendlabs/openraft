@@ -68,9 +68,8 @@ async fn heartbeat_reject_vote() -> Result<()> {
         assert!(!res.is_granted_to(&Vote::new(10, 2)), "vote is rejected");
     }
 
-    tracing::info!(log_index, "--- ensures no more blank-log heartbeat is used");
+    tracing::info!(log_index, "--- let heartbeats run without appending log entries");
     {
-        // TODO: this part can be removed when blank-log heartbeat is removed.
         TypeConfig::sleep(Duration::from_millis(1500)).await;
         router.wait(&1).applied_index(Some(log_index), "no log is written").await?;
     }

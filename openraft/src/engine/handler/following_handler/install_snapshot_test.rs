@@ -99,11 +99,9 @@ fn test_install_snapshot_eq_last_snapshot_covered_by_committed() {
 
 #[test]
 fn test_install_snapshot_lt_committed() {
-    // Snapshot will not be installed because new `last_log_id` is less or equal current
-    // `committed`. TODO: The snapshot should be able to be updated if
-    // `new_snapshot.last_log_id > engine.snapshot_meta.last_log_id`.
-    // Although in this case the state machine is not affected.
-    // The reply waits for the flush of the logs it covers.
+    // The incoming snapshot is newer than the recorded one but is covered by the committed log.
+    // Keep the recorded snapshot and acknowledge only after the covered prefix
+    // is flushed, as required by docs/protocol/snapshot_replication.md.
     let mut eng = eng();
     let leader = eng.state.vote_ref().to_committed();
     let heartbeat_io = IOId::new_log_io(leader.clone(), Some(log_id(2, 1, 3)));
