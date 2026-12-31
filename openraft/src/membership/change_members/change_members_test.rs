@@ -445,6 +445,32 @@ fn voter_edit_in_batch_leaves_joint_membership() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[test]
+fn explicit_node_removal_overrides_retain() -> anyhow::Result<()> {
+    let membership = Membership::new(
+        vec![btreeset! {1, 2, 3}],
+        btreemap! {1 => 10, 2 => 20, 3 => 30, 4 => 40},
+    )?;
+
+    for retain in [true, false] {
+        tracing::info!(retain, "--- demote voters 2 and 3 but explicitly remove only node 2");
+        {
+            let edit = ChangeMembers::Batch(vec![
+                ChangeMembers::RemoveVoters(btreeset! {2, 3}),
+                ChangeMembers::RemoveNodes(btreeset! {2}),
+            ]);
+            let nodes = if retain {
+                btreemap! {1 => 10, 3 => 30, 4 => 40}
+            } else {
+                btreemap! {1 => 10, 4 => 40}
+            };
+            let expected = Membership::new(vec![btreeset! {1}], nodes)?;
+            assert_eq!(expected, edit.apply(&membership, retain)?);
+        }
+    }
+    Ok(())
+}
+
 /// Test membership change described by a batch operation.
 ///
 /// The batch operations add one voter and remove another.

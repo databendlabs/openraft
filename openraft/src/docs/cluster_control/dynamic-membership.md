@@ -38,7 +38,7 @@ every new quorum, or otherwise through a two-phase
 
 **Parameters:**
 - `members`: New voter set or node updates
-- `retain`: If `true`, removed voters become learners; if `false`, they are removed entirely
+- `retain`: Whether demoted voters keep their node metadata and become learners
 
 **Preconditions:**
 - Only the leader can change membership
@@ -54,12 +54,6 @@ every new quorum, or otherwise through a two-phase
   1. Proposes joint config: `[old_config, new_config]`
   2. After joint config commits, proposes uniform config: `new_config`
 
-**Behavior of `retain`:**
-
-Given membership `{"voters":{1,2,3}, "learners":{}}`, calling `change_membership({3,4,5}, retain)`:
-- If `retain=true`: Result is `{"voters":{3,4,5}, "learners":{1,2}}`
-- If `retain=false`: Result is `{"voters":{3,4,5}, "learners":{}}`
-
 **Example:**
 ```ignore
 // Add learners first
@@ -71,6 +65,24 @@ raft.change_membership(btreeset!{1,2,3}, false).await?;
 ```
 
 See [cluster example](https://github.com/databendlabs/openraft/blob/d041202a9f30b704116c324a6adc4f2ec28029fa/examples/raft-kv-memstore/tests/cluster/test_cluster.rs#L75-L103) for complete code.
+
+### Mixing voter and node removals
+
+With [`ChangeMembers::Batch`], the edits produce one target membership. `retain`
+only controls what happens to demoted voters whose metadata the edit leaves intact.
+It neither restores explicitly removed nodes nor drops existing learners.
+
+For voters `{1,2,3}` and learner `{4}`, batch `RemoveVoters({2,3})` with
+`RemoveNodes({2})`. The final voter set is `{1}` and node 2 is absent either way.
+With `retain=true`, learners `{3,4}` keep their metadata. With `retain=false`,
+only learner `{4}` remains. If the change goes through a joint entry, the old
+voters still have metadata in that entry until the uniform target takes effect.
+
+When separate calls are intentional, use [`Raft::change_membership_if()`] with
+[`Precondition::LastMembershipLogId`] from the membership used to compute each
+edit. On a mismatch, read the current membership and recompute the edit.
+A failure to finalize the uniform entry can leave a committed joint membership;
+a later call failing does not undo an earlier one.
 
 ### Removing a retained learner
 
@@ -273,6 +285,7 @@ Exercise additional care when:
 
 [`Raft::add_learner()`]: `crate::Raft::add_learner`
 [`Raft::change_membership()`]: `crate::Raft::change_membership`
+[`Raft::change_membership_if()`]: `crate::Raft::change_membership_if`
 [`Raft::append_membership()`]: `crate::Raft::append_membership`
 [`RaftPayload::with_membership()`]: `crate::entry::RaftPayload::with_membership`
 [`Precondition::LastMembershipLogId`]: `crate::raft::Precondition::LastMembershipLogId`
@@ -282,6 +295,7 @@ Exercise additional care when:
 [`UncommittedLeaderLog`]: `crate::errors::UncommittedLeaderLog`
 [`UnsupportedMembershipTransition`]: `crate::errors::UnsupportedMembershipTransition`
 [`extended membership`]: `crate::docs::data::extended_membership`
+[`ChangeMembers::Batch`]: `crate::impls::ChangeMembers::Batch`
 [`ChangeMembers::SetNodes`]: `crate::impls::ChangeMembers::SetNodes`
 [`ChangeMembers::RemoveNodes`]: `crate::impls::ChangeMembers::RemoveNodes`
 [`Config::allow_log_reversion`]: `crate::config::Config::allow_log_reversion`
