@@ -13,6 +13,8 @@ use std::future::Future;
 use std::io;
 use std::ops::RangeBounds;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use futures_util::FutureExt;
@@ -80,6 +82,7 @@ struct GatedLog {
     /// Counts the reads that have started.
     reads: Arc<WatchSenderOf<C, u64>>,
     open: WatchReceiverOf<C, bool>,
+    fail_reads: Arc<AtomicBool>,
 }
 
 impl RaftLogReader<C> for GatedLog {
@@ -88,6 +91,9 @@ impl RaftLogReader<C> for GatedLog {
         self.reads.send(reads).ok();
 
         self.open.wait_until_ge(&true).await.ok();
+        if self.fail_reads.load(Ordering::Relaxed) {
+            return Err(io::Error::other("injected read failure"));
+        }
         Ok(vec![EntryOf::<C>::new_blank(log_id(1, 1, start))])
     }
 
@@ -337,6 +343,8 @@ struct Harness {
     notifications: MpscReceiverOf<C, Notification<C>>,
     reads: WatchReceiverOf<C, u64>,
     open_reads: WatchSenderOf<C, bool>,
+    fail_reads: Arc<AtomicBool>,
+    io_tx: WatchSenderOf<C, IOId<C>>,
     poll: WatchSenderOf<C, bool>,
     opened: WatchReceiverOf<C, u64>,
     pulled: WatchReceiverOf<C, u64>,
@@ -406,9 +414,11 @@ fn spawn_replication_with_config(
         session,
         reads: reads.clone(),
     };
+    let fail_reads = Arc::new(AtomicBool::new(false));
     let log = GatedLog {
         reads: Arc::new(reads_tx),
         open: open_reads_rx,
+        fail_reads: fail_reads.clone(),
     };
 
     let join = ReplicationCore::<C, PullingNetwork, GatedLog>::spawn(
@@ -426,6 +436,8 @@ fn spawn_replication_with_config(
         notifications,
         reads,
         open_reads: open_reads_tx,
+        fail_reads,
+        io_tx,
         poll: poll_tx,
         opened,
         pulled,
@@ -434,7 +446,7 @@ fn spawn_replication_with_config(
         cancel_tx,
         backoff_reset_tx,
     };
-    (harness, (io_tx, probe_tx))
+    (harness, probe_tx)
 }
 
 /// Wait for the next notification, which must be the confirmation of the clear `inflight_id`.

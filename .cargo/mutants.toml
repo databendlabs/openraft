@@ -36,6 +36,10 @@ exclude_re = [
     # attempts in `ith` only for a log message. The names hold lines 115 and 117, which must follow
     # the code.
     'replication/snapshot_transmitter\.rs:(115:28: delete -|117:17: replace \+= with (\*=|-=)) in ',
+    # These alter only the warning for a response stream that ends before its first answer.
+    # Keep the positions in sync with the warning's guard.
+    'replication/mod\.rs:510:28: replace && with \|\| in ReplicationCore<C, N, LS>::run_stream_session$',
+    'replication/mod\.rs:510:31: delete ! in ReplicationCore<C, N, LS>::run_stream_session$',
     # These make `LeaderLogIdsIter` endless for some ranges. The tests that collect it into a
     # `Vec` then take gigabytes in a second, until the GitHub runner shuts down and the shard
     # reports nothing.
@@ -48,23 +52,24 @@ exclude_re = [
     'replace <impl IntoNodes<NID, N> for \(\)>::into_nodes -> BTreeMap<NID, N> with BTreeMap::new\(\)$',
     'membership/node_role\.rs:\d+:\d+: replace << with >>$',
     'replace \|\| with && in Membership<NID, N>::is_learner$',
-    # Equivalent mutants of `StorageHelper`, named by line, which must follow the code. In
-    # `get_initial_state()`, raising `committed` to `last_applied` (line 202) changes nothing,
-    # because only `last_applied < committed` reads it after; re-applying from `last_applied` to
-    # an equal `committed` (line 208) applies an empty range. In `reconcile_log_with_applied()`,
-    # a `last_log_id` at a smaller index than `last_applied` (line 380) never equals it.
-    'storage/helper\.rs:202:22: replace < with (==|<=) in ',
-    'storage/helper\.rs:208:25: replace < with <= in ',
-    'storage/helper\.rs:380:29: replace < with <= in ',
+    # Equivalent mutants of `StorageHelper`, named by line, which must follow the code. When
+    # `committed <= last_applied`, raising `committed` to `last_applied` cannot enable replay.
+    # Replaying two equal positions applies no entries. In `reconcile_log_with_applied()`, a
+    # `last_log_id` at a strictly smaller index than `last_applied` never equals it.
+    'storage/helper\.rs:206:22: replace < with (==|<=) in ',
+    'storage/helper\.rs:212:25: replace < with <= in ',
+    'storage/helper\.rs:387:29: replace < with <= in ',
     # Equivalent mutants of the raft state: they assign a value equal to the one held. An IO
     # cursor advances to the value it holds, and a committed membership is replaced with one of
     # the same log ID, which implies the same membership.
     'replace < with <= in IOProgress<T>::try_(update_all|accept|submit|flush)$',
-    'replace > with >= in RaftState<C>::accept_log_io$',
+    'replace > with >= in RaftState<C>::(accept_log_io|observe_timestamp)$',
     'replace < with <= in MembershipState<CLID, Mem>::commit$',
     'replace > with >= in MembershipState<CLID, Mem>::install_membership_snapshot$',
     # Test code built for the tests and the benchmarks: a `()` state machine fails every call.
     '<impl Raft(StateMachine|SnapshotBuilder)<C> for \(\)>::',
+    # `LogClock`'s debug label has no effect on stamping or on the watermark.
+    'replace <impl fmt::Debug for LogClock<C>>::fmt -> fmt::Result with Ok\(Default::default\(\)\)$',
     # Equivalent mutants of the engine. `CommandScheduler::merge_front_append_entries()` counts the
     # merged commands only for a debug log, `Engine::append_entries()` checks `dropped > 0` only to
     # log an error, and `ServerStateHandler::update_server_state_if_changed()` computes `was_leader`
