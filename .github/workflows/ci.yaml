@@ -530,6 +530,14 @@ jobs:
         env:
           RUSTFLAGS: --cfg tokio_unstable
 
+      - name: Install Markdown TOC generator
+        run: |
+          npm install --global --prefix "$RUNNER_TEMP/docs-tools" markdown-toc@1.2.0
+          echo "$RUNNER_TEMP/docs-tools/bin" >> "$GITHUB_PATH"
+
+      - name: Generated docs drift
+        run: make docs-drift-check
+
       # Documentation build, doctests, and the repository-link check. Run
       # through the Make target so contributors gate on the same command.
       - name: Docs

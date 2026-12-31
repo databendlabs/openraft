@@ -54,7 +54,10 @@ Modifies files:
 - `make fix`: apply Clippy fixes, typo fixes, and formatting
 - `make fmt`: format all crates
 - `make lint`: format all crates and run Clippy
-- `make doc`: regenerate the FAQ and feature-flag pages, then build documentation
+- `make doc`: regenerate the FAQ and feature-flag TOC, then build documentation.
+  Requires Python 3 and `npm install -g markdown-toc@1.2.0`.
+- `make docs-drift-check`: run `make doc` and compare the generated Markdown
+  with the committed files. The CI lint job runs it.
 
 ## Subsystem Checks
 
@@ -70,6 +73,10 @@ use the check for the boundary you changed:
 | Replication and network ordering | [Log replication](openraft/src/docs/protocol/log_replication.md), [snapshot replication](openraft/src/docs/protocol/snapshot_replication.md) | `make verify-timing` |
 | Simulated runtime and fault scenarios | [`rt-sim`](rt-sim/README.md), [`tests-turmoil`](tests-turmoil/README.md#running-the-fuzzer) | `make test-turmoil` for scenarios, `make detsim-replay` for recorded seeds, `make verify-timing` for the delayed-network and fuzz jobs |
 | Jepsen harness and Rust test app | [Jepsen](jepsen/README.md#running) | `make -C jepsen unit-test` or `make -C jepsen app-test`; `make -C jepsen jepsen` for Docker scenarios |
+| FAQ | [Entry layout](openraft/src/docs/faq/README.md), [generator](openraft/src/docs/faq/build_faq.py) and [TOC recipe](openraft/src/docs/faq/Makefile); outputs: [FAQ](openraft/src/docs/faq/faq.md) and [TOC](openraft/src/docs/faq/faq-toc.md) | `make doc`, `make docs-drift-check` |
+| Feature flags | [Source](openraft/src/docs/feature_flags/feature-flags.md), [TOC recipe](openraft/src/docs/feature_flags/Makefile), [generated TOC](openraft/src/docs/feature_flags/feature-flags-toc.md) | `make doc`, `make docs-drift-check` |
+| Changelog | Git history, [versioned notes](change-log/), [generator](scripts/build_change_log.py), [combined changelog](change-log.md) | `python3 scripts/build_change_log.py` |
+| Contributor assets | GitHub commit, issue, and PR authors; [list generator](scripts/contributors/list_contributors.py) writes [logins](assets/contributors/contributors.txt) and [Markdown](assets/contributors/contributors.md); [avatar generator](scripts/contributors/generate_contributor_svgs.py) reads the logins and writes [SVGs](assets/contributors/svg/) | `make -C scripts/contributors` |
 
 See the [integration test guide](tests/tests/README.md) for running one suite
 and the [CI overview](.github/workflows/README.md) for the full matrix.

@@ -1,6 +1,3 @@
 all:
-	# dependency:
-	# https://github.com/jonschlinkert/markdown-toc#cli
-	#   brew install markdown-toc
-	markdown-toc feature-flags.md  > feature-flags-toc.md
-	echo "" >> feature-flags-toc.md
+	{ printf '%s\n\n' '<!-- Generated from feature-flags.md by markdown-toc. Run `make doc`. -->'; \
+	  markdown-toc feature-flags.md && printf '\n'; } > feature-flags-toc.md
