@@ -27,8 +27,10 @@ use crate::errors::RPCError;
 use crate::errors::Unreachable;
 use crate::log_id_range::LogIdRange;
 use crate::progress::inflight_id::InflightId;
+use crate::progress::stream_id::StreamId;
 use crate::replication::EXHAUSTED_BACKOFF_DELAY;
 use crate::replication::replicate::Replicate;
+use crate::replication::replication_handle::ReplicationHandle;
 use crate::replication::response::ReplicationResult;
 use crate::type_config::TypeConfigExt;
 use crate::type_config::alias::MpscReceiverOf;
@@ -172,7 +174,14 @@ fn stream_setup_backoff_can_be_reset_or_canceled() {
             tracing::info!(reset, "--- interrupt the wait without letting the delay elapse");
             {
                 if reset {
-                    h.backoff_reset_tx.send(()).unwrap();
+                    let handle = ReplicationHandle::<C>::new(
+                        StreamId::new(1),
+                        (),
+                        h.replicate_tx.clone(),
+                        h.cancel_tx.clone(),
+                        h.backoff_reset_tx.clone(),
+                    );
+                    handle.reset_backoff();
                     C::timeout(TIMER_SLACK, h.pulled.wait_until_ge(&2)).await.unwrap().unwrap();
                     assert_eq!(*h.opened.borrow_watched(), 2);
                 } else {

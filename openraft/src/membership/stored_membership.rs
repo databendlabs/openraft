@@ -185,3 +185,27 @@ where
         self.membership.ids()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use maplit::btreeset;
+
+    use super::StoredMembership;
+    use crate::engine::testing::UtClid;
+    use crate::impls::Membership;
+
+    #[test]
+    fn non_default_membership_requires_a_log_id() {
+        tracing::info!(voter = 1, "--- non-default membership without a log ID is invalid");
+        {
+            let membership = Membership::<u64, ()>::new_with_defaults(vec![btreeset! {1}], []);
+            let stored = StoredMembership::<UtClid, _>::new(None, membership);
+            assert_eq!(
+                io::ErrorKind::InvalidData,
+                stored.try_into_entry(7_u64).unwrap_err().kind()
+            );
+        }
+    }
+}
