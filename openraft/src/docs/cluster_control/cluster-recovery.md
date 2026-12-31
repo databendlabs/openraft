@@ -123,11 +123,15 @@ on a stopped, copied store before comparing survivors. It reports the snapshot,
 applied position, optional persisted commit marker, and retained-log boundaries
 without opening either database for writing. Its selected point is evidence from
 that copy, not proof that the copy contains every write a quorum acknowledged.
+The [`raft-kv-rocksdb recovery drill`](../../../../examples/raft-kv-rocksdb/README.md#recovery-drill)
+exercises this procedure with three real nodes, fresh replacement IDs, and an explicit external
+fence for old replicas.
 
 ### Procedure
 
-1. Stop every node, survivors included, and make sure that no lost node can
-   start again with its data.
+1. Stop every node, survivors included. Fence old client traffic and every old
+   API/Raft endpoint, and make sure that no lost node can start again with its
+   data.
 2. Choose `S` as above.
 3. With `S`'s `Raft` stopped, change its storage through the application's own
    storage code:
