@@ -56,6 +56,24 @@ Modifies files:
 - `make lint`: format all crates and run Clippy
 - `make doc`: regenerate the FAQ and feature-flag pages, then build documentation
 
+## Subsystem Checks
+
+Start with the [architecture overview](openraft/src/docs/internal/architecture.md)
+for the path through the engine, core, and workers. In addition to `make verify`,
+use the check for the boundary you changed:
+
+| Boundary | Contract or guide | Make target |
+|---|---|---|
+| Engine decisions and core command execution | [Engine and runtime](openraft/src/docs/components/engine-runtime.md) | `make verify` |
+| State-machine apply and snapshot barriers | [State machine](openraft/src/docs/components/state-machine.md), [snapshot install](openraft/src/docs/internal/architecture.md#snapshot-install) | `make verify-timing` (`state_machine` and `snapshot_streaming` suites) |
+| Storage trait implementations and recovery | [Storage traits and conformance](openraft/src/docs/getting_started/getting-started.md#3-implement-raftlogstorage-and-raftstatemachine), [I/O ordering](openraft/src/docs/protocol/io_ordering.md) | `make test-example-<name>` for the backend, such as `make test-example-log-rocks` |
+| Replication and network ordering | [Log replication](openraft/src/docs/protocol/log_replication.md), [snapshot replication](openraft/src/docs/protocol/snapshot_replication.md) | `make verify-timing` |
+| Simulated runtime and fault scenarios | [`rt-sim`](rt-sim/README.md), [`tests-turmoil`](tests-turmoil/README.md#running-the-fuzzer) | `make test-turmoil` for scenarios, `make detsim-replay` for recorded seeds, `make verify-timing` for the delayed-network and fuzz jobs |
+| Jepsen harness and Rust test app | [Jepsen](jepsen/README.md#running) | `make -C jepsen unit-test` or `make -C jepsen app-test`; `make -C jepsen jepsen` for Docker scenarios |
+
+See the [integration test guide](tests/tests/README.md) for running one suite
+and the [CI overview](.github/workflows/README.md) for the full matrix.
+
 ## Rust Style
 
 - Reference provided Openraft implementations through `openraft::impls::` (`crate::impls::` inside the core crate).
