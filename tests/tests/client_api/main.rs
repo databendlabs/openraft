@@ -5,6 +5,7 @@ use tests::fixtures;
 // See ./README.md
 
 mod t10_client_write_many;
+mod t10_client_write_one_way_loss;
 mod t10_client_write_quorum_lease;
 mod t10_client_writes;
 mod t10_entry_timestamp;
