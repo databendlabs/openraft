@@ -58,34 +58,33 @@ where
     /// Replace voter ids with a new set. The node of every new voter has to already be a learner.
     ReplaceAllVoters(BTreeSet<NID>),
 
-    /// Add nodes to membership, as learners.
+    /// Add absent node IDs as learners without touching existing metadata.
     ///
-    /// it **WON'T** replace existing node.
-    ///
-    /// Prefer using this variant instead of `SetNodes` whenever possible, as `AddNodes` ensures
-    /// safety, whereas incorrect usage of `SetNodes` can result in a brain split.
-    /// See: [Update-Node](`crate::docs::cluster_control::dynamic_membership#update-node`)
+    /// An ID already present, whether voter or learner, keeps its metadata and role.
+    /// For a single learner, use [`Raft::add_learner()`](crate::Raft::add_learner).
     AddNodes(BTreeMap<NID, N>),
 
-    /// Add or replace nodes in membership config.
+    /// Add absent IDs as learners and overwrite metadata for the specified existing IDs.
     ///
-    /// it **WILL** replace an existing node.
+    /// Voter sets stay the same. When metadata changes for a remote voter or learner, the
+    /// leader replaces that peer's replication and heartbeat clients. The new metadata must
+    /// still point to the same node with the same log. Use [`Self::AddNodes`] to avoid replacing
+    /// live peer metadata. See [Updating Node Metadata][update-node].
     ///
-    /// Prefer using `AddNodes` instead of `SetNodes` whenever possible, as `AddNodes` ensures
-    /// safety, whereas incorrect usage of `SetNodes` can result in a brain split.
-    /// See: [Update-Node](`crate::docs::cluster_control::dynamic_membership#update-node`)
+    /// [update-node]: crate::docs::cluster_control::dynamic_membership#updating-node-metadata
     SetNodes(BTreeMap<NID, N>),
 
-    /// Remove nodes from membership.
+    /// Remove the given IDs from the node map, stopping replication to removed learners.
     ///
-    /// If a node is still a voter, it returns
-    /// [`error::LearnerNotFound`](`crate::error::LearnerNotFound`) error.
+    /// This does not demote voters. The final membership must keep metadata for every voter
+    /// in every voter set, or the edit fails with [`LearnerNotFound`](crate::error::LearnerNotFound).
     RemoveNodes(BTreeSet<NID>),
 
-    /// Replace all nodes with a new set.
+    /// Replace the entire node map without changing the voter sets.
     ///
-    /// Every voter has to have a corresponding node in the new
-    /// set, otherwise it returns [`error::LearnerNotFound`](`crate::error::LearnerNotFound`) error.
+    /// This removes omitted learners and changes live peer metadata in the same way as
+    /// [`Self::SetNodes`]. The map must contain every voter in every final voter set, or the
+    /// edit fails with [`LearnerNotFound`](crate::error::LearnerNotFound).
     ReplaceAllNodes(BTreeMap<NID, N>),
 
     /// Apply multiple changes to membership config.
