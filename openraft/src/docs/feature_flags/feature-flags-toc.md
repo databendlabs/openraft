@@ -1,3 +1,5 @@
+<!-- Generated from feature-flags.md by markdown-toc. Run `make doc`. -->
+
 - [feature-flag `adapt-network-v1` (removed)](#feature-flag-adapt-network-v1-removed)
 - [feature-flag `bench`](#feature-flag-bench)
 - [feature-flag `bt`](#feature-flag-bt)

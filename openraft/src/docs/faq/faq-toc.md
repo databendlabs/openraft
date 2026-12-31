@@ -1,3 +1,5 @@
+<!-- Generated from faq.md by markdown-toc. Run `make doc`. -->
+
 - [Getting Started](#getting-started)
   * [How to initialize a cluster?](#how-to-initialize-a-cluster)
   * [Are there any issues with running a single node service?](#are-there-any-issues-with-running-a-single-node-service)

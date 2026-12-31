@@ -10,7 +10,7 @@ def get_section_name(dir_path):
 
 
 def build_faq():
-    output = []
+    output = ["<!-- Generated from the numbered FAQ directories by build_faq.py. Run `make doc`. -->\n\n"]
 
     category_dirs = sorted(
         [d for d in Path(".").iterdir() if d.is_dir() and d.name[0].isdigit()]

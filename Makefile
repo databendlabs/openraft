@@ -212,10 +212,18 @@ fix:
 	$(MAKE) typos
 	$(MAKE) fmt
 
+.PHONY: doc docs-drift-check docs-check
 doc:
-	make -C openraft/src/docs/faq
-	make -C openraft/src/docs/feature_flags
+	$(MAKE) -C openraft/src/docs/faq
+	$(MAKE) -C openraft/src/docs/feature_flags
 	RUSTDOCFLAGS="-D warnings" cargo doc --document-private-items --all --no-deps
+
+# Compare only the generated Markdown with the committed versions.
+docs-drift-check: doc
+	git --no-pager diff --no-ext-diff --exit-code HEAD -- \
+		openraft/src/docs/faq/faq.md \
+		openraft/src/docs/faq/faq-toc.md \
+		openraft/src/docs/feature_flags/feature-flags-toc.md
 
 # Read-only counterpart of `doc`: it builds the documentation, runs the
 # doctests, and checks that repository links still resolve, without

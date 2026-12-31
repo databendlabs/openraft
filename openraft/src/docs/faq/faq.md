@@ -1,3 +1,5 @@
+<!-- Generated from the numbered FAQ directories by build_faq.py. Run `make doc`. -->
+
 ## Getting Started
 
 ### How to initialize a cluster?
