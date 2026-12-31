@@ -35,6 +35,7 @@ use crate::RocksLogStore;
 use crate::id_to_bin;
 use crate::meta;
 
+mod read_only_test;
 mod tail_cache_test;
 mod wal_sync_test;
 

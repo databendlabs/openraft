@@ -26,6 +26,10 @@ let log_store = log_rocks::RocksLogStore::<TypeConfig>::open(storage_dir.join("l
 let state_machine = sm_rocks::RocksStateMachine::<TypeConfig>::open(storage_dir.join("sm"))?;
 ```
 
+`RocksStateMachineReadOnly::open()` reads the generation named by `CURRENT` without creating,
+selecting, or removing any generation. Use it only on a stopped copy when collecting recovery
+evidence.
+
 ## Architecture
 
 **Storage structure**: every database under the state-machine directory is a *generation*,

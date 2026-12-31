@@ -1,6 +1,7 @@
 //! RocksDB-backed state machine implementation.
 
 pub(crate) mod active_db;
+mod read_only;
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
@@ -24,6 +25,7 @@ use openraft::storage::AppliedState;
 use openraft::storage::EntryResponder;
 use openraft::storage::RaftStateMachine;
 use openraft::type_config::TypeConfigExt;
+pub use read_only::RocksStateMachineReadOnly;
 use rocksdb::DB;
 use rocksdb::WriteOptions;
 use serde::Serialize;
@@ -389,5 +391,7 @@ mod application_test;
 
 #[cfg(test)]
 pub(crate) mod fault;
+#[cfg(test)]
+mod read_only_test;
 #[cfg(test)]
 mod recovery_test;

@@ -106,6 +106,15 @@ impl ActiveDb {
     }
 }
 
+/// Open the generation named by `CURRENT` without changing the state-machine directory.
+pub(crate) fn open_current_read_only(base_dir: &Path) -> io::Result<(RocksSnapshotData, DB)> {
+    let path = read_current(base_dir)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{} is missing", CURRENT_FILE)))?;
+    let generation = RocksSnapshotData::existing(path);
+    let db = generation.open_read_only()?;
+    Ok((generation, db))
+}
+
 /// Return the generation directory named by `CURRENT`, or `None` when the file does not exist.
 ///
 /// The record must name a generation that startup cleanup would otherwise remove: a directory,
