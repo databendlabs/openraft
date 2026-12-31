@@ -318,8 +318,6 @@ fn test_validate_rejects_malformed_entries() -> anyhow::Result<()> {
 fn new_raft_state(purge_upto: u64, snap_last: u64, last: u64) -> RaftState<UTConfig> {
     let mut st = RaftState::new(0);
 
-    // TODO: setup log_ids
-
     st.purge_upto = Some(log_id(purge_upto));
     st.snapshot_meta = SnapshotMetaOf::<UTConfig>::new(Some(AtLogPosition::new(log_id(snap_last), ())), None);
 
