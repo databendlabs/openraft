@@ -229,6 +229,14 @@ impl Node {
         self.start().await
     }
 
+    /// Reopen the databases on new endpoints, leaving the old endpoints stopped.
+    pub async fn restart_on(&mut self, port_base: u16) -> anyhow::Result<()> {
+        self.stop().await?;
+        self.settings.api_addr = util::api_addr(port_base, self.settings.id);
+        self.settings.raft_addr = util::raft_addr(port_base, self.settings.id);
+        self.start().await
+    }
+
     /// Remove test data after every assertion has succeeded.
     pub async fn cleanup(mut self) -> anyhow::Result<()> {
         self.stop().await?;
