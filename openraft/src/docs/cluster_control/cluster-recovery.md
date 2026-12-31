@@ -117,6 +117,13 @@ entry whenever a survivor learned that it was committed. When no survivor
 learned of it, none can tell the entry from an uncommitted one, and it is lost
 unless `S` happens to hold it.
 
+For the `raft-kv-rocksdb` example, run
+[`recovery-preflight`](../../../../examples/raft-kv-rocksdb/README.md#recovery-preflight)
+on a stopped, copied store before comparing survivors. It reports the snapshot,
+applied position, optional persisted commit marker, and retained-log boundaries
+without opening either database for writing. Its selected point is evidence from
+that copy, not proof that the copy contains every write a quorum acknowledged.
+
 ### Procedure
 
 1. Stop every node, survivors included, and make sure that no lost node can

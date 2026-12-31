@@ -7,6 +7,10 @@ This crate stores Raft log entries and metadata in the `logs` and `meta` RocksDB
 `RocksLogStore::open()` creates a standalone database. A caller that already owns a suitable
 database can instead pass an `Arc<rocksdb::DB>` to `RocksLogStore::new()`.
 
+`RocksLogStore::open_read_only()` opens an existing database without creating column families or
+repairing purged entries. Use it, together with `first_log_id()`, when inspecting a stopped copy
+for recovery; it never writes the database.
+
 ## Release checks
 
 Run these from the repository root before releasing changes to the RocksDB stores:

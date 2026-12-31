@@ -15,6 +15,7 @@ mod test;
 pub use crate::snapshot::RocksSnapshotBuilder;
 pub use crate::snapshot::RocksSnapshotData;
 pub use crate::state_machine::RocksStateMachine;
+pub use crate::state_machine::RocksStateMachineReadOnly;
 
 #[cfg(test)]
 openraft::declare_raft_types!(

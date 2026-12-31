@@ -68,23 +68,40 @@ where C: RaftTypeConfig
         Self::new(Arc::new(db))
     }
 
+    /// Open an existing log store without taking a writable RocksDB handle or repairing it.
+    ///
+    /// This is intended for inspecting a stopped store copied to a recovery workspace. It does
+    /// not create column families, remove purged entries, or write any metadata.
+    #[openraft::macros::since(version = "0.10.3", change = "inspect an existing log store without writes")]
+    pub fn open_read_only<P>(db_path: P) -> Result<Self, io::Error>
+    where P: AsRef<Path> {
+        let options = Options::default();
+        let column_families = DB::list_cf(&options, db_path.as_ref()).map_err(io::Error::other)?;
+        let db = DB::open_cf_for_read_only(&options, db_path, column_families, false).map_err(io::Error::other)?;
+        Self::from_db(Arc::new(db))
+    }
+
     /// Creates a log store on `db`, which must have the `meta` and `logs` column families.
     ///
     /// Earlier versions of `purge()` recorded the purge point and deleted the purged entries in
     /// two writes, so a crash between them could keep entries at or before the purge point. This
     /// deletes such entries, so that no reader returns a purged entry.
     pub fn new(db: Arc<DB>) -> Result<Self, io::Error> {
+        let store = Self::from_db(db)?;
+        store.delete_purged_entries()?;
+        Ok(store)
+    }
+
+    fn from_db(db: Arc<DB>) -> Result<Self, io::Error> {
         db.cf_handle("meta").expect("column family `meta` not found");
         db.cf_handle("logs").expect("column family `logs` not found");
 
-        let store = Self {
+        Ok(Self {
             db,
             #[cfg(test)]
             wal_sync_error: None,
             _p: Default::default(),
-        };
-        store.delete_purged_entries()?;
-        Ok(store)
+        })
     }
 
     /// Deletes the entries at or before the purge point, which an interrupted two-write purge of
@@ -165,6 +182,20 @@ where C: RaftTypeConfig
             }
             db.flush_wal(true).map_err(io::Error::other)
         }
+    }
+
+    /// Return the first retained log entry, if any.
+    #[openraft::macros::since(version = "0.10.3", change = "inspect the first retained log entry")]
+    pub fn first_log_id(&self) -> Result<Option<LogIdOf<C>>, io::Error> {
+        let mut iterator = self.db.raw_iterator_cf(self.cf_logs());
+        iterator.seek_to_first();
+        let Some(value) = iterator.value() else {
+            iterator.status().map_err(read_logs_err)?;
+            return Ok(None);
+        };
+
+        let entry = serde_json::from_slice::<EntryOf<C>>(value).map_err(read_logs_err)?;
+        Ok(Some(entry.log_id()))
     }
 
     /// Reads the entries of `range` lazily, in index order.
