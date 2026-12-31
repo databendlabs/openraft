@@ -48,6 +48,8 @@ pub struct RocksLogStore<C>
 where C: RaftTypeConfig
 {
     db: Arc<DB>,
+    #[cfg(test)]
+    wal_sync_error: Option<&'static str>,
     _p: PhantomData<C>,
 }
 
@@ -77,6 +79,8 @@ where C: RaftTypeConfig
 
         let store = Self {
             db,
+            #[cfg(test)]
+            wal_sync_error: None,
             _p: Default::default(),
         };
         store.delete_purged_entries()?;
@@ -147,6 +151,20 @@ where C: RaftTypeConfig
         self.db.put_cf(self.cf_meta(), M::KEY, json_value).map_err(|e| io::Error::other(e.to_string()))?;
 
         Ok(())
+    }
+
+    /// Owns the DB handle until the WAL sync completes, then drops it before reporting the result.
+    fn wal_sync(&self) -> impl FnOnce() -> io::Result<()> + Send + 'static + use<C> {
+        let db = self.db.clone();
+        #[cfg(test)]
+        let error = self.wal_sync_error;
+        move || {
+            #[cfg(test)]
+            if let Some(error) = error {
+                return Err(io::Error::other(error));
+            }
+            db.flush_wal(true).map_err(io::Error::other)
+        }
     }
 
     /// Reads the entries of `range` lazily, in index order.
@@ -246,8 +264,7 @@ where C: RaftTypeConfig
         self.put_meta::<meta::Vote>(vote)?;
 
         // Vote must be persisted to disk before returning.
-        let db = self.db.clone();
-        C::spawn_blocking(move || db.flush_wal(true).map_err(|e| io::Error::other(e.to_string()))).await??;
+        C::spawn_blocking(self.wal_sync()).await??;
 
         Ok(())
     }
@@ -266,13 +283,11 @@ where C: RaftTypeConfig
         //
         // But the above `write()` must be called in this function, not in another task.
         // Because when the function returns, it requires the log entries can be read.
-        let db = self.db.clone();
+        let sync = self.wal_sync();
         std::thread::spawn(move || {
-            let res = db.flush_wal(true).map_err(io::Error::other);
-            // Drop this DB handle before the callback reports completion: a caller that then
-            // drops the store can reopen the DB, which stays locked until its last handle drops.
-            drop(db);
-            callback.io_completed(res);
+            // The sync drops its DB handle before the callback, so a caller that then drops
+            // the store can reopen the DB without running into its lock.
+            callback.io_completed(sync());
         });
 
         // Return now, and the callback will be invoked later when IO is done.

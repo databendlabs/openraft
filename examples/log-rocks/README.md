@@ -7,6 +7,21 @@ This crate stores Raft log entries and metadata in the `logs` and `meta` RocksDB
 `RocksLogStore::open()` creates a standalone database. A caller that already owns a suitable
 database can instead pass an `Arc<rocksdb::DB>` to `RocksLogStore::new()`.
 
+## Release checks
+
+Run these from the repository root before releasing changes to the RocksDB stores:
+
+| Command | Coverage |
+|---|---|
+| `make test-example-log-rocks` | Log conformance and reopen, including injected WAL sync errors reaching `save_vote()` and append completion. |
+| `make test-example-sm-rocks` | [Process interruption](../sm-rocks/src/state_machine/recovery_test/crash_test.rs) at apply and snapshot publication boundaries, followed by reopening the database. |
+| `make test-example-raft-kv-rocksdb` | [Cluster recovery](../raft-kv-rocksdb/tests/cluster/test_snapshot_recovery.rs), including a restarted snapshot recipient that resumes replication. |
+
+The [snapshot crash simulation](../../tests-turmoil/src/scenarios/snapshot_install_crash_test.rs)
+also drops unflushed log writes in its power-loss model. Killing a RocksDB process
+leaves the OS and storage caches running; these real-backend tests do not prove
+recovery after power loss.
+
 ## Performance
 
 Raft log workloads are mostly append-only, with occasional suffix truncation and prefix purging.
