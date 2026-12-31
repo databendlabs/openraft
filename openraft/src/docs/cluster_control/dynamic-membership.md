@@ -231,9 +231,22 @@ so retrying is safe.
 
 ## Updating Node Metadata
 
-To update node metadata (e.g., network address), use `ChangeMembers::SetNodes`.
+Choose an edit by what it may change:
 
-**⚠️ Warning:** Misusing `SetNodes` can cause split-brain. Use `RemoveNodes` + `add_learner` instead when possible.
+| Intent | Use | Effect |
+|---|---|---|
+| Add learners | [`Raft::add_learner()`] for one, [`ChangeMembers::AddNodes`] for several | Existing nodes keep their roles and metadata. |
+| Remove learners | [`ChangeMembers::RemoveNodes`] | Removes their metadata and stops replication. Demote a voter before removing its metadata in a separate edit. |
+| Update specific node records | [`ChangeMembers::SetNodes`] | Replaces records for supplied IDs, including live voters. Adds missing IDs as learners. |
+| Replace the complete node map | [`ChangeMembers::ReplaceAllNodes`] | Also removes omitted learners. Include every voter, including those in earlier voter sets during a joint change. |
+
+The leader replaces replication and heartbeat clients for remote peers whose
+metadata changes; peers whose metadata stays the same keep their clients.
+When deriving a replacement map from the current membership, pass its log ID
+as [`Precondition::LastMembershipLogId`] to [`Raft::change_membership_if()`].
+
+**Warning:** `SetNodes` and `ReplaceAllNodes` can change where traffic for a
+live voter goes. An updated address must reach the same node with the same log.
 
 ### Split-Brain Risk
 
@@ -264,7 +277,9 @@ Mistakenly updating `b`'s address from `y` to `w` would enable both `x, y` and `
 - `a, b` confirm `a` as leader
 
 
-**Recommendation:** Use `RemoveNodes` + `add_learner` instead of `SetNodes` to avoid split-brain.
+For a replacement with a different log, use a fresh ID and add it as a learner.
+If replacing a voter, promote the new node and remove the old one through a
+voter edit. Removing and re-adding an ID does not make it safe to reuse.
 
 ### Network Implementation Safety
 
@@ -295,9 +310,11 @@ Exercise additional care when:
 [`UncommittedLeaderLog`]: `crate::errors::UncommittedLeaderLog`
 [`UnsupportedMembershipTransition`]: `crate::errors::UnsupportedMembershipTransition`
 [`extended membership`]: `crate::docs::data::extended_membership`
+[`ChangeMembers::AddNodes`]: `crate::impls::ChangeMembers::AddNodes`
 [`ChangeMembers::Batch`]: `crate::impls::ChangeMembers::Batch`
 [`ChangeMembers::SetNodes`]: `crate::impls::ChangeMembers::SetNodes`
 [`ChangeMembers::RemoveNodes`]: `crate::impls::ChangeMembers::RemoveNodes`
+[`ChangeMembers::ReplaceAllNodes`]: `crate::impls::ChangeMembers::ReplaceAllNodes`
 [`Config::allow_log_reversion`]: `crate::config::Config::allow_log_reversion`
 [`RaftNetworkFactory`]: `crate::network::RaftNetworkFactory`
 [`RaftNetworkV2`]: `crate::network::RaftNetworkV2`
