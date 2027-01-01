@@ -126,6 +126,41 @@ storage fails, returns `Result<Resp, Err>` with any `Err` that implements
 [`raft-kv-rocksdb`](../raft-kv-rocksdb/) registers its reads this way, so a read
 gets a server error when Raft has stopped or RocksDB fails it.
 
+## Retrying learner promotion
+
+`app_http::promote_learners` takes one bounded step toward promoting a set of
+node IDs in a majority-quorum cluster. `raft-kv-memstore` and the Jepsen test
+app expose it as `POST /promote-learners`. The body maps intended IDs to
+metadata for IDs you may add, or `null` for IDs that must already exist:
+
+```json
+{"2": null, "3": {"raft_addr": "127.0.0.1:22003", "data": "127.0.0.1:21003"}}
+```
+
+Send the request to the current leader. The endpoint confirms leadership,
+reads membership, and either adds one missing learner or waits for catch-up
+and proposes the guarded voter edit. It uses one three-second budget and does
+not redirect or automatically retry. Use a longer deadline on the HTTP client.
+
+The `Ok` payload reports `outcome`, the last observed `leader` and `membership`,
+and the IDs that passed the replication wait (`caught_up`). Inspect `outcome.status`:
+
+| Status | Next step |
+| --- | --- |
+| `learner_added` | Record the admitted ID and change its metadata value to `null` in future attempts. |
+| `pending` | No proposal at the reported stage. Retry after finding the leader again, or have the owner of an unrelated joint config finish it. |
+| `rejected` | Read the reason. Retry only if `retryable` or after correcting the request. An earlier stage can still be committed. |
+| `unknown` | The write may have taken effect. Inspect current membership before retrying. Treat a lost HTTP response the same way. |
+| `committed` | The uniform config at `log_id` includes all intended voters. |
+
+On retry, discover the leader again and use the same intended IDs. Use `null`
+for every ID whose admission you have observed. Authorize the addition of an
+absent ID only when it belongs to this admission, not when its absence might
+reflect an intentional removal. Never reuse an ID with a different log.
+`membership.last` may show an uncommitted entry; even `membership.committed`
+may be joint. The attempt recomputes the voter edit from the current membership
+and will not flatten an unrelated joint config.
+
 ## Client
 
 `Client` sends requests to an application server and updates its target when an

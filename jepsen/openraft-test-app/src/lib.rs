@@ -155,6 +155,7 @@ pub async fn start_raft_node(options: Opt) -> std::io::Result<()> {
 
         app_http::Server::new(app)
             .add_openraft_routes()
+            .add_learner_promotion_route()
             .post("/append-membership", http_api::append_membership)
             .post_raft("/read", http_api::read)
             .post_raft("/linearizable_read", http_api::linearizable_read)

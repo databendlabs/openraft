@@ -215,6 +215,30 @@ where
     }
 }
 
+impl<C, SM, Data> Server<App<C, SM, Data>>
+where
+    C: RaftTypeConfig<
+            Node = NodeInfo,
+            Membership = openraft::Membership<openraft::alias::NodeIdOf<C>, NodeInfo>,
+            MembershipEdit = ChangeMembers<openraft::alias::NodeIdOf<C>, NodeInfo>,
+        >,
+    SM: RaftStateMachine<C>,
+    App<C, SM, Data>: Send + Sync + 'static,
+{
+    /// Add `POST /promote-learners` for the default majority membership type.
+    /// See [`crate::promote_learners`] for the request and retry contract.
+    #[since(version = "0.10.3")]
+    pub fn add_learner_promotion_route(self) -> Self {
+        self.post(
+            "/promote-learners",
+            |app: Arc<App<C, SM, Data>>, learners: BTreeMap<C::NodeId, Option<NodeInfo>>| async move {
+                let report = crate::promote_learners(&app.raft, &learners, std::time::Duration::from_secs(3)).await;
+                Ok::<_, openraft::errors::Infallible>(report)
+            },
+        )
+    }
+}
+
 /// Build a route that decodes the request body as `Req`, calls `handler`, and turns its output
 /// into a response with `reply`.
 fn wrap<D, Req, Out, Fut, F>(app: Arc<D>, handler: F, reply: fn(Out) -> Response<Full<Bytes>>) -> Handler

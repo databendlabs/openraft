@@ -66,6 +66,38 @@ raft.change_membership(btreeset!{1,2,3}, false).await?;
 
 See [cluster example](https://github.com/databendlabs/openraft/blob/d041202a9f30b704116c324a6adc4f2ec28029fa/examples/raft-kv-memstore/tests/cluster/test_cluster.rs#L75-L103) for complete code.
 
+### Retrying learner promotion
+
+Retry the intent to promote particular node IDs, not the previous request's
+replacement voter set. After a lost response, the learner or voter entry may
+already have committed.
+
+1. Find the leader again and confirm leadership with a quorum. Read its
+   `membership.last` and `membership.committed`. Wait if they differ.
+2. For an absent ID whose admission you own, call `add_learner(id, node, false)`.
+   Read membership again after an acknowledgment or a lost response. Once you
+   know the learner was added, do not re-add it if another operator removes it.
+3. For learners still to promote, use [`Wait::replication`] on that leader with
+   the observed membership entry's index and the configured lag threshold. If
+   leadership or membership changes, start the observation again. Catch-up
+   measures replication, not application of the entries.
+4. For a uniform config, add the intended IDs to its voter set. For a committed
+   joint config, finish it only if its final set is the starting set plus the
+   intended IDs. Leave a different joint config for its owner to resolve.
+   Submit the recomputed edit with [`Raft::change_membership_if()`] and
+   [`Precondition::LastMembershipLogId`] from the observed membership. Openraft
+   itself guards the second proposal against supersession.
+
+Report success only when the final uniform membership is committed. A typed
+rejection describes the proposal that failed; earlier learner or joint entries
+can still be committed. A write timeout or lost response leaves the result
+unknown. A timeout during catch-up means this attempt did not propose a voter
+change; it says nothing about an earlier attempt.
+
+The [HTTP application example][promotion-example] implements this workflow for
+majority-quorum memberships and exposes the learner addition, catch-up, joint,
+and committed voter states.
+
 ### Mixing voter and node removals
 
 With [`ChangeMembers::Batch`], the edits produce one target membership. `retain`
@@ -298,6 +330,8 @@ Exercise additional care when:
 - [`node_lifecycle`]: Internal mechanics of node state transitions
 - [`monitoring_maintenance`]: Operational guide for cluster monitoring and maintenance
 
+[promotion-example]: https://github.com/databendlabs/openraft/tree/main/examples/app-http#retrying-learner-promotion
+[`Wait::replication`]: `crate::metrics::Wait::replication`
 [`Raft::add_learner()`]: `crate::Raft::add_learner`
 [`Raft::change_membership()`]: `crate::Raft::change_membership`
 [`Raft::change_membership_if()`]: `crate::Raft::change_membership_if`
