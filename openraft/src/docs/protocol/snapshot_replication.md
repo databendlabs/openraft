@@ -153,6 +153,15 @@ records the snapshot's last log id as the follower's matching log id. A
 snapshot that is only staged, to be installed at a later restart, is not
 installed: answer the leader with an error, and it sends the snapshot again.
 
+Snapshot installation does not write the log store's commit marker. Even if
+[`read_committed()`] returns an older log ID or `None`, startup recovers the
+installed prefix from the durable applied state or snapshot. The marker bounds
+replay of retained logs beyond that recovered position.
+
+Offline recovery tools can read the same durable positions without starting
+Raft. For example, [RocksDB recovery preflight] reads the applied log ID from the
+active state-machine generation even though `log-rocks` does not save a marker.
+
 ## 3. Purge Logs
 
 The final step is to purge logs up to [`snapshot_meta.last_log_id`].
@@ -202,7 +211,9 @@ the snapshot are appended, or the hole above would stay in the log.
 
 
 [`get_initial_state()`]: `crate::storage::StorageHelper::get_initial_state`
+[`read_committed()`]: `crate::storage::RaftLogStorage::read_committed`
 [`snapshot_meta.last_log_id`]: `crate::storage::SnapshotMeta::last_log_id`
+[RocksDB recovery preflight]: https://github.com/databendlabs/openraft/blob/main/examples/raft-kv-rocksdb/README.md#recovery-preflight
 
 [`Raft::install_full_snapshot()`]: `crate::Raft::install_full_snapshot`
 [`full_snapshot()`]: `crate::network::NetSnapshot::full_snapshot`

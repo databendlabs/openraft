@@ -180,11 +180,12 @@ where C: RaftTypeConfig
 
     /// Returns the last committed log id saved by [`Self::save_committed`].
     ///
-    /// On startup, [`StorageHelper::get_initial_state`] reads it and re-applies logs through it,
-    /// so it bounds startup replay. After a restart, the store returns the last marker it made
-    /// durable. For a best-effort store this can be older than the last one saved before a crash;
-    /// startup then re-applies fewer entries, and the node catches up as it learns the cluster
-    /// commit. See [`Self::save_committed`].
+    /// Snapshot installation does not update this marker. It bounds startup replay only beyond
+    /// the position [`StorageHelper::get_initial_state`] recovers from the state machine or
+    /// snapshot. After a restart, the store returns the last marker it made durable. For a
+    /// best-effort store this can be older than the last one saved before a crash; startup then
+    /// re-applies fewer entries, and the node catches up as it learns the cluster commit. See
+    /// [`Self::save_committed`].
     ///
     /// The default implementation returns `None`, so startup re-applies no log beyond the state
     /// machine's recovered position.
