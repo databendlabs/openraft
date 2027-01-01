@@ -2662,10 +2662,8 @@ where
                     let applied_end = st.apply_progress.flushed().cloned().next_index();
                     self.runtime_stats.exclude_log_stages(applied_end..last.index() + 1);
 
-                    // Successful installation advances the applied and snapshot positions. The
-                    // optional persisted commit marker bounds log replay, not snapshot recovery.
-                    // Whether an adapter needs it advanced here is tracked in
-                    // https://github.com/databendlabs/openraft/issues/2918.
+                    // The installed snapshot covers its prefix on restart. A commit marker
+                    // only bounds log replay beyond the recovered applied position.
                     st.apply_progress.try_flush(last.clone());
                     st.snapshot.try_flush(last.clone());
                 }
