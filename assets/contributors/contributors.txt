@@ -4,7 +4,6 @@ AustenSchunk
 bohutang
 byronwasti
 caicancai
-CentRa-Linux
 chahat-101
 cjot
 claude
@@ -33,12 +32,11 @@ hadronzoo
 HaHa421
 homa31
 iamazy
-iMashtak
 jamals86
+jcalcote
 jdockerty
 jgrund
 jkosh44
-josedab
 justinlatimer
 kper
 leiysky
@@ -52,7 +50,6 @@ maciejkow
 manuelarte
 manuelgdlvh
 MarinPostma
-markus-behrens
 marvin-j97
 mengxuroblox
 mfelsche
@@ -74,7 +71,7 @@ polaz
 ppamorim
 PsiACE
 Qian-Cheng-nju
-rvielma
+QuentinCody
 sainad2222
 SAY-5
 schreter
