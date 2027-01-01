@@ -350,6 +350,9 @@
 (defn change-membership! [endpoint node-ids]
   (ok-value (post! endpoint "/change-membership" node-ids)))
 
+(defn promote-learners! [endpoint learners]
+  (ok-value (post! endpoint "/promote-learners" learners)))
+
 (defn transfer-leader!
   "Asks the node at endpoint to hand leadership to node-id. A node that does not
   lead ignores the request, so only metrics show whether it took effect."

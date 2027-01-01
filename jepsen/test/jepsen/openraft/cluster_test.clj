@@ -647,34 +647,49 @@
             #{"n1" "n2" "n4"}]
            (cluster/voter-configs test status)))))
 
-(deftest bootstrap-finishes-promotion-after-a-leader-change
+(deftest bootstrap-reconciles-lost-learner-and-promotion-responses
   (let [nodes (:nodes test-config)
-        initial (stored-membership 4 [["n1"]] nodes)
-        joint (stored-membership 5 [["n1"] nodes] nodes)
-        uniform (stored-membership 7 [nodes] nodes)
+        initial (stored-membership 0 [["n1"]] ["n1"])
+        one-learner (stored-membership 2 [["n1"]] ["n1" "n2"])
+        both-learners (stored-membership 3 [["n1"]] nodes)
+        joint (stored-membership 4 [["n1"] nodes] nodes)
+        uniform (stored-membership 6 [nodes] nodes)
         phase (atom :initial)
         observations {:initial [1 "n1" initial]
+                      :one-learner [1 "n1" one-learner]
+                      :both-learners [1 "n1" both-learners]
                       :joint [2 "n3" joint]
                       :uniform [2 "n3" uniform]}
-        changes (atom [])]
+        attempts (atom [])]
     (with-redefs [client/init! (constantly nil)
-                  client/add-learner! (constantly nil)
                   client/metrics! (fn [endpoint]
                                     (let [[term leader membership] (observations @phase)
                                           leader-endpoint (client/api-endpoint test-config leader)
                                           state (if (= leader-endpoint endpoint) "Leader" "Follower")]
                                       (metrics state term leader membership membership)))
-                  client/change-membership!
-                  (fn [endpoint voter-ids]
-                    (swap! changes conj [endpoint voter-ids])
+                  client/promote-learners!
+                  (fn [endpoint learners]
+                    (swap! attempts conj [endpoint learners])
                     (case @phase
                       :initial (do
-                                 (reset! phase :joint)
-                                 (throw (ex-info "OpenRaft API returned Err"
-                                                 {:kind :openraft-error
-                                                  :error {:ForwardToLeader {:leader_id "n3"}}})))
-                      :joint (reset! phase :uniform)))]
-      (let [{:keys [leader metrics]} (cluster/bootstrap! test-config)]
-        (is (= [["n1:21001" nodes] ["n3:21001" nodes]] @changes))
+                                 (reset! phase :one-learner)
+                                 (throw (ex-info "lost learner response" {:kind :request-timeout})))
+                      :one-learner (do
+                                     (reset! phase :both-learners)
+                                     {:outcome {:status "learner_added" :node_id "n3"}})
+                      :both-learners (do
+                                       (reset! phase :joint)
+                                       {:outcome {:status "unknown" :stage "promote"}})
+                      :joint (do
+                               (reset! phase :uniform)
+                               {:outcome {:status "committed" :voters nodes}})))]
+      (let [{:keys [leader metrics]} (cluster/bootstrap! test-config)
+            n2 {:raft_addr "n2:22001" :data "n2:21001"}
+            n3 {:raft_addr "n3:22001" :data "n3:21001"}]
+        (is (= [["n1:21001" {"n2" n2 "n3" n3}]
+                ["n1:21001" {"n2" nil "n3" n3}]
+                ["n1:21001" {"n2" nil "n3" nil}]
+                ["n3:21001" {"n2" nil "n3" nil}]]
+               @attempts))
         (is (= "n3" leader))
         (is (= uniform (get-in metrics [leader :committed_membership_config])))))))

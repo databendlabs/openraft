@@ -391,72 +391,52 @@
                        :metrics (get metrics leader)})))
     (voter-config-sets test configs)))
 
-(defn- retryable-bootstrap-change? [e]
-  (let [{:keys [kind error]} (ex-data e)
-        membership-error (:ChangeMembershipError error)
-        variant (when (and (map? membership-error)
-                           (= 1 (count membership-error)))
-                  (ffirst membership-error))]
-    (and (= :openraft-error kind)
-         (or (contains? error :ForwardToLeader)
-             (contains? error :LogEntryDiscarded)
-             (#{:InProgress :UncommittedLeaderLog} variant)))))
-
-(defn- promote-bootstrap-learners! [test]
-  (let [voter-ids (mapv client/node-host (:nodes test))
-        target-voters (set voter-ids)]
-    (await/until!
-     :bootstrap-voters
-     #(let [{:keys [leader effective-log-id committed-log-id stable? voters] :as status}
-            (membership-status test)]
-        (when (or (nil? leader) (not= effective-log-id committed-log-id))
-          (await/retry! :bootstrap-voters {:status (dissoc status :metrics)}))
-        ;; Retrying the same voter set can finish a committed joint config.
-        (when-not (and stable? (= target-voters voters))
-          (info "Changing OpenRaft membership to" voter-ids "on" leader)
-          (try
-            (client/change-membership! (client/api-endpoint test leader) voter-ids)
-            (catch clojure.lang.ExceptionInfo e
-              (if (retryable-bootstrap-change? e)
-                (await/retry! :bootstrap-voters {:leader leader :error (:error (ex-data e))})
-                (throw e))))))
-     {:log-message "Waiting to promote the OpenRaft bootstrap learners"
-      :timeout 60000})))
+(defn- bootstrap-promotion! [test initial-leader]
+  ;; Bootstrap owns admission of these fresh IDs. Once an ID is admitted,
+  ;; retries may promote it but must not re-add it.
+  (let [admitted (atom #{})
+        expected-voters (test-node-ids test)
+        learners (into {}
+                       (for [node (remove #{initial-leader} (:nodes test))
+                             :let [{:keys [node-id api-addr raft-addr]} (node-info test node)]]
+                         [node-id {:raft_addr raft-addr :data api-addr}]))]
+    (when (seq learners)
+      (await/until!
+       :bootstrap-voters
+       #(let [{:keys [leader effective-log-id committed-log-id voters]
+               known-learners :learners :as status} (membership-status test)]
+          (when (or (nil? leader) (nil? committed-log-id) (not= effective-log-id committed-log-id))
+            (await/retry! :bootstrap-voters {:status (dissoc status :metrics)}))
+          (let [seen (swap! admitted into (concat voters known-learners))
+                request (into {} (map (fn [[id metadata]]
+                                        [id (when-not (contains? seen id) metadata)]))
+                              learners)
+                outcome (try
+                          (:outcome (client/promote-learners! (client/api-endpoint test leader) request))
+                          (catch Exception e
+                            (if (modeled-metrics-failure? e)
+                              (await/retry! :bootstrap-voters {:leader leader :failure-kind (:kind (ex-data e))})
+                              (throw e))))
+                retry-data {:leader leader :outcome outcome}]
+            (case (:status outcome)
+              "committed" (if (= expected-voters (set (:voters outcome)))
+                            outcome
+                            (throw (ex-info "Unexpected bootstrap voters" retry-data)))
+              "learner_added" (do
+                                (swap! admitted conj (:node_id outcome))
+                                (await/retry! :bootstrap-voters retry-data))
+              ("pending" "unknown") (await/retry! :bootstrap-voters retry-data)
+              "rejected" (if (:retryable outcome)
+                           (await/retry! :bootstrap-voters retry-data)
+                           (throw (ex-info "OpenRaft rejected bootstrap promotion" retry-data)))
+              (throw (ex-info "Unexpected bootstrap promotion response" retry-data)))))
+       {:log-message "Waiting to promote the OpenRaft bootstrap learners"
+        :retry-interval 100
+        :timeout 60000}))))
 
 (defn bootstrap! [test]
-  (let [leader (jepsen/primary test)
-        leader-id (client/node-host leader)
-        leader-endpoint (client/api-endpoint test leader)
-        learners (remove #{leader} (:nodes test))]
+  (let [leader (jepsen/primary test)]
     (info "Initializing OpenRaft cluster on" leader)
-    (client/init! leader-endpoint)
-
-    ;; OpenRaft rejects a membership change until the leader commits its blank
-    ;; log, which also commits the initial membership entry. `init!` only waits
-    ;; for the initial membership entry to be flushed, and `current_leader` is
-    ;; set as soon as the vote commits, which is still before that entry
-    ;; commits. Waiting for the leader alone therefore races with the first
-    ;; add-learner, which fails with `ChangeMembershipError::UncommittedLeaderLog`.
-    (await/until!
-     :bootstrap-membership
-     #(try
-        (let [metrics (client/metrics! leader-endpoint)]
-          (if (and (= leader-id (:current_leader metrics))
-                   (membership-committed? metrics))
-            metrics
-            (await/retry! :bootstrap-membership {:metrics metrics})))
-        (catch Exception e
-          (if (modeled-metrics-failure? e)
-            (await/retry! :bootstrap-membership
-                          {:failure-kind (:kind (ex-data e))})
-            (throw e))))
-     {:log-message "Waiting for initial OpenRaft leader to commit its membership"
-      :timeout 60000})
-
-    (doseq [node learners
-            :let [{:keys [node-id api-addr raft-addr]} (node-info test node)]]
-      (info "Adding OpenRaft learner" node)
-      (client/add-learner! leader-endpoint node-id api-addr raft-addr))
-
-    (promote-bootstrap-learners! test)
+    (client/init! (client/api-endpoint test leader))
+    (bootstrap-promotion! test leader)
     (await-ready! test)))

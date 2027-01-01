@@ -119,6 +119,7 @@ fn invalid_config(e: ConfigError) -> std::io::Error {
 fn new_http_server(app: Arc<App>) -> app_http::Server<App> {
     app_http::Server::new(app)
         .add_openraft_routes()
+        .add_learner_promotion_route()
         .post("/read", http_api::read)
         .post_raft("/linearizable_read", http_api::linearizable_read)
         .post("/follower_read", http_api::follower_read)

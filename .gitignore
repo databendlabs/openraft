@@ -5,6 +5,7 @@ vendor
 .idea
 .zed
 tests/_log
+/examples/app-http/_log/
 **/__pycache__
 
 # File Ignores ###############################################################
