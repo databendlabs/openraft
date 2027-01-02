@@ -50,6 +50,11 @@ where
     AddVoterIds(BTreeSet<NID>),
 
     /// Add voters with corresponding nodes.
+    ///
+    /// By default, the leader rejects voter IDs not already in the committed membership, even if
+    /// this edit supplies their metadata. Use [`Self::AddNodes`] first, then [`Self::AddVoterIds`].
+    /// Insertion in one step requires [`Config::allow_unvalidated_voters`](crate::Config::allow_unvalidated_voters).
+    #[since(version = "0.10.3", change = "gate insertion of new node IDs behind an opt-out")]
     AddVoters(BTreeMap<NID, N>),
 
     /// Remove voters, leave removed voters as learner or not.

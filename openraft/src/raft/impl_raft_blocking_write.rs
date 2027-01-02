@@ -35,9 +35,13 @@ where
     ///
     /// The target, the membership that applying `members` produces, has to hold a node for each of
     /// its voters and for each node ID that `members` sets a role for, otherwise it fails with
-    /// [`LearnerNotFound`]. A new voter therefore has to be added as a learner first, such as with
-    /// [`Self::add_learner()`], unless `members` adds its node, as [`ChangeMembers::AddVoters`]
-    /// does.
+    /// [`LearnerNotFound`]. Add new voters as learners first with [`Self::add_learner()`], then
+    /// wait for each to replicate through the latest membership entry. A blocking `add_learner`
+    /// waits only through its own admission entry. By default, the leader rejects a new voter
+    /// that is not in the committed membership, has no recent RPC acknowledgement, or has not
+    /// replicated enough logs. See [`VoterPromotionError`] and
+    /// [`Config::allow_unvalidated_voters`]. The same check applies to
+    /// [`Self::change_membership_if()`] and [`Self::change_membership_with_payload()`].
     ///
     /// Internally:
     /// - If openraft can prove that every quorum of the current config intersects every quorum of
@@ -86,6 +90,9 @@ where
     ///
     /// [`UncommittedLeaderLog`]: crate::errors::UncommittedLeaderLog
     /// [`LearnerNotFound`]: crate::errors::LearnerNotFound
+    /// [`VoterPromotionError`]: crate::errors::VoterPromotionError
+    /// [`Config::allow_unvalidated_voters`]: crate::Config::allow_unvalidated_voters
+    #[since(version = "0.10.3", change = "check new voters before appending the membership")]
     #[since(version = "0.10.0", change = "the second step appends the target of the edit")]
     #[since(
         version = "0.10.0",
@@ -283,8 +290,10 @@ where
     /// - [`UnprovenReadWriteIntersection`], when openraft cannot prove that every read quorum of
     ///   the proposed membership intersects every write quorum.
     /// - [`NodeMetadataChanged`], when the proposed membership gives a different `Node` to a node
-    ///   id the cluster already knows. Adding and removing a node stay allowed; an intentional
-    ///   metadata update is still [`ChangeMembers::SetNodes`].
+    ///   id the cluster already knows. An intentional metadata update is still
+    ///   [`ChangeMembers::SetNodes`].
+    /// - [`VoterPromotionError`], when a new voter is not yet admitted, reachable, or caught up.
+    ///   See [`Config::allow_unvalidated_voters`].
     /// - [`ClientWriteError::PreconditionFailed`], when any supplied [`Precondition`] does not
     ///   hold. All preconditions are checked before anything is validated or written.
     ///
@@ -343,6 +352,9 @@ where
     /// [`NodeRole::ReceiveLogs`]: crate::membership::NodeRole::ReceiveLogs
     /// [`UnprovenReadWriteIntersection`]: crate::errors::UnprovenReadWriteIntersection
     /// [`NodeMetadataChanged`]: crate::errors::NodeMetadataChanged
+    /// [`VoterPromotionError`]: crate::errors::VoterPromotionError
+    /// [`Config::allow_unvalidated_voters`]: crate::Config::allow_unvalidated_voters
+    #[since(version = "0.10.3", change = "check new voters before appending the membership")]
     #[since(
         version = "0.10.0",
         change = "accept a transition when an old voter set and a new voter set have intersecting majorities"

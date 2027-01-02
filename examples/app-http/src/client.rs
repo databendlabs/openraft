@@ -313,10 +313,11 @@ where C: RaftTypeConfig<Node = NodeInfo>
 
     /// Change membership to the specified set of nodes.
     ///
-    /// A node in `req` that is not a voter yet has to be added as a learner first, with
-    /// [`Self::add_learner`], otherwise the change fails with [`LearnerNotFound`].
+    /// Add each new voter as a learner with [`Self::add_learner`], then wait for it to
+    /// replicate through the latest membership entry. The leader can reject an unreachable
+    /// or lagging learner with [`VoterPromotionError`]; check its progress before retrying.
     ///
-    /// [`LearnerNotFound`]: openraft::errors::LearnerNotFound
+    /// [`VoterPromotionError`]: openraft::errors::VoterPromotionError
     pub async fn change_membership(
         &self,
         req: &BTreeSet<C::NodeId>,

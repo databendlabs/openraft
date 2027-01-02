@@ -185,6 +185,7 @@ impl SnapshotPolicy {
 /// - [`SnapshotPolicy`] for snapshot triggering strategies
 ///
 /// [`Raft::new`]: crate::Raft::new
+#[since(version = "0.10.3", change = "added `allow_unvalidated_voters` option")]
 #[since(version = "0.10.3", change = "added `append_entries_timeout` option")]
 #[since(
     version = "0.10.1",
@@ -319,11 +320,28 @@ pub struct Config {
     /// With `blocking` set, `add_learner` waits until the learner has replicated the membership log
     /// that adds it, and is at most this many log entries behind the leader's last log.
     ///
+    /// The leader also uses this lag limit when validating voter promotions.
+    ///
     /// It does not decide whether a follower gets log entries or a snapshot. The leader sends a
     /// snapshot when the entries a follower needs are already purged; see
     /// [snapshot replication](crate::docs::protocol::replication::snapshot_replication).
     #[cfg_attr(feature = "clap", clap(long, default_value_t = DEFAULTS.replication_lag_threshold))]
     pub replication_lag_threshold: u64,
+
+    /// Allow adding voters without first validating them as learners. Defaults to `false`.
+    ///
+    /// By default, a new voter must already be known to the leader. Before granting it a new
+    /// quorum role, the leader requires unchanged node metadata, an RPC acknowledgement within
+    /// [`Self::election_timeout_max`], and replication through the latest membership entry
+    /// with at most [`Self::replication_lag_threshold`] entries of lag. The leader needs no RPC
+    /// or peer replication to promote itself.
+    ///
+    /// Set this only for tests or when deliberately accepting the risk of losing quorum.
+    /// It does not bypass Raft's membership transition rules or affect initialization.
+    #[since(version = "0.10.3")]
+    #[cfg_attr(feature = "clap", clap(long))]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub allow_unvalidated_voters: bool,
 
     /// The snapshot policy to use for a Raft node.
     #[cfg_attr(feature = "clap", clap(
@@ -878,6 +896,7 @@ impl Default for Config {
             max_payload_entries: DEFAULTS.max_payload_entries,
             max_append_entries: Some(DEFAULTS.max_append_entries),
             replication_lag_threshold: DEFAULTS.replication_lag_threshold,
+            allow_unvalidated_voters: false,
             snapshot_policy: DEFAULTS.snapshot_policy.clone(),
             snapshot_max_chunk_size: DEFAULTS.snapshot_max_chunk_size,
             max_in_snapshot_log_to_keep: DEFAULTS.max_in_snapshot_log_to_keep,

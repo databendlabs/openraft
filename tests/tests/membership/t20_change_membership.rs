@@ -484,6 +484,7 @@ async fn uncommitted_leader_log_blocks_the_change() -> anyhow::Result<()> {
         router.set_network_error(1, false);
         router.clear_rpc_pre_hook(RpcKind::AppendEntries).await;
         new_leader.wait(timeout()).applied_index(Some(noop_log_id.index), "blank log committed").await?;
+        new_leader.wait(timeout()).replication(3, Some(noop_log_id.index), 0).await?;
 
         let resp = new_leader.change_membership([0, 1, 2, 3], false).await?;
 

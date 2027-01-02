@@ -173,7 +173,9 @@ async fn change_membership_completes_with_unproven_intersection() -> Result<()> 
         "--- make learner 4 a voter: no step is provable, so the change needs a joint membership"
     );
     let target = {
-        let response = cluster.raft(1).change_membership(btreeset! {1, 2, 3, 4}, false).await?;
+        let leader = cluster.raft(1);
+        leader.wait(timeout()).replication(4, Some(1), 0).await?;
+        let response = leader.change_membership(btreeset! {1, 2, 3, 4}, false).await?;
         let expected_log_id = log_id::<TypeConfig>(1, 1, 3);
         assert_eq!(expected_log_id, response.log_id);
         let target = Membership::new_with_defaults(vec![btreeset! {1, 2, 3, 4}], []);

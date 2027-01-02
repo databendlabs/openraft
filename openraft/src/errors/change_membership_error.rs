@@ -9,11 +9,13 @@ use crate::errors::NodeMetadataChanged;
 use crate::errors::UncommittedLeaderLog;
 use crate::errors::UnprovenReadWriteIntersection;
 use crate::errors::UnsupportedMembershipTransition;
+use crate::errors::VoterPromotionError;
 use crate::errors::WriteVoterWithoutReceiveLogs;
 use crate::node::NodeId;
 use crate::vote::RaftCommittedLeaderId;
 
 /// The set of errors which may take place when requesting to propose a config change.
+#[since(version = "0.10.3", change = "added `VoterPromotion` variant")]
 #[since(version = "0.10.0", change = "added `WriteVoterWithoutReceiveLogs` variant")]
 #[since(
     version = "0.10.0",
@@ -77,6 +79,11 @@ where
     #[since(version = "0.10.0")]
     #[error(transparent)]
     WriteVoterWithoutReceiveLogs(#[from] WriteVoterWithoutReceiveLogs<NID>),
+
+    /// A node has not been admitted or is not ready for a new quorum role.
+    #[since(version = "0.10.3")]
+    #[error(transparent)]
+    VoterPromotion(#[from] VoterPromotionError<NID>),
 
     /// The [`RaftMembership`] implementation rejected the change for a reason of its own.
     ///

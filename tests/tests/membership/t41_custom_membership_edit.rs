@@ -213,6 +213,7 @@ async fn custom_edit_uses_current_membership_and_completes_joint_consensus() -> 
             let target = MembershipOf::<TypeConfig>::new(btreeset! {1, 2, 4}, 2, target_nodes.clone())?;
             let change = ThresholdChange::voters(btreeset! {1, 2, 4}).with_write_size(2);
             let raft = cluster.raft(1);
+            raft.wait(timeout()).replication(4, Some(1), 0).await?;
             let response = raft.change_membership(CustomEdit::Standard(change), retain).await?;
             let expected_log_id = log_id::<TypeConfig>(1, 1, target_index);
             assert_eq!(expected_log_id, response.log_id);

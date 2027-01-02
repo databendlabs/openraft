@@ -514,6 +514,7 @@ fn test_v09_config_deserializes() -> anyhow::Result<()> {
 
     let config: Config = serde_json::from_str(v09)?;
 
+    assert!(!config.allow_unvalidated_voters);
     assert_eq!(None, config.append_entries_timeout);
     assert_eq!(std::time::Duration::from_millis(50), config.append_entries_timeout());
     assert_eq!(None, config.api_batch_capacity);

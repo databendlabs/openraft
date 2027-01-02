@@ -29,6 +29,9 @@ async fn with_raft_state() -> Result<()> {
             router.new_raft_node(id).await?;
             router.add_learner(0, id).await?;
         }
+        for id in [1, 2] {
+            router.wait(&0).replication(id, Some(3), 0).await?;
+        }
         let response = node.change_membership([0, 1, 2], false).await?;
         let index = response.log_id.index();
         router.wait_applied_at_least([0, 1, 2], index, "cluster ready").await?;

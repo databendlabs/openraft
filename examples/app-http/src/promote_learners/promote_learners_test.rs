@@ -82,6 +82,7 @@ async fn resume_after_lost_add_reply_and_leader_change_during_catch_up() -> Resu
 
     tracing::info!(index, "--- another operator promotes node 4 before the retry on node 1");
     {
+        router.wait(&1).replication(4, Some(index), 0).await?;
         n1.change_membership([0, 1, 2, 4], false).await?;
         router.set_network_error(3, false);
         let report = promote_learners(&n1, &BTreeMap::from([(3, None)]), WAIT_TIMEOUT).await;

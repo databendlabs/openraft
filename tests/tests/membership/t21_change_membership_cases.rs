@@ -162,6 +162,9 @@ async fn change_from_to(
             }
         }
 
+        for &id in new.difference(&old) {
+            router.wait(&0).replication(id, Some(log_index), 0).await?;
+        }
         let node = router.get_raft_handle(&0)?;
         node.change_membership(new.clone(), false).await?;
         log_index += membership_entries;
@@ -291,6 +294,9 @@ async fn change_by_add(old: BTreeSet<MemNodeId>, add: &[MemNodeId], membership_e
 
     tracing::info!(log_index, "--- change: {:?}", change);
     {
+        for &id in new.difference(&old) {
+            router.wait(&0).replication(id, Some(log_index), 0).await?;
+        }
         let node = router.get_raft_handle(&0)?;
         node.change_membership(change, false).await?;
         log_index += membership_entries;

@@ -78,10 +78,12 @@ use crate::errors::ForwardToLeader;
 use crate::errors::Infallible;
 use crate::errors::InitializeError;
 use crate::errors::LinearizableReadError;
+use crate::errors::NodeMetadataChanged;
 use crate::errors::PreconditionFailed;
 use crate::errors::StorageIOResult;
 use crate::errors::Timeout;
 use crate::errors::UncommittedLeaderLog;
+use crate::errors::VoterPromotionError;
 use crate::impls::ProgressResponder;
 use crate::log_id::option_raft_log_id_ext::OptionRaftLogIdExt;
 use crate::membership::RaftMembership;
@@ -192,11 +194,13 @@ fn apply_membership_to_payload<C>(
     changes: MembershipEditOf<C>,
     retain: bool,
     payloads: MembershipPayloads<C>,
+    validate: impl FnOnce(&C::Membership) -> Result<(), ChangeMembershipErrorOf<C>>,
 ) -> Result<C::Payload, ChangeMembershipErrorOf<C>>
 where
     C: RaftTypeConfig,
 {
     let (membership, target) = membership_state.next_membership(changes, retain)?;
+    validate(&membership)?;
     let payload = payloads.select(membership, target);
     Ok(payload)
 }
@@ -608,7 +612,13 @@ where
             return;
         }
 
-        let res = apply_membership_to_payload::<C>(&self.engine.state.membership_state, changes, retain, payloads);
+        let res = apply_membership_to_payload::<C>(
+            &self.engine.state.membership_state,
+            changes,
+            retain,
+            payloads,
+            |membership| self.ensure_voter_promotion(membership),
+        );
         let payload = match res {
             Ok(x) => x,
             Err(e) => {
@@ -670,7 +680,10 @@ where
         let membership = payload.get_membership().unwrap();
 
         let membership_state = &self.engine.state.membership_state;
-        if let Err(e) = membership_state.validate_append_membership::<C::ErrorSource>(&membership) {
+        let validated = membership_state
+            .validate_append_membership::<C::ErrorSource>(&membership)
+            .and_then(|()| self.ensure_voter_promotion(&membership));
+        if let Err(e) = validated {
             tx.on_complete(Err(ClientWriteError::ChangeMembershipError(e)));
             return;
         }
@@ -682,6 +695,64 @@ where
             #[cfg(feature = "runtime-stats")]
             C::now(),
         );
+    }
+
+    /// Check new quorum roles against live progress before appending a membership.
+    ///
+    /// Both callers have already checked leadership and that the effective membership is
+    /// committed. Compare roles with that membership so removals and joint finalization do not
+    /// recheck voters. There is no await between this check and the append.
+    fn ensure_voter_promotion(&self, proposed: &C::Membership) -> Result<(), ChangeMembershipErrorOf<C>> {
+        if self.config.allow_unvalidated_voters {
+            return Ok(());
+        }
+
+        let leader = self.engine.leader.as_ref().expect("membership proposals require a leader");
+        let state = &self.engine.state;
+        let current = state.membership_state.effective_membership();
+        let membership_index = state.membership_state.effective_log_id().index();
+        let lag_limit = self.config.replication_lag_threshold;
+        let lag_floor = state.last_log_id().index().map(|index| index.saturating_sub(lag_limit));
+        let required_index = membership_index.max(lag_floor).unwrap_or(0);
+        let max_age = self.engine.config.timer_config.leader_lease;
+        let now = C::now();
+
+        for node_id in proposed.voter_ids() {
+            let next = proposed.get_node(&node_id).expect("proposed voters have metadata");
+            let Some(previous) = current.get_node(&node_id) else {
+                return Err(VoterPromotionError::NotAdmitted { node_id }.into());
+            };
+            let adds_read = next.is_read_voter && !previous.is_read_voter;
+            let adds_write = next.is_write_voter && !previous.is_write_voter;
+            if !adds_read && !adds_write {
+                continue;
+            }
+            if next.node != previous.node {
+                return Err(NodeMetadataChanged { node_id }.into());
+            }
+            if node_id == self.id {
+                continue;
+            }
+
+            let ack = leader.clock_progress.try_get(&node_id).and_then(|entry| entry.val);
+            if !ack.is_some_and(|stamp| now.saturating_duration_since(stamp.time) < max_age) {
+                return Err(VoterPromotionError::NotReachable { node_id }.into());
+            }
+
+            // Matching the current membership also rules out progress from before a change to
+            // this learner's metadata, even when the leader kept that progress on stream rebuild.
+            let matched_index = leader.progress.try_get(&node_id).and_then(|entry| entry.matching.as_ref()).index();
+            if matched_index < Some(required_index) {
+                return Err(VoterPromotionError::NotCaughtUp {
+                    node_id,
+                    matched_index,
+                    required_index,
+                }
+                .into());
+            }
+        }
+
+        Ok(())
     }
 
     /// Ensure the leader has committed a log entry proposed in its own term.
@@ -3410,7 +3481,7 @@ mod tests {
 
         let payloads = MembershipPayloads::<TestConfig>::Uniform(payload);
         let changes = ChangeMembers::AddNodes(btreemap! {2 => ()});
-        let result = apply_membership_to_payload::<TestConfig>(&membership_state, changes, false, payloads);
+        let result = apply_membership_to_payload::<TestConfig>(&membership_state, changes, false, payloads, |_| Ok(()));
         let actual = result.unwrap();
 
         let expected_membership = Membership::new_with_defaults(vec![btreeset! {1}], btreeset! {2});
@@ -3428,7 +3499,7 @@ mod tests {
 
         let payloads = MembershipPayloads::<TestConfig>::Uniform(TestPayload::blank());
         let changes = ChangeMembers::AddNodes(btreemap! {2 => ()});
-        let result = apply_membership_to_payload::<TestConfig>(&membership_state, changes, false, payloads);
+        let result = apply_membership_to_payload::<TestConfig>(&membership_state, changes, false, payloads, |_| Ok(()));
         let actual = result.unwrap();
 
         let expected_membership = Membership::new_with_defaults(vec![btreeset! {1}], btreeset! {2});
@@ -3454,7 +3525,7 @@ mod tests {
         };
 
         let changes = ChangeMembers::ReplaceAllVoters(btreeset! {3, 4, 5});
-        let result = apply_membership_to_payload::<TestConfig>(&membership_state, changes, false, payloads);
+        let result = apply_membership_to_payload::<TestConfig>(&membership_state, changes, false, payloads, |_| Ok(()));
         let actual = result.unwrap();
 
         let joint_membership = Membership::new_with_defaults(vec![btreeset! {1, 2, 3}, btreeset! {3, 4, 5}], []);
@@ -3489,7 +3560,7 @@ mod tests {
         };
 
         let changes = ChangeMembers::AddNodes(btreemap! {2 => ()});
-        let result = apply_membership_to_payload::<TestConfig>(&membership_state, changes, false, payloads);
+        let result = apply_membership_to_payload::<TestConfig>(&membership_state, changes, false, payloads, |_| Ok(()));
         let actual = result.unwrap();
 
         let expected_membership = Membership::new_with_defaults(vec![btreeset! {1}], btreeset! {2});

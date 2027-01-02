@@ -33,6 +33,9 @@ async fn stop_replication_to_removed_follower() -> Result<()> {
 
     tracing::info!(log_index, "--- changing config to 0,3,4");
     {
+        for id in [3, 4] {
+            router.wait(&0).replication(id, Some(log_index), 0).await?;
+        }
         let node = router.get_raft_handle(&0)?;
         node.change_membership([0, 3, 4], false).await?;
         log_index += 2;

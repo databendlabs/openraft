@@ -394,7 +394,10 @@ impl RaftRouter {
         if voter_ids.len() > 1 {
             tracing::info!(log_index, "--- change membership to setup voters: {:?}", voter_ids);
 
-            let node = self.get_raft_handle(&MemNodeId::default())?;
+            let node = self.get_raft_handle(&leader_id)?;
+            for id in voter_ids.iter().copied().filter(|id| *id != leader_id) {
+                self.wait(&leader_id).replication(id, Some(log_index), 0).await?;
+            }
             let response = node.change_membership(voter_ids.clone(), false).await?;
             log_index = response.log_id.index();
 
@@ -411,6 +414,7 @@ impl RaftRouter {
         }
         for id in learners.iter() {
             self.wait(id).applied_index(Some(log_index), &format!("learners of {:?}", learners)).await?;
+            self.wait(&leader_id).replication(*id, Some(log_index), 0).await?;
         }
 
         tracing::info!(log_index, "--- let the clock move past the setup's RPCs");

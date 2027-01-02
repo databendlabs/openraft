@@ -45,6 +45,7 @@ mod timeout;
 mod uncommitted_leader_log;
 mod unreachable;
 mod unsupported_membership_transition;
+mod voter_promotion_error;
 
 pub use self::allow_next_revert_error::AllowNextRevertError;
 pub use self::change_membership_error::ChangeMembershipError;
@@ -92,6 +93,7 @@ pub use self::timeout::Timeout;
 pub use self::uncommitted_leader_log::UncommittedLeaderLog;
 pub use self::unreachable::Unreachable;
 pub use self::unsupported_membership_transition::UnsupportedMembershipTransition;
+pub use self::voter_promotion_error::VoterPromotionError;
 pub use crate::membership::errors::MembershipError;
 pub use crate::membership::errors::UnprovenReadWriteIntersection;
 pub use crate::membership::errors::WriteVoterWithoutReceiveLogs;

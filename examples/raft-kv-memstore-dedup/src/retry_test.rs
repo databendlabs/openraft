@@ -90,6 +90,9 @@ async fn cluster() -> Vec<TestNode> {
         let info = Node::new(&peer.app.raft_addr, &peer.app.api_addr);
         leader.raft.add_learner(peer.app.id, info, true).await.unwrap();
     }
+    for peer in &nodes[1..] {
+        leader.raft.wait(Some(TIMEOUT)).replication(peer.app.id, None, 0).await.unwrap();
+    }
     let changed = leader.raft.change_membership(BTreeSet::from([1, 2, 3]), false).await.unwrap();
     for node in &nodes {
         let index = Some(changed.log_id.index());

@@ -144,6 +144,18 @@ async fn test_cluster_inner() -> Result<(), Box<dyn Error + Send + Sync>> {
                 .await??;
         }
 
+        wait_for("both learners match the latest membership", async || {
+            let metrics = leader.metrics().await.map_err(|e| e.to_string())?;
+            let index = metrics.membership.last_log_id().map(|id| id.index());
+            let caught_up = index.is_some()
+                && metrics.replication.as_ref().is_some_and(|progress| {
+                    [2, 3]
+                        .iter()
+                        .all(|id| progress.get(id).and_then(Option::as_ref).map(|matched| matched.index()) >= index)
+                });
+            if caught_up { Ok(()) } else { Err(metrics.to_string()) }
+        })
+        .await?;
         leader.change_membership(&btreeset! {1, 2, 3}).await??;
 
         let metrics = leader.metrics().await?;

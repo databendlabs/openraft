@@ -36,7 +36,10 @@ async fn recovery_drill() -> anyhow::Result<()> {
         let old_b = Node::new(3, OLD_PORT_BASE).await?;
         survivor.initialize().await?;
         survivor.add_learner(&old_a).await?;
-        survivor.add_learner(&old_b).await?;
+        let admission = survivor.add_learner(&old_b).await?;
+        for id in [2, 3] {
+            survivor.raft().wait(Some(TIMEOUT)).replication(id, Some(admission.log_id.index()), 0).await?;
+        }
         survivor.raft().change_membership(BTreeSet::from([1, 2, 3]), false).await?;
         let committed = survivor.write("before-loss", "retained").await?;
         old_a.wait_applied(committed.log_id.index()).await?;
@@ -126,7 +129,10 @@ async fn recovery_drill() -> anyhow::Result<()> {
         let fresh_a = Node::new(4, RECOVERED_PORT_BASE).await?;
         let fresh_b = Node::new(5, RECOVERED_PORT_BASE).await?;
         survivor.add_learner(&fresh_a).await?;
-        survivor.add_learner(&fresh_b).await?;
+        let admission = survivor.add_learner(&fresh_b).await?;
+        for id in [4, 5] {
+            survivor.raft().wait(Some(TIMEOUT)).replication(id, Some(admission.log_id.index()), 0).await?;
+        }
         let changed = survivor.raft().change_membership(BTreeSet::from([1, 4, 5]), false).await?;
         fresh_a.wait_applied(changed.log_id.index()).await?;
         fresh_b.wait_applied(changed.log_id.index()).await?;

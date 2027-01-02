@@ -196,6 +196,9 @@ async fn cluster() -> (Vec<TestNode>, typ::ClientWriteResponse) {
         let info = Node::new(&peer.raft_addr, &peer.api_addr);
         leader.raft.add_learner(peer.id, info, true).await.unwrap();
     }
+    for (peer, ..) in &nodes[1..] {
+        leader.raft.wait(Some(TIMEOUT)).replication(peer.id, None, 0).await.unwrap();
+    }
     leader.raft.change_membership(BTreeSet::from([1, 2, 3]), false).await.unwrap();
     let written = leader.raft.client_write(types_kv::Request::set("key", "old")).await.unwrap();
     for (app, ..) in &nodes {
@@ -242,6 +245,9 @@ fn isolated_former_leader_serves_only_stale_local_reads() {
         for peer in [&next, &third] {
             let info = Node::new(&peer.raft_addr, &peer.api_addr);
             old.raft.add_learner(peer.id, info, true).await.unwrap();
+        }
+        for peer in [&next, &third] {
+            old.raft.wait(Some(TIMEOUT)).replication(peer.id, None, 0).await.unwrap();
         }
         old.raft.change_membership(BTreeSet::from([1, 2, 3]), false).await.unwrap();
         let written = old.raft.client_write(types_kv::Request::set("key", "old")).await.unwrap();

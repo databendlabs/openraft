@@ -59,6 +59,9 @@ async fn state_machine_apply_membership() -> Result<()> {
 
     tracing::info!(log_index, "--- changing cluster config");
     let node = router.get_raft_handle(&0)?;
+    for id in [1, 2] {
+        router.wait(&0).replication(id, Some(log_index), 0).await?;
+    }
     node.change_membership([0, 1, 2], false).await?;
 
     log_index += 2;

@@ -42,7 +42,7 @@ every new quorum, or otherwise through a two-phase
 
 **Preconditions:**
 - Only the leader can change membership
-- All nodes in `members` must already be learners (added via [`Raft::add_learner()`])
+- New voters must already be admitted as learners and be ready for promotion (see below)
 - The leader must have committed a log entry of its own term. Until then, it
   fails with [`UncommittedLeaderLog`] and writes no log
 
@@ -56,15 +56,47 @@ every new quorum, or otherwise through a two-phase
 
 **Example:**
 ```ignore
-// Add learners first
-raft.add_learner(2, node2, true).await?;
-raft.add_learner(3, node3, true).await?;
+// Admit both learners before waiting for either to catch up.
+raft.add_learner(2, node2, false).await?;
+let admission = raft.add_learner(3, node3, false).await?;
 
-// Promote to voters
+for id in [2, 3] {
+    raft.wait(Some(timeout))
+        .replication(id, Some(admission.log_id.index()), raft.config().replication_lag_threshold)
+        .await?;
+}
 raft.change_membership(btreeset!{1,2,3}, false).await?;
 ```
 
-See [cluster example](https://github.com/databendlabs/openraft/blob/d041202a9f30b704116c324a6adc4f2ec28029fa/examples/raft-kv-memstore/tests/cluster/test_cluster.rs#L75-L103) for complete code.
+When other operators can change membership concurrently, use the guarded retry
+workflow below.
+
+### Voter readiness
+
+Adding an unreachable voter can cost the cluster its quorum before the membership
+entry commits. Admit it first with [`Raft::add_learner()`] or [`ChangeMembers::AddNodes`].
+An unreachable learner does not count toward quorum and can be removed.
+
+Before appending a membership, the leader checks each node gaining a read or write
+voter role against live progress in `RaftCore`. The node must already be in the
+committed membership, acknowledge an RPC sent within the last `election_timeout_max`
+milliseconds, and match at least the latest membership entry. Its lag from the
+leader's last log must also be at most `replication_lag_threshold`. This includes
+nodes gaining a read-only voter role: let them replicate as learners before turning
+log replication off. The leader does not need a peer acknowledgement to promote itself.
+
+A [`VoterPromotionError`] means the rejected proposal wrote no log. An unadmitted
+node must be added first. For a stale acknowledgement or lagging node, check its
+connectivity, wait for replication, and retry. A blocking `add_learner` waits for
+its own admission entry; after adding several learners, wait for each to match
+the latest entry. Commit and replicate metadata changes before promoting the node.
+
+The check applies to batch edits and [`Raft::append_membership()`]. It does not
+recheck existing voters in unchanged roles, including when finalizing a joint
+membership, and does not apply to initialization. Do not set
+[`Config::allow_unvalidated_voters`] unless you accept the risk of losing quorum.
+Recent acknowledgements cannot rule out a later failure or detect a misdirected
+connection. The transport must connect to the intended node ID.
 
 ### Retrying learner promotion
 
@@ -174,6 +206,7 @@ log. [`extended membership`] proves why this rule keeps quorums intersecting.
   node stay allowed. An intentional metadata update remains
   [`ChangeMembers::SetNodes`], whose split-brain risk the *Updating Node
   Metadata* section below explains.
+- [`VoterPromotionError`], when a node is not ready for a new voter role
 - [`ClientWriteError::PreconditionFailed`], when a supplied `Precondition` does
   not hold
 
@@ -349,6 +382,8 @@ Exercise additional care when:
 [`ChangeMembers::SetNodes`]: `crate::impls::ChangeMembers::SetNodes`
 [`ChangeMembers::RemoveNodes`]: `crate::impls::ChangeMembers::RemoveNodes`
 [`ChangeMembers::ReplaceAllNodes`]: `crate::impls::ChangeMembers::ReplaceAllNodes`
+[`VoterPromotionError`]: `crate::errors::VoterPromotionError`
+[`Config::allow_unvalidated_voters`]: `crate::Config::allow_unvalidated_voters`
 [`Config::allow_log_reversion`]: `crate::config::Config::allow_log_reversion`
 [`RaftNetworkFactory`]: `crate::network::RaftNetworkFactory`
 [`RaftNetworkV2`]: `crate::network::RaftNetworkV2`
