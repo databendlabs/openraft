@@ -148,10 +148,17 @@ impl Cluster {
         if *membership.get_joint_config() == [voters.clone()] {
             return Ok(());
         }
-        for id in [2, 3] {
+        let current_voters = membership.voter_ids().collect::<BTreeSet<_>>();
+        for &id in voters.difference(&current_voters) {
             if membership.get_node(&id).is_none() {
                 leader.add_learner(id, EmptyNode {}, true).await?;
             }
+        }
+        // Reopened learners have no progress in this term yet. Wait for every promoted learner
+        // to replicate through the last admission, not just the entry that admitted it.
+        let wait = leader.wait(Some(Duration::from_secs(5)));
+        for &id in voters.difference(&current_voters) {
+            wait.replication(id, None, 0).await?;
         }
         leader.change_membership(voters, false).await?;
         Ok(())
@@ -236,6 +243,7 @@ async fn wait_leader_log_committed(leader: &Raft) -> anyhow::Result<()> {
 mod tests {
     use std::collections::BTreeMap;
     use std::collections::BTreeSet;
+    use std::time::Duration;
 
     use openraft::async_runtime::WatchReceiver;
     use openraft::impls::EmptyNode;
@@ -269,6 +277,10 @@ mod tests {
                     leader.add_learner(*id, EmptyNode {}, true).await?;
                 }
                 if joint {
+                    let wait = leader.wait(Some(Duration::from_secs(5)));
+                    for &id in learners {
+                        wait.replication(id, None, 0).await?;
+                    }
                     let configs = vec![BTreeSet::from([1]), BTreeSet::from([1, 2, 3])];
                     let nodes = BTreeMap::from([(1, EmptyNode {}), (2, EmptyNode {}), (3, EmptyNode {})]);
                     leader.append_membership(Membership::new(configs, nodes)?, Payload::Blank, []).await?;

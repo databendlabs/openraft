@@ -368,6 +368,7 @@ async fn uncommitted_leader_log_blocks_the_append() -> Result<()> {
     {
         router.clear_rpc_pre_hook(RpcKind::AppendEntries).await;
         new_leader.wait(timeout()).applied_index(Some(noop_log_id.index), "blank log committed").await?;
+        new_leader.wait(timeout()).replication(3, Some(noop_log_id.index), 0).await?;
 
         let resp = new_leader.append_membership(proposed.clone(), EntryPayload::Blank, []).await?;
 

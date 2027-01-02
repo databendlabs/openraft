@@ -113,6 +113,7 @@ async fn edit_without_learner_capability_changes_membership() -> Result<()> {
         "--- promote the existing learner with a general membership edit"
     );
     {
+        raft.wait(timeout).replication(2, Some(1), 0).await?;
         let response = raft.change_membership(VotersOnly(btreeset! {1, 2}), true).await?;
         assert_eq!(2, response.log_id.index());
         let expected = Membership::new_with_defaults(vec![btreeset! {1, 2}], []);

@@ -43,7 +43,7 @@ async fn test_membership_inner() -> anyhow::Result<()> {
             raft_addr: util::raft_addr(PORT_BASE, 2),
         })
         .await??;
-    leader
+    let last_admission = leader
         .add_learner(&AddLearnerRequest {
             node_id: 3,
             api_addr: util::api_addr(PORT_BASE, 3),
@@ -67,6 +67,7 @@ async fn test_membership_inner() -> anyhow::Result<()> {
 
     // --- Promote the learners to voters.
     println!("=== promote learners to voters {{1, 2, 3}}");
+    util::wait_for_learners(&leader, last_admission.log_id.index()).await?;
     leader.change_membership(&btreeset! {1, 2, 3}).await??;
     let metrics = leader.metrics().await?;
     assert_eq!(

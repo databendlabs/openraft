@@ -15,6 +15,7 @@ use openraft::async_runtime::WatchReceiver;
 use openraft::errors::ChangeMembershipError;
 use openraft::errors::ClientWriteError;
 use openraft::errors::RaftError;
+use openraft::errors::VoterPromotionError;
 use openraft::impls::ChangeMembers;
 use openraft::macros::since;
 use openraft::raft::ClientWriteResponse;
@@ -237,7 +238,11 @@ where C: RaftTypeConfig {
                 ClientWriteError::ForwardToLeader(_)
                     | ClientWriteError::PreconditionFailed(_)
                     | ClientWriteError::ChangeMembershipError(
-                        ChangeMembershipError::InProgress(_) | ChangeMembershipError::UncommittedLeaderLog(_)
+                        ChangeMembershipError::InProgress(_)
+                            | ChangeMembershipError::UncommittedLeaderLog(_)
+                            | ChangeMembershipError::VoterPromotion(
+                                VoterPromotionError::NotReachable { .. } | VoterPromotionError::NotCaughtUp { .. }
+                            )
                     )
             ),
             reason,

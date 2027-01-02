@@ -29,6 +29,7 @@ async fn commit_joint_config_during_0_to_012() -> Result<()> {
     let config = Config {
         enable_heartbeat: false,
         enable_elect: false,
+        allow_unvalidated_voters: true,
         ..Default::default()
     };
     let mut router = RaftRouter::new(config)?;
@@ -52,6 +53,7 @@ async fn commit_joint_config_during_012_to_234() -> Result<()> {
     let config = Config {
         enable_tick: false,
         enable_elect: false,
+        allow_unvalidated_voters: true,
         ..long_lease()
     };
     let mut router = RaftRouter::new(config)?;

@@ -6,9 +6,15 @@ use maplit::btreeset;
 use openraft::ServerState;
 use openraft::SnapshotPolicy;
 use openraft::alias::AsyncRuntimeOf;
+use openraft::errors::ChangeMembershipError;
+use openraft::errors::ClientWriteError;
+use openraft::errors::NodeMetadataChanged;
+use openraft::errors::RaftError;
 use openraft::impls::ChangeMembers;
 use openraft::impls::Membership;
+use openraft::type_config::TypeConfigExt;
 
+use crate::fixtures::WAIT_TIMEOUT;
 use crate::fixtures::custom_membership::TestCluster;
 use crate::fixtures::custom_membership::cluster_config;
 use crate::fixtures::ut_harness;
@@ -54,6 +60,23 @@ async fn set_nodes_replaces_the_clients_of_a_changed_node() -> Result<()> {
         assert_eq!(want, cluster.clients());
         want
     };
+
+    tracing::info!("--- progress from the old address cannot qualify node 2 at a new address");
+    {
+        let leader = cluster.raft(1);
+        leader.wait(timeout()).replication(2, Some(1), 0).await?;
+        let change = ChangeMembers::Batch(vec![
+            ChangeMembers::SetNodes(btreemap! {2 => s("new")}),
+            ChangeMembers::AddVoterIds(btreeset! {2}),
+        ]);
+        let result = TypeConfig::timeout(WAIT_TIMEOUT, leader.change_membership(change, true)).await?;
+        let want = ChangeMembershipError::NodeMetadataChanged(NodeMetadataChanged { node_id: 2 });
+        assert_eq!(
+            RaftError::APIError(ClientWriteError::ChangeMembershipError(want)),
+            result.unwrap_err()
+        );
+        assert_eq!(clients, cluster.clients(), "the rejected change creates no clients");
+    }
 
     tracing::info!("--- the old address of node 2 closes, and node 1 moves node 2 to a new address");
     let set_nodes_index = {

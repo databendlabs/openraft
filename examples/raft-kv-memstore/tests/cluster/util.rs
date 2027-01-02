@@ -207,7 +207,7 @@ pub async fn bootstrap(base: u16) -> anyhow::Result<Client<TypeConfig>> {
             raft_addr: raft_addr(base, 2),
         })
         .await??;
-    leader
+    let last_admission = leader
         .add_learner(&AddLearnerRequest {
             node_id: 3,
             api_addr: api_addr(base, 3),
@@ -215,7 +215,31 @@ pub async fn bootstrap(base: u16) -> anyhow::Result<Client<TypeConfig>> {
         })
         .await??;
 
+    wait_for_learners(&leader, last_admission.log_id.index()).await?;
     leader.change_membership(&btreeset! {1, 2, 3}).await??;
 
     Ok(leader)
+}
+
+/// Wait until the leader sees both learners match the latest admission.
+pub async fn wait_for_learners(leader: &Client<TypeConfig>, index: u64) -> anyhow::Result<()> {
+    let deadline = TypeConfig::now() + TIMEOUT;
+    loop {
+        let Ok(metrics) = TypeConfig::timeout_at(deadline, leader.metrics()).await else {
+            anyhow::bail!("metrics request timed out waiting for learners 2 and 3 to match log index {index}");
+        };
+        let metrics = metrics?;
+        if metrics.replication.as_ref().is_some_and(|progress| {
+            [2, 3]
+                .iter()
+                .all(|id| progress.get(id).and_then(Option::as_ref).is_some_and(|matched| matched.index() >= index))
+        }) {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            TypeConfig::now() < deadline,
+            "learners 2 and 3 did not match log index {index} within {TIMEOUT:?}: {metrics}"
+        );
+        TypeConfig::sleep(POLL_INTERVAL).await;
+    }
 }

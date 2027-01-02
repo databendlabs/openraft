@@ -152,7 +152,7 @@ async fn test_cluster_inner() -> Result<(), Box<dyn std::error::Error + Send + S
         .await??;
 
     println!("=== add-learner 3");
-    leader
+    let admission = leader
         .add_learner(&AddLearnerRequest {
             node_id: 3,
             api_addr: get_api_addr(3),
@@ -178,8 +178,29 @@ async fn test_cluster_inner() -> Result<(), Box<dyn std::error::Error + Send + S
 
     // --- 3. Turn the two learners to members. A member node can vote or elect itself as leader.
 
-    println!("=== change-membership to 1,2,3");
-    leader.change_membership(&btreeset! {1,2,3}).await??;
+    tracing::info!(
+        index = admission.log_id.index(),
+        "--- promote both learners after they match the latest admission"
+    );
+    {
+        let index = admission.log_id.index();
+        let deadline = TypeConfig::now() + TIMEOUT;
+        loop {
+            let metrics = leader.metrics().await?;
+            if metrics.replication.as_ref().is_some_and(|progress| {
+                [2, 3]
+                    .iter()
+                    .all(|id| progress.get(id).and_then(Option::as_ref).is_some_and(|matched| matched.index() >= index))
+            }) {
+                break;
+            }
+            if TypeConfig::now() >= deadline {
+                return Err(format!("learners did not match log index {index}: {metrics}").into());
+            }
+            TypeConfig::sleep(POLL_INTERVAL).await;
+        }
+        leader.change_membership(&btreeset! {1,2,3}).await??;
+    }
 
     // --- After change-membership, some cluster state will be seen in the metrics.
     //

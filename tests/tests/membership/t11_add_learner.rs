@@ -319,8 +319,12 @@ async fn add_learner_when_previous_membership_not_committed() -> Result<()> {
 
     let log_index = router.new_cluster([0], [1]).await?;
 
-    tracing::info!(log_index, "--- block replication to prevent committing any log");
+    tracing::info!(
+        log_index,
+        "--- block new replication after the leader has observed learner 1 catch up"
+    );
     {
+        router.wait(&0).replication(1, Some(log_index), 0).await?;
         router.set_append_entries_quota(Some(0));
 
         let node = router.get_raft_handle(&0)?;
@@ -392,6 +396,9 @@ async fn check_learner_after_leader_transferred() -> Result<()> {
     }
 
     let node = router.get_raft_handle(&orig_leader_id)?;
+    for id in [3, 4] {
+        router.wait(&orig_leader_id).replication(id, Some(log_index), 0).await?;
+    }
     node.change_membership([1, 3, 4], false).await?;
     log_index += 2; // 2 change_membership log
 

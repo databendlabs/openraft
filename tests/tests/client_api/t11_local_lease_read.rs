@@ -569,6 +569,7 @@ async fn transfer_keeps_cached_reads_disabled_after_a_late_ack() -> Result<()> {
 #[test_harness::test(harness = ut_harness)]
 async fn membership_rebuild_replaces_cached_quorum_requirements() -> Result<()> {
     let config = Config {
+        allow_unvalidated_voters: true,
         enable_local_lease_read: Some(true),
         enable_tick: false,
         enable_heartbeat: false,
@@ -663,6 +664,7 @@ async fn membership_rebuild_replaces_cached_quorum_requirements() -> Result<()> 
 #[test_harness::test(harness = ut_harness)]
 async fn membership_rebuild_can_regress_the_cached_quorum_clock() -> Result<()> {
     let config = Config {
+        allow_unvalidated_voters: true,
         enable_local_lease_read: Some(true),
         enable_tick: false,
         enable_heartbeat: false,

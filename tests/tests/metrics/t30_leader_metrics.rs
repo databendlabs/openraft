@@ -75,6 +75,9 @@ async fn leader_metrics() -> Result<()> {
     tracing::info!(log_index, "--- changing cluster config to 01234");
 
     let node = router.get_raft_handle(&0)?;
+    for &id in c01234.iter().filter(|&&id| id != 0) {
+        router.wait(&0).replication(id, Some(log_index), 0).await?;
+    }
     node.change_membership(c01234.clone(), false).await?;
     log_index += 2; // 2 member-change logs
 

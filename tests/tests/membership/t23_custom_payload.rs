@@ -480,6 +480,9 @@ async fn custom_payload_survives_membership_change_and_recovery() -> anyhow::Res
 
     tracing::info!("--- promote nodes 1 and 2 with distinct payloads for the joint and uniform entries");
     let (joint_log_id, uniform_log_id) = {
+        for id in [1, 2] {
+            node0.wait(timeout()).replication(id, Some(3), 0).await?;
+        }
         let joint_payload = CustomPayload::normal("joint application data".to_string());
         let uniform_payload = CustomPayload::normal("uniform application data".to_string());
         let request = ChangeMembershipRequest::new([0, 1, 2], false).with_payload(joint_payload, uniform_payload);
